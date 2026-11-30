@@ -57,3 +57,17 @@ CREATE TABLE IF NOT EXISTS account_intelligence_identity_import_proposals (
  KEY idx_ai_import_review_queue (decision,last_seen),
  KEY idx_ai_import_review_account (account_id,decision)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- A corrected account's historical billing period and external draft must be
+-- re-verified against the exact current CRM/source revision. Old approvals are
+-- retained; original statements and previously saved drafts are not rewritten.
+CREATE TABLE IF NOT EXISTS account_intelligence_communication_reviews (
+ source_account VARCHAR(40) NOT NULL,
+ billing_month CHAR(7) NOT NULL,
+ identity_revision CHAR(64) NOT NULL,
+ approved_by BIGINT UNSIGNED NOT NULL,
+ reason VARCHAR(400) NOT NULL,
+ approved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ draft_saved_at DATETIME NULL,
+ PRIMARY KEY (source_account,billing_month,identity_revision)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

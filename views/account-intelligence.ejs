@@ -78,9 +78,25 @@
     </div>
     <% if(report){ %>
       <%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath,identityProposal:typeof identityProposal==='undefined'?null:identityProposal}) %>
+      <% const comm=typeof communicationState==='undefined'?null:communicationState; %>
+      <% if(comm?.blocked){ %>
+        <div class="ai-card ai-warning"><strong>Customer communication on hold.</strong> Decide the outstanding supplier identity discrepancy first. Historical statements remain available internally.</div>
+      <% }else if(comm?.required&&!comm.approved){ %>
+        <section class="ai-card ai-warning">
+          <h2>Reverify customer communication</h2>
+          <p>CRM identity has been corrected or a supplier identity discrepancy reviewed. Verify that the current customer is entitled to the historical billing periods shown, service details and explanations before preparing a report or email.</p>
+          <form method="post" action="<%= basePath %>/backoffice/account-intelligence/approve-communication">
+            <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="account" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>"><input type="hidden" name="revision" value="<%= comm.revision %>">
+            <label for="ai-communication-reason">Verification evidence (12–400 characters)</label>
+            <textarea id="ai-communication-reason" name="reason" minlength="12" maxlength="400" required style="width:100%;box-sizing:border-box"></textarea>
+            <label><input type="checkbox" name="confirm_scope" value="1" required> I checked the current customer's entitlement to the historical statements, both billing periods, service information and explanations.</label>
+            <button type="submit">Approve this customer communication scope</button>
+          </form>
+        </section>
+      <% }else if(comm?.required){ %><p class="ai-good">Customer and billing period reverified. Confirm a fresh recipient for the email.</p><% } %>
       <section class="ai-card">
         <h2><%= displayCustomer||'Customer name pending' %></h2>
-        <p class="ai-sub"><strong>Account number: <%= selected %></strong> · <strong><%= monthLabel(prior) %> compared with <%= monthLabel(month) %></strong></p>
+        <p class="ai-sub"><strong>Account number: <%= crm?.status==='linked'?crm.account.account_number:selected %></strong><% if(crm?.status==='linked'&&crm.account.account_number!==selected){ %> · Original supplier account: <%= selected %><% } %> · <strong><%= monthLabel(prior) %> compared with <%= monthLabel(month) %></strong></p>
         <p class="ai-sub"><%= crm?.status==='linked'?'Customer and account identity confirmed in TK2M.':'Customer name is from the uploaded supplier statement; CRM account matching is still pending.' %> Invoice charges are separate from payments and credits.</p>
         <div class="ai-grid">
           <div><span class="ai-muted">Previous invoices</span><h2>R<%= rand(report.previous.invoices) %></h2></div>
@@ -92,8 +108,9 @@
           <span class="ai-tag">Payments recorded: R<%= rand(report.current.payments) %></span>
           <span class="ai-tag">Net charges after credits: R<%= rand(report.current.netCharges) %></span></p>
         <p class="ai-sub">A reduction in charges is not proof of a tariff correction. Billing reason must be verified against an invoice or CRM change history.</p>
+        <% if(comm?.blocked||(comm?.required&&!comm.approved)){ %><p class="ai-warning">Report and external email preparation are on hold pending management verification.</p><% }else{ %>
         <a class="ai-button" href="<%= basePath %>/backoffice/account-intelligence/customer-report?account=<%= encodeURIComponent(selected) %>&month=<%= encodeURIComponent(month) %>" target="_blank" rel="noopener">Preview customer report (not sent)</a>
-        <a class="ai-button" style="background:#344d67;margin-left:8px" href="<%= basePath %>/backoffice/account-intelligence/email-draft?account=<%= encodeURIComponent(selected) %>&month=<%= encodeURIComponent(month) %>">Prepare editable client email</a>
+        <a class="ai-button" style="background:#344d67;margin-left:8px" href="<%= basePath %>/backoffice/account-intelligence/email-draft?account=<%= encodeURIComponent(selected) %>&month=<%= encodeURIComponent(month) %>">Prepare editable client email</a><% } %>
       </section>
       <section class="ai-card">
         <h2>Top 10 monetary differences</h2>

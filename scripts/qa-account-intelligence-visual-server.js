@@ -45,12 +45,13 @@ function errSchema(){const e=new Error('Synthetic schema not installed');e.code=
 const fakeDb={
  async execute(sql,p={}){
   if(!state.schemaReady && /account_intelligence_(?:documents|entries|reviews|account_links|email_drafts)/.test(sql))errSchema();
+  if(/SELECT COALESCE\(MAX\(id\),0\) revision_id FROM account_intelligence_identity_history/.test(sql))return [[{revision_id:0}]];
   if(/SELECT id,account_number,original_filename,document_kind/.test(sql)&&/FROM account_intelligence_documents/.test(sql))
    return [state.documents.slice().sort((a,b)=>b.id-a.id).slice(0,80)];
   if(/SELECT id FROM account_intelligence_documents WHERE account_number=:account AND document_sha256/.test(sql))
    return [state.documents.filter(d=>d.account_number===p.account && d.document_sha256===p.sha).map(x=>({id:x.id})).slice(0,1)];
   if(/SELECT id,source_customer_name FROM account_intelligence_documents WHERE account_number/.test(sql))
-    return [state.documents.filter(d=>d.account_number===p.account).sort((a,b)=>b.id-a.id).slice(0,1).map(x=>({id:x.id,source_customer_name:x.source_customer_name}))];
+    return [state.documents.filter(d=>d.account_number===p.account&&(!sql.includes("document_kind='statement'")||d.document_kind==='statement')).sort((a,b)=>b.id-a.id).slice(0,1).map(x=>({id:x.id,source_customer_name:x.source_customer_name}))];
   if(/SELECT id FROM account_intelligence_documents WHERE account_number/.test(sql))
    return [state.documents.filter(d=>d.account_number===(p.account||p.num)).map(x=>({id:x.id})).slice(0,1)];
   if(/SELECT stored_filename,original_filename FROM account_intelligence_documents/.test(sql))

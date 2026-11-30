@@ -186,6 +186,37 @@ async function main(){
   await assert.rejects(guard.rejectRetiredPhone(db,'0710000001'),/previously corrected/);
   // Formatting-only/non-phone corrections do not retire a still-current phone.
   await guard.rejectRetiredPhone(db,'0710000004');
+  // The former customer's draft and historical evidence must not be reused.
+  const communication=require('../src/services/account-intelligence-communication-review');
+  const communicationMonth='2026-11';
+  const commState=async()=>{const f=await read();return communication.context(db,{source:f.source,month:communicationMonth,crm:{status:'linked',account:f.account,link:f.link}});};
+  let cstate=await commState();
+  assert.equal(cstate.blocked,true);
+  assert.throws(()=>communication.requireReview(cstate),{status:409});
+  const current=await read();
+  const p=await identityReview.loadProposal(db,{source:current.source,account:current.account,link:current.link});
+  await correction.rejectProposal(db,{account:current.source,crm_account_id:String(current.account.id),proposal_token:p.fingerprint,reason:'Synthetic original supplier account retired'},actor);
+  cstate=await commState();
+  assert.equal(cstate.required,true);assert.equal(cstate.approved,false);
+  assert.equal(cstate.draftVerified,false);
+  assert.throws(()=>communication.requireReview(cstate),{status:409});
+  const verify=async(overrides={})=>communication.approve(db,{source:current.source,month:communicationMonth,state:cstate,expectedRevision:cstate.revision,reason:'Synthetic historical billing entitlement checked',actor,confirmed:'1',...overrides});
+  await assert.rejects(verify({actor:{id:9,role:'staff'}}),{status:403});
+  await assert.rejects(verify({confirmed:''}),{status:422});
+  await assert.rejects(verify({expectedRevision:'old'}),{status:409});
+  await verify();
+  const approved=await commState();assert.equal(approved.approved,true);assert.equal(approved.draftVerified,false);
+  communication.requireReview(approved);
+  const mark=revision=>communication.markDraft(db,{source:current.source,month:communicationMonth,state:approved,expectedRevision:revision});
+  await assert.rejects(mark('stale'),{status:409});
+  await mark(approved.revision);
+  assert.equal((await commState()).draftVerified,true);
+  const emailView=await ejs.renderFile('views/account-intelligence-email-draft.ejs',{basePath:'',account:current.source,canonicalAccount:current.account.account_number,month:communicationMonth,prior:'2026-10',monthLabel:x=>x,rand:String,comparison:{previous:{invoices:1},current:{invoices:2},netChangeCents:1},displayCustomer:current.account.display_name,notice:null,crm:{status:'linked'},communicationState:cstate,staleDraft:true,saved:null,defaultDraft:{subject:'New verified subject',body:'New draft'},csrf:'synthetic-token'});
+  assert.match(emailView,/earlier draft is no longer verified/);
+  assert.match(emailView,/id="ai-email-recipient"[^>]*value=""/);
+  assert.match(emailView,/id="ai-open-mail"[^>]*disabled/);
+  await q("INSERT INTO account_intelligence_documents(id,account_number,original_filename,stored_filename,document_sha256,source_customer_name,uploaded_by) VALUES(4,'BQA0001','synthetic-later.pdf','00000000-0000-4000-8000-000000000004',REPEAT('d',64),'Synthetic verified replacement',1)");
+  const refreshed=await commState();assert.notEqual(refreshed.revision,approved.revision);assert.equal(refreshed.approved,false);assert.equal(refreshed.draftVerified,false);
   const relink=await read(202);
   await save(relink,{mode:'wrong_match'});
   assert.equal((await read(202)).link.crm_account_id,202);
@@ -200,7 +231,7 @@ async function main(){
   assert.deepEqual(await one('SELECT * FROM account_intelligence_documents WHERE id=1'),originalDoc);
   assert.deepEqual(await one('SELECT * FROM account_intelligence_reviews'),originalReview);
   assert.deepEqual(await one('SELECT * FROM fixed_services'),fixedService);
-  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial, durable import protection, rollback of verification history, spreadsheet YES/NO, duplicate source decisions, protected service creation');
+  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial, durable import protection, rollback of verification history, spreadsheet YES/NO, duplicate source decisions, protected service creation, historical communication approval and stale draft invalidation');
  }finally{await db.end();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

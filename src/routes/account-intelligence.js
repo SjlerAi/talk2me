@@ -14,6 +14,7 @@ const presentation=require('../services/account-intelligence-presentation');
 const identityCorrection=require('../services/account-intelligence-correction');
 const identityReview=require('../services/account-intelligence-identity-review');
 const importIdentityReview=require('../services/crm-import-identity-review');
+const communication=require('../services/account-intelligence-communication-review');
 
 const router=express.Router();
 const URL='/backoffice/account-intelligence';
@@ -58,8 +59,8 @@ function invoiceDetails(text) {
  const sourceDate=issued?issued.slice(6)+'-'+issued.slice(3,5)+'-'+issued.slice(0,2):null;
  return {number,totalCents:total?core.cents(total):null,sourceDate};
 }
-async function accountRows(accountNumber) {
- const [rows]=await db.execute(
+async function accountRows(accountNumber,conn=db) {
+ const [rows]=await conn.execute(
   'SELECT e.billing_month month,e.transaction_date date,e.transaction_type type,'+
   'e.category,e.item_number itemNo,e.source_reference reference,e.match_key matchingKey,'+
   'e.amount_cents amountCents,e.source_line lineNo,d.id documentId,d.uploaded_at uploadedAt '+
@@ -76,13 +77,13 @@ async function accountRows(accountNumber) {
  }
  return unique;
 }
-async function crmSnapshot(accountNumber) {
+async function crmSnapshot(accountNumber,conn=db) {
  // A confirmed statement association may intentionally point to a corrected
  // canonical CRM account number. Supplier evidence is never rewritten.
- const [[link]]=await db.execute(
+ const [[link]]=await conn.execute(
   'SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1',
   {num:accountNumber});
- const [accounts]=await db.execute(
+ const [accounts]=await conn.execute(
    'SELECT ca.id,ca.account_number,ca.account_number_normalised,ca.display_name,ca.assigned_staff_id,'+
    's.full_name assigned_staff_name FROM customer_accounts ca '+
    'LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id AND s.is_active=1 '+
@@ -92,7 +93,7 @@ async function crmSnapshot(accountNumber) {
  const account=accounts[0];
  const confirmed=link&&Number(link.crm_account_id)===Number(account.id);
  const canonicalNumber=account.account_number_normalised;
- const [lines]=await db.execute(
+ const [lines]=await conn.execute(
    'SELECT id,cell_number,line_status,package_name,monthly_invoice_amount,created_at,'+
    'DATE_FORMAT(next_upgrade_date,"%Y-%m-%d") next_upgrade_date '+
    'FROM clients WHERE account_id=:id OR (account_id IS NULL AND account_number IS NOT NULL AND '+ 
@@ -101,7 +102,7 @@ async function crmSnapshot(accountNumber) {
  const truncated=lines.length>5000;
  let fixedServices=null,fixedTruncated=false;
  try {
-   const [rows]=await db.execute(
+   const [rows]=await conn.execute(
      'SELECT fs.id,fs.service_title,fs.branch_name,fs.solution_id,fs.order_number,fs.package_name,'+
      'fs.service_status,DATE_FORMAT(fs.activation_date,"%Y-%m-%d") activation_date '+
      'FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id '+
@@ -158,7 +159,7 @@ async function dashboard(req,res) {
  const selected=String(req.query.account||accounts[0]||'').trim().toUpperCase();
  const month=period(req.query.month)||new Date().toISOString().slice(0,7);
  const prior=previousMonth(month);
- let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null,correction=null,identityProposal=null;
+ let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null,correction=null,identityProposal=null,communicationState=null;
  if(selected&&accounts.includes(selected)){
    const entries=await accountRows(selected);
    report=core.compareMonths(entries,prior,month);
@@ -166,6 +167,7 @@ async function dashboard(req,res) {
    sourceName=documents.find(x=>x.account_number===selected&&x.source_customer_name)?.source_customer_name||null;
    displayCustomer=presentation.customerName(crm,sourceName);
    identityProposal=await identityReview.loadProposal(db,{source:selected,account:crm.account,link:crm.link});
+   communicationState=await communication.context(db,{source:selected,month,crm,proposal:identityProposal});
    if(req.query.correct==='1'){
      const q=String(req.query.q||'').slice(0,100);
      const candidates=await identityCorrection.searchAccounts(db,q);
@@ -204,7 +206,7 @@ async function dashboard(req,res) {
  res.set('Cache-Control','private,no-store');
  res.render('account-intelligence',{
    title:'Account Intelligence',csrf:csrf(req),documents,accounts,selected,month,prior,
-   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,identityProposal,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
+   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,identityProposal,communicationState,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
  });
 }
 router.get(URL,requireOwner,async(req,res,next)=>{
@@ -212,7 +214,7 @@ router.get(URL,requireOwner,async(req,res,next)=>{
  catch(e) {
    if(e.code==='ER_NO_SUCH_TABLE')return res.status(503).render('account-intelligence',{
      title:'Account Intelligence',csrf:csrf(req),documents:[],accounts:[],selected:'',month:'',prior:'',
-     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,identityProposal:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
+     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,identityProposal:null,communicationState:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
      renderError:null,rand:core.rand
    });
    next(e);
@@ -333,6 +335,7 @@ router.get(URL+'/customer-report',requireOwner,async(req,res,next)=>{
    const comparison=core.compareMonths(entries,prior,month);
    const crm=await crmSnapshot(account);
    const displayCustomer=presentation.customerName(crm,exists[0].source_customer_name);
+   communication.requireReview(await communication.context(db,{source:account,month,crm}));
    const activity=await accountActivity(crm,month);
    const [reviewRows]=await db.execute(
     'SELECT match_key,status,reason FROM account_intelligence_reviews '+
@@ -342,10 +345,10 @@ router.get(URL+'/customer-report',requireOwner,async(req,res,next)=>{
    const changes=comparison.top.map(x=>({...x,review:reasons.get(x.key)||null}));
    res.set('Cache-Control','private,no-store');
    res.render('account-intelligence-customer-report',{
-     layout:false,title:'Customer Account Review',account,month,prior,comparison,crm,activity,changes,displayCustomer,monthLabel:presentation.monthLabel,rand:core.rand,
+     layout:false,title:'Customer Account Review',account:crm.status==='linked'?crm.account.account_number:account,month,prior,comparison,crm,activity,changes,displayCustomer,monthLabel:presentation.monthLabel,rand:core.rand,
      generatedAt:new Date().toISOString()
    });
- }catch(e){next(e);}
+ }catch(e){if(e.status===409)return res.status(409).render('error',{title:'Customer report requires review',message:e.message});next(e);}
 });
 
 
@@ -444,20 +447,52 @@ router.post(URL+'/correct-account',requireOwner,async(req,res,next)=>{
    next(e);
  }
 });
-async function draftContext(account,month){
- const [docs]=await db.execute(
+// Lock in the same source -> link -> canonical account order as identity correction.
+async function lockCommunication(conn,account){
+ const [docs]=await conn.execute('SELECT id FROM account_intelligence_documents WHERE account_number=:account ORDER BY id LIMIT 1 FOR UPDATE',{account});
+ if(!docs.length)return false;
+ const [[link]]=await conn.execute('SELECT crm_account_id FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1 FOR UPDATE',{num:account});
+ if(link)await conn.execute('SELECT id FROM customer_accounts WHERE id=:id FOR UPDATE',{id:Number(link.crm_account_id)});
+ return true;
+}
+function communicationError(res,next,e){
+ if([403,409,422].includes(e.status))return res.status(e.status).render('error',{title:'Customer communication requires review',message:e.message});
+ next(e);
+}
+router.post(URL+'/approve-communication',requireOwner,async(req,res,next)=>{
+ let conn;
+ try{
+   if(!csrfValid(req))return res.sendStatus(403);
+   const account=core.normaliseAccount(req.body.account),month=period(req.body.month);
+   if(!account||!month)return res.sendStatus(400);
+   conn=await db.getConnection();await conn.beginTransaction();
+   if(!await lockCommunication(conn,account)){await conn.rollback();return res.sendStatus(404);}
+   const crm=await crmSnapshot(account,conn);
+   const state=await communication.context(conn,{source:account,month,crm});
+   await communication.approve(conn,{source:account,month,state,expectedRevision:req.body.revision,reason:req.body.reason,confirmed:req.body.confirm_scope,actor:{id:req.session.user.id,role:req.session.user.role,ip:req.ip,ua:req.get('user-agent')}});
+   await conn.commit();
+   setNotice(req,'Management verified the customer and billing period for communication. Enter and confirm a fresh recipient before saving a new email draft.');
+   res.redirect(303,URL+'?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(month));
+ }catch(e){if(conn)try{await conn.rollback();}catch(_){}communicationError(res,next,e);}
+ finally{if(conn)conn.release();}
+});
+async function draftContext(account,month,conn=db){
+ const [docs]=await conn.execute(
   'SELECT id,source_customer_name FROM account_intelligence_documents WHERE account_number=:account ORDER BY id DESC LIMIT 1',{account});
  if(!docs.length)return null;
- const prior=previousMonth(month),entries=await accountRows(account);
+ const prior=previousMonth(month),entries=await accountRows(account,conn);
  const comparison=core.compareMonths(entries,prior,month);
- const crm=await crmSnapshot(account);
+ const crm=await crmSnapshot(account,conn);
  const displayCustomer=presentation.customerName(crm,docs[0].source_customer_name);
- const defaultDraft=presentation.defaultEmail({customer:displayCustomer,account,previousMonth:prior,
+ const communicationState=await communication.context(conn,{source:account,month,crm});
+ const canonicalAccount=crm.status==='linked'?crm.account.account_number:account;
+ const defaultDraft=presentation.defaultEmail({customer:displayCustomer,account:canonicalAccount,previousMonth:prior,
   currentMonth:month,netChangeCents:comparison.netChangeCents,rand:core.rand});
- const [saved]=await db.execute(
+ const [saved]=await conn.execute(
   'SELECT recipient_email,subject,body,edited_at FROM account_intelligence_email_drafts '+
   'WHERE account_number=:account AND billing_month=:month LIMIT 1',{account,month});
- return {prior,comparison,crm,displayCustomer,defaultDraft,saved:saved[0]||null};
+ const staleDraft=Boolean(saved[0]&&(communicationState.blocked||(communicationState.required&&!communicationState.draftVerified)));
+ return {prior,comparison,crm,displayCustomer,canonicalAccount,defaultDraft,communicationState,staleDraft,saved:staleDraft?null:saved[0]||null};
 }
 router.get(URL+'/email-draft',requireOwner,async(req,res,next)=>{
  try{
@@ -474,6 +509,7 @@ router.get(URL+'/email-draft',requireOwner,async(req,res,next)=>{
  }catch(e){next(e);}
 });
 router.post(URL+'/email-draft',requireOwner,async(req,res,next)=>{
+ let conn;
  try{
    if(!csrfValid(req))return res.sendStatus(403);
    const account=core.normaliseAccount(req.body.account),month=period(req.body.month);
@@ -481,20 +517,41 @@ router.post(URL+'/email-draft',requireOwner,async(req,res,next)=>{
    const body=String(req.body.body||'').trim();
    if(!account||!month||!safeEmail(recipient)||!safeSubject(subject)||!body||body.length>6000)
     return res.status(400).type('text/plain').send('Please enter a valid recipient, subject and message.');
-   const context=await draftContext(account,month);
-   if(!context)return res.sendStatus(404);
-   await db.execute(
+   conn=await db.getConnection();await conn.beginTransaction();
+   if(!await lockCommunication(conn,account)){await conn.rollback();return res.sendStatus(404);}
+   const context=await draftContext(account,month,conn);
+   if(!context){await conn.rollback();return res.sendStatus(404);}
+   communication.requireReview(context.communicationState);
+   if(context.communicationState.required&&(!recipient||req.body.confirm_recipient!=='1')){await conn.rollback();return res.status(422).type('text/plain').send('Enter and verify the current customer recipient.');}
+   await communication.markDraft(conn,{source:account,month,state:context.communicationState,expectedRevision:req.body.revision});
+   await conn.execute(
     'INSERT INTO account_intelligence_email_drafts(account_number,billing_month,recipient_email,subject,body,edited_by) '+
     'VALUES (:account,:month,:recipient,:subject,:body,:editor) '+
     'ON DUPLICATE KEY UPDATE recipient_email=VALUES(recipient_email),subject=VALUES(subject),'+
     'body=VALUES(body),edited_by=VALUES(edited_by)',
     {account,month,recipient:recipient||null,subject,body,editor:req.session.user.id});
-   await audit(req,{actionType:'account_intelligence_email_draft_saved',entityType:'billing_email_draft',
-     description:'Management saved an unsent client account email draft',
-     after:{account,month,recipientSet:Boolean(recipient),subjectLength:subject.length,bodyLength:body.length}});
+   await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,description,before_json,after_json) VALUES (:staff,:action,:type,:description,NULL,:after)',{staff:req.session.user.id,action:'account_intelligence_email_draft_saved',type:'billing_email_draft',description:'Management saved an unsent client account email draft',after:JSON.stringify({account,month,recipientSet:Boolean(recipient),subjectLength:subject.length,bodyLength:body.length,identityRevision:context.communicationState.revision})});
+   await conn.commit();
    setNotice(req,'Email draft saved. Nothing has been sent. Confirm recipient and attach the approved PDF before sending.');
    res.redirect(303,URL+'/email-draft?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(month));
+ }catch(e){if(conn)try{await conn.rollback();}catch(_){}communicationError(res,next,e);}
+ finally{if(conn)conn.release();}
+});
+router.post(URL+'/email-draft/verify-export',requireOwner,async(req,res,next)=>{
+ try{
+   if(!csrfValid(req))return res.sendStatus(403);
+   const account=core.normaliseAccount(req.body.account),month=period(req.body.month);
+   if(!account||!month)return res.sendStatus(400);
+   const context=await draftContext(account,month);
+   if(!context)return res.sendStatus(404);
+   const state=context.communicationState;
+   if(!state.linked||state.blocked||!state.approved)return res.status(409).json({error:'Confirm the current customer and billing period in Back Office first.'});
+   if(state.required&&(!state.draftVerified||req.body.revision!==state.revision||!context.saved||
+    !context.saved.recipient_email||String(req.body.recipient||'').trim()!==context.saved.recipient_email||
+    String(req.body.subject||'').trim()!==context.saved.subject||String(req.body.body||'').trim()!==context.saved.body)){
+     return res.status(409).json({error:'Reload, review and save the current verified recipient and email before copying or opening it.'});
+   }
+   res.set('Cache-Control','private,no-store');res.json({ok:true});
  }catch(e){next(e);}
 });
-
 module.exports=router;
