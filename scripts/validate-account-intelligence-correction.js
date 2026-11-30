@@ -35,3 +35,17 @@ test('staff and unconfirmed edits fail before accessing the database',async()=>{
  await assert.rejects(saveCorrection(db,{confirm_change:'1'},{id:1,role:'staff'}),{status:403});
  await assert.rejects(saveCorrection(db,{},{id:1,role:'manager'}),/Confirm/);
 });
+
+const {proposalFor,requirePending,validateDecision}=require('../src/services/account-intelligence-identity-review');
+test('proposal keys ignore repeat documents and case, but change with material evidence',()=>{
+ const account={id:101,display_name:'Synthetic Current',account_number:'BQA001',account_number_normalised:'BQA001'};
+ const a=proposalFor('BQA001',account,{id:1,source_customer_name:'Synthetic Prior'});
+ const b=proposalFor('BQA001',account,{id:2,source_customer_name:' synthetic  prior '});
+ assert.equal(a.fingerprint,b.fingerprint);
+ assert.equal(proposalFor('BQA001',account,{id:3,source_customer_name:'synthetic current'}),null);
+ assert.notEqual(a.fingerprint,proposalFor('BQA001',account,{id:3,source_customer_name:'Synthetic New'}).fingerprint);
+ assert.notEqual(a.fingerprint,proposalFor('BQA002',account,{id:4,source_customer_name:'Synthetic Prior'}).fingerprint);
+ assert.throws(()=>requirePending({...a,decision:{decision:'rejected'}},a.fingerprint),{status:409});
+ assert.throws(()=>requirePending(a,'other'),{status:409});
+ assert.throws(()=>validateDecision({id:1,role:'staff'},'Synthetic valid reason'),{status:403});
+});

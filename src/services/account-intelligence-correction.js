@@ -3,6 +3,7 @@
 // histories, staff owners or unrelated customer records are rewritten.
 const crypto=require('node:crypto');
 const {normaliseOfficialAccountNumber}=require('./provisional-account-approval');
+const identityReview=require('./account-intelligence-identity-review');
 const MAX_ROWS=250;
 const CLIENT_FIELDS={
  client_name:255,first_name:120,surname:120,company_name:255,cell_number:50,
@@ -178,6 +179,15 @@ async function saveCorrection(db,body,actor){
   const form=await readCorrection(conn,{source,id,contact:body.contact,lock:true});
   if(form.token!==body.snapshot)fail('The account or contact changed while this form was open. Reload and review the current details.',409);
   const account=form.account,old=account.account_number_normalised;
+  let proposal=null;
+  if(body.proposal_token){
+   try{
+    proposal=identityReview.requirePending(await identityReview.loadProposal(conn,{source,account,link:form.link,lock:true}),body.proposal_token);
+   }catch(e){if(e.status)fail(e.message,e.status);throw e;}
+   if((proposal.nameChanged?identityReview.nameKey(name)!==identityReview.nameKey(proposal.supplier.name):!same(name,account.display_name))||
+      number!==(proposal.numberChanged?proposal.supplier.number:old))
+    fail('The approved details must match the proposed supplier identity. Use the manual correction editor for different verified details.',409);
+  }
   if(!['active','unknown'].includes(account.account_status))fail('The selected account is inactive or cancelled. Review it in Customer Administration first.',409);
   if(norm(account.account_number)!==old)fail('The existing canonical account number is inconsistent. Review it before editing.',409);
   const renumber=number!==old,renamed=!same(account.display_name,name);
@@ -240,9 +250,25 @@ async function saveCorrection(db,body,actor){
   const after={account:saved.account,link:saved.link,renumber,renamed,linkChanged,contactKind:form.chosen.kind,contactId:form.chosen.id};
   await recordAudit(conn,actor,{action:'account_intelligence_master_corrected',type:'customer_accounts',id,before,after,reason,mode,source});
   if(form.row&&Object.keys(changes).length)await recordAudit(conn,actor,{action:'account_intelligence_contact_corrected',type:form.chosen.kind==='client'?'clients':'fixed_accounts',id:form.chosen.id,before:form.row,after:saved.row,reason,mode,source});
+  if(proposal)await identityReview.recordDecision(conn,proposal,{decision:'accepted',reason,actor,result:{id:saved.account.id,name:saved.account.display_name,number:saved.account.account_number,contactKind:form.chosen.kind,contactId:form.chosen.id}});
   await conn.commit();
-  return {source,id,renumber,renamed,linkChanged};
+  return {source,id,renumber,renamed,linkChanged,proposalAccepted:Boolean(proposal)};
  }catch(e){try{await conn.rollback();}catch(_){}throw e;}
  finally{conn.release();}
 }
-module.exports={CorrectionError,searchAccounts,readCorrection,saveCorrection,contactKey,editsFor,phone};
+async function rejectProposal(db,body,actor){
+ const reason=identityReview.validateDecision(actor,body.reason);
+ const source=sourceKey(body.account),id=positive(body.crm_account_id);
+ if(!id||!/^[a-f0-9]{64}$/.test(value(body.proposal_token)))fail('Invalid identity proposal.',400);
+ const conn=await db.getConnection();
+ try{
+  await conn.beginTransaction();
+  const form=await readCorrection(conn,{source,id,lock:true});
+  const proposal=identityReview.requirePending(await identityReview.loadProposal(conn,{source,account:form.account,link:form.link,lock:true}),body.proposal_token);
+  await identityReview.recordDecision(conn,proposal,{decision:'rejected',reason,actor,result:null});
+  await conn.commit();
+  return {source,id};
+ }catch(e){try{await conn.rollback();}catch(_){}throw e;}
+ finally{conn.release();}
+}
+module.exports={CorrectionError,searchAccounts,readCorrection,saveCorrection,rejectProposal,contactKey,editsFor,phone};

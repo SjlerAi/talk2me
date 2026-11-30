@@ -6,6 +6,7 @@ const mysql=require('mysql2/promise');
 const ejs=require('ejs');
 const correction=require('../src/services/account-intelligence-correction');
 const guard=require('../src/services/crm-identity-import-guard');
+const identityReview=require('../src/services/account-intelligence-identity-review');
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  const port=Number(process.env.QA_DB_PORT);
@@ -36,6 +37,8 @@ async function main(){
    INSERT INTO client_assignments(id,client_id,account_number,assigned_staff_id,is_active) VALUES(1,1001,'BQA0001',31,1),(2,1002,'BQA0001',33,1),(3,2001,'BQA0002',32,1),(4,1001,'BQA0001',99,0);
   `);
   await q(fs.readFileSync('migrations/039_account_intelligence.sql','utf8'));
+  await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
+  await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
   await q(`INSERT INTO account_intelligence_documents(id,account_number,original_filename,stored_filename,document_sha256,source_customer_name,uploaded_by) VALUES(1,'BQA0001','synthetic.pdf','00000000-0000-4000-8000-000000000001',REPEAT('a',64),'Synthetic old holder',1);
   INSERT INTO account_intelligence_account_links(account_number,crm_account_id,confirmed_by) VALUES('BQA0001',101,1);
   INSERT INTO account_intelligence_reviews(account_number,prior_month,current_month,match_key,status,reason,reviewer_id) VALUES('BQA0001','2026-10','2026-11','SYN','verified','Synthetic original review',1);`);
@@ -67,6 +70,31 @@ async function main(){
   await assert.rejects(save(f,{display_name:'Stale edit'}),{status:409});
   await assert.rejects(save(saved,{detail_cell_number:'0710000003'}),{status:409});
   await assert.rejects(read(101,'client:2001'),{status:409});
+  // The same outdated supplier name is rejected once, even after a fresh upload.
+  const proposal=await identityReview.loadProposal(db,{source:saved.source,account:saved.account,link:saved.link});
+  assert.equal(proposal.supplier.name,'Synthetic old holder');
+  const rejectBody={account:saved.source,crm_account_id:'101',proposal_token:proposal.fingerprint,reason:'Synthetic source name is obsolete'};
+  const beforeReject=await read(101,'client:1001');
+  await assert.rejects(correction.rejectProposal(db,rejectBody,{id:9,role:'staff'}),{status:403});
+  await correction.rejectProposal(db,rejectBody,actor);
+  assert.equal((await identityReview.loadProposal(db,{source:saved.source,account:saved.account,link:saved.link})).decision.decision,'rejected');
+  assert.deepEqual(await read(101,'client:1001'),beforeReject);
+  await assert.rejects(correction.rejectProposal(db,rejectBody,actor),{status:409});
+  await q("INSERT INTO account_intelligence_documents(id,account_number,original_filename,stored_filename,document_sha256,source_customer_name,uploaded_by) VALUES(2,'BQA0001','synthetic-repeat.pdf','00000000-0000-4000-8000-000000000002',REPEAT('b',64),' SYNTHETIC OLD HOLDER ',1)");
+  assert.equal((await identityReview.loadProposal(db,{source:saved.source,account:saved.account,link:saved.link})).decision.decision,'rejected');
+  await q("INSERT INTO account_intelligence_documents(id,account_number,original_filename,stored_filename,document_sha256,source_customer_name,uploaded_by) VALUES(3,'BQA0001','synthetic-new.pdf','00000000-0000-4000-8000-000000000003',REPEAT('c',64),'Synthetic verified replacement',1)");
+  const changed=await identityReview.loadProposal(db,{source:saved.source,account:saved.account,link:saved.link});
+  assert.notEqual(changed.fingerprint,proposal.fingerprint);assert.equal(changed.decision,null);
+  const proposalHTML=await ejs.renderFile('views/partials/account-intelligence-correction.ejs',{selected:saved.source,sourceName:changed.supplier.name,month:'2026-11',basePath:'',crm:{status:'linked',account:saved.account},correction:{...saved,q:'',candidates:[],approval:changed},identityProposal:changed,csrf:'synthetic-token'});
+  assert.match(proposalHTML,/NO — keep current CRM details/);assert.match(proposalHTML,/YES — confirm and update master CRM/);
+  await assert.rejects(save(saved,{proposal_token:proposal.fingerprint,display_name:'Synthetic old holder'}),{status:409});
+  await assert.rejects(save(saved,{proposal_token:changed.fingerprint,display_name:'Not the proposed name'}),{status:409});
+  await save(saved,{proposal_token:changed.fingerprint,display_name:changed.supplier.name,detail_client_name:changed.supplier.name});
+  assert.equal((await one('SELECT decision FROM account_intelligence_identity_decisions WHERE decision_key=:key',{key:changed.fingerprint})).decision,'accepted');
+  assert.equal((await read(101,'client:1001')).row.client_name,changed.supplier.name);
+  assert.equal(await identityReview.loadProposal(db,{source:saved.source,account:(await read()).account,link:(await read()).link}),null);
+  assert.deepEqual(await one('SELECT * FROM clients WHERE id=1002'),unaffected);
+  assert.deepEqual(await one('SELECT * FROM clients WHERE id=2001'),unrelated);
   const fixed=await read(101,'fixed:5001');
   await save(fixed,{detail_customer_name:'Synthetic current holder',detail_contact_number:'0210000001'});
   assert.equal((await read(101,'fixed:5001')).row.contact_number_normalised,'27210000001');
@@ -98,10 +126,10 @@ async function main(){
   await assert.rejects(save(beforeFailure,{display_name:'Must roll back'}),/Synthetic audit failure/);
   assert.equal((await read(202)).account.display_name,beforeFailure.account.display_name);
   assert.equal((await one('SELECT COUNT(*) n FROM audit_log')).n,auditCount);
-  assert.deepEqual(await one('SELECT * FROM account_intelligence_documents'),originalDoc);
+  assert.deepEqual(await one('SELECT * FROM account_intelligence_documents WHERE id=1'),originalDoc);
   assert.deepEqual(await one('SELECT * FROM account_intelligence_reviews'),originalReview);
   assert.deepEqual(await one('SELECT * FROM fixed_services'),fixedService);
-  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence');
+  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial');
  }finally{await db.end();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

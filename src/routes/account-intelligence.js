@@ -12,6 +12,7 @@ const core=require('../services/account-intelligence-core');
 const {extractPdfText}=require('../services/account-intelligence-pdf');
 const presentation=require('../services/account-intelligence-presentation');
 const identityCorrection=require('../services/account-intelligence-correction');
+const identityReview=require('../services/account-intelligence-identity-review');
 
 const router=express.Router();
 const URL='/backoffice/account-intelligence';
@@ -107,7 +108,7 @@ async function crmSnapshot(accountNumber) {
      'ORDER BY fs.id LIMIT 1001',{id:account.id,number:canonicalNumber});
    fixedTruncated=rows.length>1000;fixedServices=rows.slice(0,1000);
  }catch(e){fixedServices=null;}
- return {status:confirmed?'linked':'candidate',account,lines:lines.slice(0,5000),truncated,fixedServices,fixedTruncated,confirmedAt:link?.confirmed_at||null};
+ return {status:confirmed?'linked':'candidate',account,lines:lines.slice(0,5000),truncated,fixedServices,fixedTruncated,confirmedAt:link?.confirmed_at||null,link:confirmed?link:null};
 }
 
 async function accountActivity(crm,month) {
@@ -156,13 +157,14 @@ async function dashboard(req,res) {
  const selected=String(req.query.account||accounts[0]||'').trim().toUpperCase();
  const month=period(req.query.month)||new Date().toISOString().slice(0,7);
  const prior=previousMonth(month);
- let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null,correction=null;
+ let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null,correction=null,identityProposal=null;
  if(selected&&accounts.includes(selected)){
    const entries=await accountRows(selected);
    report=core.compareMonths(entries,prior,month);
    crm=await crmSnapshot(selected);
    sourceName=documents.find(x=>x.account_number===selected&&x.source_customer_name)?.source_customer_name||null;
    displayCustomer=presentation.customerName(crm,sourceName);
+   identityProposal=await identityReview.loadProposal(db,{source:selected,account:crm.account,link:crm.link});
    if(req.query.correct==='1'){
      const q=String(req.query.q||'').slice(0,100);
      const candidates=await identityCorrection.searchAccounts(db,q);
@@ -170,7 +172,8 @@ async function dashboard(req,res) {
        const form=await identityCorrection.readCorrection(db,{
          source:selected,id:req.query.crm_id||crm.account?.id||null,contact:req.query.contact||'none'
        });
-       correction={...form,q,candidates,error:null};
+       const approval=identityProposal&&!identityProposal.decision&&req.query.approve===identityProposal.fingerprint&&Number(form.account?.id)===Number(identityProposal.current.id)?identityProposal:null;
+       correction={...form,q,candidates,error:null,approval};
      }catch(e){
        if(!(e instanceof identityCorrection.CorrectionError))throw e;
        correction={account:null,row:null,q,candidates,error:e.message};
@@ -200,7 +203,7 @@ async function dashboard(req,res) {
  res.set('Cache-Control','private,no-store');
  res.render('account-intelligence',{
    title:'Account Intelligence',csrf:csrf(req),documents,accounts,selected,month,prior,
-   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
+   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,identityProposal,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
  });
 }
 router.get(URL,requireOwner,async(req,res,next)=>{
@@ -208,7 +211,7 @@ router.get(URL,requireOwner,async(req,res,next)=>{
  catch(e) {
    if(e.code==='ER_NO_SUCH_TABLE')return res.status(503).render('account-intelligence',{
      title:'Account Intelligence',csrf:csrf(req),documents:[],accounts:[],selected:'',month:'',prior:'',
-     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
+     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,identityProposal:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
      renderError:null,rand:core.rand
    });
    next(e);
@@ -387,6 +390,21 @@ router.post(URL+'/confirm-account',requireOwner,async(req,res,next)=>{
  }catch(e){if(conn)try{await conn.rollback();}catch(_){}next(e);}
  finally{if(conn)conn.release();}
 });
+router.post(URL+'/reject-identity-proposal',requireOwner,async(req,res,next)=>{
+ try{
+   if(!csrfValid(req))return res.sendStatus(403);
+   const month=period(req.body.month);
+   if(!month)return res.sendStatus(400);
+   const result=await identityCorrection.rejectProposal(db,req.body,{
+     id:req.session.user.id,role:req.session.user.role,ip:req.ip,ua:req.get('user-agent')
+   });
+   setNotice(req,'NO recorded. Existing verified CRM identity retained; identical supplier details will not require another decision.');
+   res.redirect(303,URL+'?account='+encodeURIComponent(result.source)+'&month='+encodeURIComponent(month));
+ }catch(e){
+   if(e instanceof identityCorrection.CorrectionError||[403,409,422].includes(e.status))return res.status(e.status).render('error',{title:'Identity decision not saved',message:e.message});
+   next(e);
+ }
+});
 router.post(URL+'/correct-account',requireOwner,async(req,res,next)=>{
  try{
    if(!csrfValid(req))return res.sendStatus(403);
@@ -395,7 +413,7 @@ router.post(URL+'/correct-account',requireOwner,async(req,res,next)=>{
    const result=await identityCorrection.saveCorrection(db,req.body,{
      id:req.session.user.id,role:req.session.user.role,ip:req.ip,ua:req.get('user-agent')
    });
-   setNotice(req,'Verified CRM correction saved to the master record. Original statements and review history are unchanged. Review any earlier customer email drafts before using them.');
+   setNotice(req,(result.proposalAccepted?'YES recorded. ':'')+'Verified CRM correction saved to the master record. Original statements and review history are unchanged. Review any earlier customer email drafts before using them.');
    res.redirect(303,URL+'?account='+encodeURIComponent(result.source)+'&month='+encodeURIComponent(month));
  }catch(e){
    if(e instanceof identityCorrection.CorrectionError)return res.status(e.status).render('error',{title:'CRM correction not saved',message:e.message});

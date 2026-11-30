@@ -76,7 +76,7 @@
       </section>
     </div>
     <% if(report){ %>
-      <%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath}) %>
+      <%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath,identityProposal:typeof identityProposal==='undefined'?null:identityProposal}) %>
       <section class="ai-card">
         <h2><%= displayCustomer||'Customer name pending' %></h2>
         <p class="ai-sub"><strong>Account number: <%= selected %></strong> · <strong><%= monthLabel(prior) %> compared with <%= monthLabel(month) %></strong></p>
