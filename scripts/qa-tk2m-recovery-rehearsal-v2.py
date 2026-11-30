@@ -127,6 +127,11 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     assert "/home/talk/" not in text and 'SOURCE = "talk_crm_stage"' not in text
+    # Synthetic-only diagnostic: expose the exact unsupported syntax in this
+    # disposable dump, never a real customer backup or production helper log.
+    anchor = 'raise Refused("unsupported table-only dump format")'
+    assert text.count(anchor) == 1
+    text = text.replace(anchor, 'raise Refused("unsupported table-only dump format: "+repr(line[:160]))')
     helper = ops / "tk2m-recovery-rehearsal-v2.py"
     helper.write_text(text)
     helper.chmod(0o700)
