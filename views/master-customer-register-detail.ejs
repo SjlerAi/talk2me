@@ -45,10 +45,10 @@
     <div class="scroll"><table><thead><tr><th>Number / service</th><th>Type</th><th>Customer relationship</th><th>Records</th><th>Open</th></tr></thead><tbody>
       <% services.forEach(s=>{ const evidence=JSON.parse(s.evidence_json||'{}'); %>
         <tr>
-          <td><strong><%= s.phone||s.service_key %></strong><small class="muted" style="display:block"><%= s.display_name %></small></td>
+          <td><strong><%= s.current_phone||s.phone||s.service_key %></strong><small class="muted" style="display:block"><%= s.current_display_name||s.display_name %></small><% if(s.source_phone_differs){ %><small class="muted" style="display:block">Historical snapshot: <%= s.historical_phone %></small><% } %></td>
           <td><%= s.service_type==='fixed'?'Fixed service':s.service_type==='voip'?'VoIP':
             s.service_type==='mobile'?'Mobile':'Other telephone' %></td>
-          <td><span class="pill"><%= s.link_state==='verified_crm_supplier_link'?'CRM + supplier match':
+          <td><span class="pill"><%= s.source_phone_differs?'Current CRM line — historical source number differs':s.link_state==='verified_crm_supplier_link'?'CRM + supplier match':
             s.link_state==='crm_customer_linked'?'CRM record found':
             s.link_state==='account_only_no_customer'?'Account known; customer pending':
             s.link_state==='needs_conflict_review'?'Check conflicting information':'Customer not identified' %></span>

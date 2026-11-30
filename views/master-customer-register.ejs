@@ -32,7 +32,7 @@
   <div class="cards">
     <div class="card"><strong><%= stats.account_groups %></strong><small>Customer / account-holder groups</small></div>
     <div class="card"><strong><%= stats.services %></strong><small>Telephone and fixed-service entries</small></div>
-    <div class="card"><strong><%= stats.verified_links %></strong><small>Customer-to-supplier links verified</small></div>
+    <div class="card"><strong><%= stats.verified_links %></strong><small>Snapshot customer-to-supplier links</small></div>
     <div class="card"><strong><%= stats.account_only %></strong><small>Service linked to an account, person not confirmed</small></div>
     <div class="card"><strong><%= stats.conflicts %></strong><small>Service records needing account or identity review</small></div>
   </div>
@@ -43,7 +43,7 @@
   <div class="warn"><strong>Source freshness:</strong> Snapshot #<%= active.run_id %>, compiled
     <%= active.completed_at?new Date(active.completed_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'date pending' %>.
     Provider contract activity is based on the last uploaded report, not a live Vodacom connection.
-    New changes require rebuilding the master register until real-time synchronization is enabled.</div>
+    Current linked CRM customer details are displayed from CRM. Snapshot relationships and provider evidence remain historical until rebuilt.</div>
   <section class="panel">
     <h2>Find a customer or account and see all its services</h2>
     <form class="toolbar" method="get" action="<%= basePath %>/master-register">
