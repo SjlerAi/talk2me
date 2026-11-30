@@ -188,7 +188,7 @@ else:
  if len(entries)>50000: raise RuntimeError("metadata limit")
 out={}
 for n in sorted(entries):
- p=os.path.join(root,n)
+ p=root if n=="." else os.path.join(root,n)
  s=os.lstat(p)
  if os.listxattr(p,follow_symlinks=False): raise RuntimeError("unsupported extended attributes")
  if stat.S_ISLNK(s.st_mode):
