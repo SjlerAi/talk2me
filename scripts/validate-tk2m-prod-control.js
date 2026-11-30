@@ -16,6 +16,11 @@ for(const term of [
 ])expect(term);
 assert.doesNotMatch(agent,/DRIVER=.+tk2m-crm-deploy-stage/);
 assert.doesNotMatch(agent,/CONTROL_REF=refs\/heads\/deploy\/ui-uat-control/);
-assert.match(agent, /\[\[ "\$action" == hold \]\] && exit 0/);
+assert.match(agent, /if ! flock -n 8; then\s+printf 'TK2M_PRODUCTION_POLLER_BUSY\\n'\s+exit 0\s+fi/);
+const holdBlock=agent.match(/if \[\[ "\$action" == hold \]\]; then[\s\S]*?\nfi/);
+assert.ok(holdBlock,'Validated HOLD must have its own non-activating branch');
+assert.match(holdBlock[0], /printf 'TK2M_PRODUCTION_HOLD_ACK control=%s request=%s\\n' "\$head" "\$request"\s+exit 0/);
+assert.ok(agent.indexOf(holdBlock[0])>agent.indexOf('read -r action branch sha request expected_previous'));
+assert.ok(agent.indexOf(holdBlock[0])<agent.indexOf('contract="$("$DRIVER"'));
 assert.match(agent, /last-verified-release/);
 console.log('TK2M_PRODUCTION_POLLER_CONTRACT_PASS');
