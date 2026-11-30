@@ -18,7 +18,8 @@ HEALTH_URL=https://crm.tk2m.co.za/api/health
 fail(){ printf 'TK2M_PROD_POLLER_REFUSED: %s\n' "$*" >&2; exit 1; }
 [[ -f /home/talk/crm-live/PRODUCTION_ACTIVE ]] || fail "production marker absent"
 [[ -d "$CONTROL/.git" && -x "$DRIVER" && -d "$APP/.git" ]] || fail "installed production control/driver missing"
-exec 8>"$STATE/production-poller.lock"
+[[ -f "$STATE/production-poller.lock" && ! -L "$STATE/production-poller.lock" ]] || fail "poller lock identity"
+exec 8>>"$STATE/production-poller.lock"
 if ! flock -n 8; then
   printf 'TK2M_PRODUCTION_POLLER_BUSY\n'
   exit 0

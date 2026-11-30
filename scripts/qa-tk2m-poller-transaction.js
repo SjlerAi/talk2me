@@ -51,6 +51,7 @@ function exercise(scenario,options={}){
   fs.writeFileSync(root+'/control/deploy/tk2m-crm-live-control.json',JSON.stringify(manifest));
   const initial={scenario,old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
   fs.writeFileSync(state,JSON.stringify(initial));
+  fs.writeFileSync(ops+'/production-poller.lock','',{mode:0o600});
   fs.writeFileSync(ops+'/last-verified-release',(options.drift?oldReq+' '+'d'.repeat(40)+' '+oldBranch:oldReceipt)+'\n',{mode:0o600});
   for(const name of ['git','curl','ps','sleep','cloudlinux-selector'])fs.writeFileSync(bin+'/'+name,fixtureProgram,{mode:0o700});
   fs.writeFileSync(ops+'/deploy-tk2m-live',fixtureProgram,{mode:0o700});

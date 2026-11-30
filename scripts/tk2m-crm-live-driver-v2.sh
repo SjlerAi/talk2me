@@ -17,6 +17,13 @@ if [[ "${4:-}" == adopt ]]; then
   [[ -f "$OPS/production-poller.lock" && ! -L "$OPS/production-poller.lock" ]] || exit 1
   exec 8>>"$OPS/production-poller.lock"
   flock -n 8 || { echo 'TK2M_DRIVER_REFUSED poller busy' >&2; exit 1; }
+elif [[ "${4:-}" == run || "${4:-}" == finalize || "${4:-}" == rollback ]]; then
+  # Routine mutations require the inherited native poller lock, not a direct
+  # invocation of a candidate release through a different terminal route.
+  [[ -f "$OPS/production-poller.lock" && ! -L "$OPS/production-poller.lock" &&
+     "$(readlink "/proc/$/fd/8" 2>/dev/null)" == "$OPS/production-poller.lock" ]] ||
+    { echo 'TK2M_DRIVER_REFUSED inherited poller lock absent' >&2; exit 1; }
+  flock -n 8 || { echo 'TK2M_DRIVER_REFUSED inherited poller lock busy' >&2; exit 1; }
 fi
 exec 9>>"$OPS/deploy.lock" 10>>"$OPS/review-migration.lock"
 flock -n 9 || { echo 'TK2M_DRIVER_REFUSED deployment busy' >&2; exit 1; }

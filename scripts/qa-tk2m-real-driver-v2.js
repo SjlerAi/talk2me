@@ -5,6 +5,7 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const assert=require('node:assert/strict'),{spawnSync}=require('node:child_process');
 const source=fs.readFileSync(path.join(__dirname,'tk2m-crm-live-driver-v2.sh'),'utf8');
+const pollerSource=fs.readFileSync(path.join(__dirname,'tk2m-crm-live-agent.sh'),'utf8');
 const oldBranch='release/tk2m-previous-qa',newBranch='release/tk2m-candidate-qa',controlBranch='deploy/tk2m-crm-control';
 const oldRequest='tk2m-previous-qa-0001',request='tk2m-candidate-qa-0002';
 const oldBoot='2026-11-27T06:00:00.000Z',newBoot='2026-11-27T06:01:00.000Z';
@@ -124,10 +125,37 @@ function exercise(options,body){
   .replaceAll('https://github.com/SjlerAi/talk2me.git',src)
   .replaceAll('https://crm.tk2m.co.za/api/','https://tk2m-driver-fixture.invalid/api/');
  assert.doesNotMatch(driver,/\/home\/talk|https:\/\/github\.com|https:\/\/crm\.tk2m\.co\.za\/api\//);
- const driverPath=root+'/driver.sh';write(driverPath,driver,0o700);
- const call=(mode,{busy=false}={})=>{
+ const driverPath=ops+'/deploy-tk2m-live';write(driverPath,driver,0o700);
+ // Exercise actual poller + actual driver together. Simulated Passenger
+ // restart updates only the fixture worker proof, never a real process.
+ write(bin+'/ps','#!/bin/sh\nexit 0\n',0o700);
+ write(bin+'/sleep','#!/bin/sh\nexit 0\n',0o700);
+ write(bin+'/cloudlinux-selector',[
+  '#!/usr/bin/env node',
+  "const fs=require('node:fs'),p=process.env.QA_STATE,s=JSON.parse(fs.readFileSync(p,'utf8'));",
+  "if(s.restartRefused)process.exit(1);",
+  "const m=JSON.parse(fs.readFileSync(process.env.QA_ROOT+'/app/.talk2me-release.json','utf8'));",
+  "s.worker=m.commit;s.boot='2026-11-27T06:01:00.000Z';fs.writeFileSync(p,JSON.stringify(s));"
+ ].join('\n'),0o700);
+ let poller=pollerSource.replace('export PATH="/opt/alt/alt-nodejs20/root/usr/bin:/usr/local/bin:/usr/bin:/bin:$PATH"','export PATH="'+bin+':'+path.dirname(process.execPath)+':/usr/local/bin:/usr/bin:/bin"')
+  .replaceAll('/home/talk/crm-live',root+'/crm-live')
+  .replaceAll('/home/talk/repositories/talk2me-crm-stage',app)
+  .replaceAll('/home/talk/tk2m-crm-deploy-control',control)
+  .replaceAll('/usr/sbin/cloudlinux-selector',bin+'/cloudlinux-selector')
+  .replaceAll('https://crm.tk2m.co.za/api/','https://tk2m-driver-fixture.invalid/api/')
+  .replace('kill -TERM "$current_pid"','exit 97 # real process signals forbidden in fixture');
+ assert.doesNotMatch(poller,/\/home\/talk|\/usr\/sbin\/cloudlinux-selector|https:\/\/crm\.tk2m\.co\.za\/api\/|kill -TERM/);
+ const pollerPath=root+'/poller.sh';write(pollerPath,poller,0o700);
+ const runPoller=()=>{
+  const r=spawnSync('bash',[pollerPath],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile}});
+  assert.ifError(r.error);return {status:r.status,output:(r.stdout+r.stderr).trim()};
+ };
+ const call=(mode,{busy=false,direct=false}={})=>{
   const args=[man.release_branch,man.release_sha,request,mode];
-  const runArgs=busy?['-c','exec 8>>"$1"; flock -n 8; shift; exec bash "$@"','qa',ops+'/deploy.lock',driverPath,...args]:[driverPath,...args];
+  let runArgs=[driverPath,...args];
+  if(busy)runArgs=['-c','exec 7>>"$1"; flock -n 7; shift; exec bash "$@"','qa',ops+'/deploy.lock',driverPath,...args];
+  else if(!direct&&['run','finalize','rollback'].includes(mode))
+   runArgs=['-c','exec 8>>"$1"; flock -n 8; shift; exec bash "$@"','qa',ops+'/production-poller.lock',driverPath,...args];
   const r=spawnSync('bash',runArgs,{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile}});
   assert.ifError(r.error);return {status:r.status,output:(r.stdout+r.stderr).trim()};
  };
@@ -136,7 +164,7 @@ function exercise(options,body){
  const activateWorker=()=>setState({...getState(),worker:next,boot:newBoot});
  const status=()=>ok('status');
  const journal=()=>JSON.parse(read(ops+'/release-journals-v2/'+request+'/journal.json'));
- body({old,next,app,ops,backups,request,priorReceipt,receipt,head,meta,modes,call,ok,no,status,journal,getState,setState,activateWorker});
+ body({old,next,app,ops,backups,request,priorReceipt,receipt,head,meta,modes,call,ok,no,status,journal,getState,setState,activateWorker,runPoller});
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 }
 let count=0;
@@ -145,6 +173,7 @@ try{
  scenario('actual code-only driver journal, worker proof and no replay',{},f=>{
   assert.match(f.ok('contract-v2'),/TK2M_DRIVER_V2_ACTIVATION_JOURNAL_AND_RECEIPT/);
   assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');
+  assert.match(f.no('run',{direct:true}),/inherited poller lock absent/);
   assert.match(f.no('dry-run',{busy:true}),/deployment busy/);
   assert.match(f.ok('dry-run'),/DRY_RUN_PASS/);assert.equal(f.head(),f.old);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(fs.readdirSync(f.backups).length,0);
   f.ok('run');assert.equal(f.head(),f.next);assert.equal(f.meta().commit,f.next);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_ACTIVATED');
@@ -180,5 +209,17 @@ try{
   assert.equal(fs.statSync(f.app+'/tmp/restart.txt').mtimeMs,marker);assert.equal(f.getState().migrationCalls,0);f.no('adopt');
  });
  scenario('adoption schema proof missing, no receipt write',{adopt:true,badSchema:true},f=>{f.no('adopt');assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW')});
+ scenario('actual poller and paired driver full release, restart, finalize and replay',{dependencies:true,migration:true},f=>{
+  const r=f.runPoller();assert.equal(r.status,0,r.output);assert.match(r.output,/TK2M_PRODUCTION_DEPLOY_PROVEN/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.head(),f.next);assert.equal(f.getState().worker,f.next);
+  assert.equal(f.getState().migrationCalls,1);assert.equal(f.receipt(),f.request+' '+f.next+' '+newBranch);
+  const again=f.runPoller();assert.equal(again.status,0,again.output);assert.equal(f.getState().migrationCalls,1);
+ });
+ scenario('actual poller and paired driver activation failure restores prior source and dependencies',{dependencies:true},f=>{
+  f.setState({...f.getState(),restartRefused:true});
+  const r=f.runPoller();assert.notEqual(r.status,0,r.output);assert.match(r.output,/previous release restored and hosted proof PASS/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');assert.equal(f.head(),f.old);assert.equal(f.getState().worker,f.old);
+  assert.equal(f.receipt(),f.priorReceipt);assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');
+ });
  console.log('TK2M_ACTUAL_DRIVER_ISOLATED_TRANSACTION_PASS '+count+' scenarios (real Git/locks/files, fixture DB/npm/network)');
 }finally{process.umask(previousUmask)}
