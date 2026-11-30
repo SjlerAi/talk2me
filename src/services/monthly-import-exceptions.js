@@ -84,6 +84,11 @@ function decorateException(row) {
 }
 
 function matchesQueueFilter(row, filters) {
+  // Keep an explicit history filter, but don't ask management to decide a
+  // known rejected identifier again in the outstanding/conflict work queues.
+  let identity;
+  try {identity=(typeof row.candidate_json==='string'?JSON.parse(row.candidate_json):row.candidate_json)?.identityReview;}catch{}
+  if(identity?.blocksImport&&identity.decision==='rejected'&&row.exception_kind==='rejected'&&filters.exception!=='rejected')return false;
   if (filters.exception !== 'all' && row.exception_kind !== filters.exception) return false;
   if (!filters.search) return true;
   const haystack = [

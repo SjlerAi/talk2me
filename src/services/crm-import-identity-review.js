@@ -141,11 +141,31 @@ function correctionBody(p,form,body){
  const fields=['client_name','first_name','surname','company_name','cell_number','alt_number','main_contact_name','main_contact_number','email','city_town','id_number','birthday'];
  return {...body,display_name:form.account.display_name,account_number:form.account.account_number,contact:form.row?'client:'+form.row.id:'none',...Object.fromEntries(form.row?fields.map(k=>['detail_'+k,String(form.row[k]??'')]):[]),...p.proposed};
 }
+// An identifier-changing proposal cannot be safely applied as an ordinary import.
+// Reflect the management NO in matching/action status without deleting supplier evidence.
+// The same transaction records the original decision and closes every matching pending row.
+async function syncRejectedIdentity(conn,key){
+ await conn.execute(`
+  UPDATE monthly_import_matches m
+  JOIN monthly_import_actions a ON a.match_id=m.id AND a.import_row_id=m.import_row_id
+  JOIN account_intelligence_identity_import_proposals p
+    ON p.proposal_key=JSON_UNQUOTE(JSON_EXTRACT(m.candidate_json,'$.identityReview.key'))
+  SET m.review_status='rejected',m.reviewed_by=p.decided_by,m.reviewed_at=p.decided_at,
+      m.review_notes=CONCAT('Identity review NO: ',p.proposal_key),
+      m.candidate_json=JSON_SET(m.candidate_json,'$.identityReview.decision','rejected'),
+      a.approval_status='rejected',a.approved_by=p.decided_by,a.approved_at=p.decided_at
+  WHERE p.proposal_key=:key AND p.decision='rejected'
+    AND JSON_UNQUOTE(JSON_EXTRACT(m.candidate_json,'$.identityReview.blocksImport'))='true'
+    AND a.applied_status='not_applied'
+    AND m.review_status='pending' AND a.approval_status='pending'
+ `,{key});
+}
 async function recordDecision(conn,p,{decision,reason,actor,result=null}){
  reason=validateDecision(actor,reason);
  if(!['accepted','rejected'].includes(decision))conflict('Invalid management decision.',400);
  const [write]=await conn.execute('UPDATE account_intelligence_identity_import_proposals SET decision=:decision,reason=:reason,decided_by=:by,decided_at=NOW(),result_json=:result WHERE proposal_key=:key AND decision="pending"',{key:p.proposal_key,decision,reason,by:actor.id,result:result?JSON.stringify(result):null});
  if(write.affectedRows!==1)conflict('This review has already been decided.');
+ if(decision==='rejected')await syncRejectedIdentity(conn,p.proposal_key);
  await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent) VALUES (:staff,:action,:type,:id,:description,:before,:after,:ip,:ua)',{
   staff:actor.id,action:'crm_import_identity_'+decision,type:'customer_accounts',id:p.account_id,description:('Imported identity '+decision+': '+reason).slice(0,500),
   before:JSON.stringify(p.current),after:JSON.stringify({proposalKey:p.proposal_key,sourceRowId:p.latest_source_row_id,supplier:p.proposed,decision,result}),ip:clean(actor.ip).slice(0,64),ua:clean(actor.ua).slice(0,255)
@@ -156,4 +176,4 @@ async function listProposals(conn,status='pending'){
  const [rows]=await conn.execute('SELECT * FROM account_intelligence_identity_import_proposals WHERE decision=:status ORDER BY last_seen DESC,proposal_key LIMIT 100',{status});
  return rows.map(hydrate);
 }
-module.exports={sourceIdentity,sourceSignature,buildReferences,loadReviewReferences,detectProposal,saveProposal,loadPending,assertCurrent,correctionBody,recordDecision,listProposals};
+module.exports={sourceIdentity,sourceSignature,buildReferences,loadReviewReferences,detectProposal,saveProposal,loadPending,assertCurrent,correctionBody,recordDecision,listProposals,syncRejectedIdentity};
