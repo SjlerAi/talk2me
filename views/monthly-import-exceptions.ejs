@@ -66,7 +66,9 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
           <div><dt>Current status</dt><dd><%= row.requiredAction %></dd></div>
         </dl>
 
-        <% if(row.applied_status!=='failed'){ %>
+        <% if(row.identityRejectionResolved){ %>
+          <p class="notice success">Management NO is recorded. Current CRM details retained. This original supplier row is history only; materially different evidence can be reviewed as a new proposal.</p>
+        <% } else if(row.applied_status!=='failed'){ %>
           <form class="mie-correction" method="post" action="<%= basePath %>/backoffice/monthly-import-management/exceptions/<%= row.row_id %>/correct<%= panelMode?'?panel=1':'' %>">
             <input type="hidden" name="return_query" value="<%= formQuery %>">
             <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>

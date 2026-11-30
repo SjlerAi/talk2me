@@ -144,6 +144,12 @@ function correctionBody(p,form,body){
 // An identifier-changing proposal cannot be safely applied as an ordinary import.
 // Reflect the management NO in matching/action status without deleting supplier evidence.
 // The same transaction records the original decision and closes every matching pending row.
+function isResolvedIdentityRejection(row){
+ let review;
+ try{review=json(row.candidate_json).identityReview;}catch{return false;}
+ return row.review_status==='rejected'&&row.approval_status==='rejected'
+   &&row.applied_status==='not_applied'&&review?.blocksImport===true&&review.decision==='rejected';
+}
 async function syncRejectedIdentity(conn,key){
  await conn.execute(`
   UPDATE monthly_import_matches m
@@ -176,4 +182,4 @@ async function listProposals(conn,status='pending'){
  const [rows]=await conn.execute('SELECT * FROM account_intelligence_identity_import_proposals WHERE decision=:status ORDER BY last_seen DESC,proposal_key LIMIT 100',{status});
  return rows.map(hydrate);
 }
-module.exports={sourceIdentity,sourceSignature,buildReferences,loadReviewReferences,detectProposal,saveProposal,loadPending,assertCurrent,correctionBody,recordDecision,listProposals,syncRejectedIdentity};
+module.exports={sourceIdentity,sourceSignature,buildReferences,loadReviewReferences,detectProposal,saveProposal,loadPending,assertCurrent,correctionBody,recordDecision,listProposals,syncRejectedIdentity,isResolvedIdentityRejection};

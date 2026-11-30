@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const {isResolvedIdentityRejection}=require('./crm-import-identity-review');
 const { filtersFrom, whereFor, FROM_SQL } = require('./monthly-import-management');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 const {
@@ -201,6 +202,7 @@ function classifyBulkSafety(row, evidence) {
   }
   if (row.applied_status === 'applied') return exclusion(row, 'completed', 'This action is already completed and will not be applied again.', 'No action needed');
   if (row.applied_status === 'failed') return exclusion(row, 'failed', row.error_text || 'The previous action failed and requires investigation.', 'Check failed record');
+  if (isResolvedIdentityRejection(row)) return exclusion(row,'identity_rejected','Management already rejected this identity. Current CRM details retained; original supplier row kept for audit.','No action needed');
   if (row.approval_status === 'rejected' || row.review_status === 'rejected') {
     return exclusion(row, 'exception', 'This row was rejected and remains excluded.', 'No action needed');
   }
@@ -307,7 +309,7 @@ function buildCounts(rows) {
   const counts = {
     selected: rows.length, safe: 0, existingMobile: 0, newMobile: 0, fixed: 0,
     excluded: 0, exceptions: 0, conflicts: 0, missingInformation: 0,
-    fixedApprovals: 0, failed: 0, completed: 0
+    fixedApprovals: 0, failed: 0, completed: 0, identityRejected: 0
   };
   for (const row of rows) {
     if (row.safe) {
@@ -322,6 +324,7 @@ function buildCounts(rows) {
       else if (row.category === 'fixed_approval') counts.fixedApprovals += 1;
       else if (row.category === 'failed') counts.failed += 1;
       else if (row.category === 'completed') counts.completed += 1;
+      else if (row.category === 'identity_rejected') counts.identityRejected += 1;
       else counts.exceptions += 1;
     }
   }

@@ -69,6 +69,7 @@
               <section><h3>Reason</h3><p><%= row.match_reason %></p><small><%= Number(row.confidence_score||0) %>% confidence</small></section>
               <section class="decision-section">
                 <h3>Decision</h3>
+                <% if(row.review_status==='pending'&&row.approval_status==='pending'){ %>
                 <form class="decision-form conflict-decision-form" data-conflict-decision method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= selectedBatch.id %>/matches/<%= row.id %>/decision<%= panelMode?'?panel=1':'' %>">
                   <input type="hidden" name="return_filter" value="<%= reviewFilter %>">
                   <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
@@ -80,6 +81,7 @@
                     <button class="secondary" formnovalidate name="decision" value="defer">Defer decision</button>
                   </div>
                 </form>
+                <% } else { %><p>Recorded decision: <strong><%= row.review_status %></strong>. <%= row.review_status==='rejected'?'Excluded — no further decision required.':'' %></p><% } %>
               </section>
             </div>
           </article>
