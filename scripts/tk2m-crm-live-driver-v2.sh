@@ -129,7 +129,13 @@ function manifest(){
   m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
  return m;
 }
+function freshControl(){
+ const local=cmd('git',['-C',CONTROL,'rev-parse','HEAD']);
+ const remote=cmd('git',['ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
+ assert(shaOk(remote)&&local===remote,'release control changed; do not proceed from stale approval');
+}
 function approval(){
+ freshControl();
  const m=manifest();
  assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha,'release not authorised');
  return m;
@@ -286,10 +292,8 @@ function migrate(candidate,p){
 }
 function restartMarker(){regular(RESTART);const t=new Date();fs.utimesSync(RESTART,t,t)}
 function adopt(){
+ freshControl();
  const m=manifest(),a=m.adoption;
- const currentControl=cmd('git',['-C',CONTROL,'rev-parse','HEAD']);
- const remoteControl=cmd('git',['ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
- assert(shaOk(remoteControl)&&currentControl===remoteControl,'adoption HOLD not freshly synchronized');
  assert(m.action==='hold'&&m.owner_approved===false&&m.expected_previous_sha===sha&&
   a&&a.owner_approved===true&&a.kind==='verified-manual-release'&&shaOk(a.previous_receipt_sha)&&
   a.previous_receipt_sha!==sha,'explicit HOLD adoption approval required');
@@ -313,6 +317,7 @@ function adopt(){
  const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,startedAt:new Date().toISOString()};
  createJournal(j);j.backup=backup();save(j);
  assert(read(RECEIPT)===old.raw&&git('rev-parse','HEAD')===sha&&proof(sha,branch)===boot,'adoption baseline moved');
+ freshControl();
  j.state='FINALIZING';save(j);writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
  j.state='ADOPTED';j.adoptedAt=new Date().toISOString();save(j);
  console.log('TK2M_DRIVER_V2_ADOPTED_NO_ACTIVATION');
@@ -348,6 +353,7 @@ function main(){
    j.migrationStarted=true;save(j);
    j.migrationReceipt=migrate(candidate,p);j.migrationVerified=true;save(j);
   }
+  approval(); // A remote HOLD arriving during preparation/migration prevents activation.
   j.sourceStarted=true;save(j);
   git('checkout','--detach',sha);
   if(p.depChange){

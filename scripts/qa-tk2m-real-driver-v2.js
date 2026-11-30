@@ -88,9 +88,10 @@ function exercise(options,body){
   "if(s.failBackup)process.exit(1);",
   "const name='fixture-'+Date.now()+'.sql.gz',b=s.corruptBackup?Buffer.from('invalid gzip'):z.gzipSync(Buffer.from('synthetic recovery data'));",
   "fs.writeFileSync(path.join(process.env.QA_ROOT,'crm-live/backups',name),b,{mode:0o600});",
+  "if(s.cancelDuringBackup){const root=process.env.QA_ROOT,o=path.join(root,'origin'),f=path.join(o,'deploy/tk2m-crm-live-control.json'),m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture owner withdrew approval');}",
   "console.log('BACKUP_READY '+name+' BYTES='+b.length);"
  ].join('\n'));
- setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,badSchema:!!options.badSchema,migrationCalls:0});
+ setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,badSchema:!!options.badSchema,cancelDuringBackup:!!options.cancelDuringBackup,migrationCalls:0});
  const man={schema:1,environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
   request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?oldBranch:newBranch,expected_previous_sha:old};
  if(options.adopt)man.adoption={kind:'verified-manual-release',owner_approved:true,previous_receipt_sha:'a'.repeat(40)};
@@ -198,6 +199,10 @@ try{
  ])scenario(label,opts,f=>{f.no('dry-run');assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt)});
  for(const opts of [{failBackup:true},{corruptBackup:true}])scenario('backup failure prevents source activation',opts,f=>{
   f.ok('dry-run');f.no('run');assert.equal(f.head(),f.old);f.ok('rollback');assert.equal(f.receipt(),f.priorReceipt);
+ });
+ scenario('fresh remote HOLD withdrawal after backup prevents migration and source activation',{migration:true,cancelDuringBackup:true},f=>{
+  f.ok('dry-run');assert.match(f.no('run'),/release control changed/);assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);
+  f.ok('rollback');assert.equal(f.receipt(),f.priorReceipt);f.no('run');
  });
  scenario('uncertain migration refuses automatic rollback or replay',{migration:true,failMigration:true},f=>{
   f.ok('dry-run');f.no('run');assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,1);f.no('rollback');f.no('run');assert.equal(f.getState().migrationCalls,1);
