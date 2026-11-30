@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const identityGuard = require('./crm-identity-import-guard');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 
 const SIM_CONTRACT_MONTHS = 36;
@@ -242,6 +243,10 @@ async function updateMobile(connection, action, row, context) {
     if (!before) throw new Error(`Client #${targetId} no longer exists.`);
     requireUniqueMobileTarget([before], canonical, targetId);
   }
+  const verifiedClient=await identityGuard.loadVerifiedClient(connection,targetId);
+  if(verifiedClient)identityGuard.verifySourceIdentity(verifiedClient,{phone:canonical,accountNumber:row.account_number});
+  const verifiedAccount=await identityGuard.loadVerifiedAccount(connection,before.account_id);
+  if(verifiedAccount)identityGuard.verifyAccountNumber(verifiedAccount,row.account_number);
   const isUpgrade = row.import_type === 'upgrade';
   await connection.execute(`
     UPDATE clients SET
@@ -281,6 +286,8 @@ async function updateMobile(connection, action, row, context) {
 async function createProvisionalMobile(connection, action, row, context) {
   const canonical = normaliseSouthAfricanMobile(row.phone_original || row.phone_normalised);
   if (!canonical) throw new Error(`Mobile action #${action.id} does not contain a valid South African mobile number.`);
+  await identityGuard.rejectRetiredPhone(connection,canonical);
+  await identityGuard.rejectRetiredAccount(connection,row.account_number);
   const duplicateIds = matchingClientIds(await loadCanonicalPhoneCandidates(connection, canonical), canonical);
   if (duplicateIds.length > 1) throw new Error(`Mobile ${canonical} now matches multiple clients and requires conflict review.`);
   if (duplicateIds.length === 1) {
@@ -382,6 +389,8 @@ async function updateFixedService(connection, action, row, context) {
   if (!targetId) throw new Error(`Fixed action #${action.id} has no selected service.`);
   const [[before]] = await connection.execute('SELECT * FROM fixed_services WHERE id=:id FOR UPDATE', { id: targetId });
   if (!before) throw new Error(`Fixed service #${targetId} no longer exists.`);
+  const verifiedAccount=await identityGuard.loadVerifiedFixedAccount(connection,before.fixed_account_id);
+  if(verifiedAccount)identityGuard.verifyAccountNumber(verifiedAccount,row.account_number);
   const collisions = await findExistingFixedService(connection, row, targetId);
   if (collisions.length) throw new Error(`Imported fixed identifiers now belong to service #${collisions[0].id}.`);
   const imported = json(row.raw_data_json);
@@ -425,6 +434,11 @@ async function createFixedService(connection, action, row, context) {
   if (!accountId) throw new Error(`Fixed action #${action.id} has no resolved customer account.`);
   const [[account]] = await connection.execute('SELECT * FROM customer_accounts WHERE id=:id FOR UPDATE', { id: accountId });
   if (!account) throw new Error(`Customer account #${accountId} no longer exists.`);
+  const verifiedAccount=await identityGuard.loadVerifiedAccount(connection,accountId);
+  if(verifiedAccount){
+    identityGuard.verifyAccountNumber(verifiedAccount,row.account_number);
+    await identityGuard.verifyNewServiceHolder(connection,verifiedAccount,row.customer_name);
+  }
   const collisions = await findExistingFixedService(connection, row);
   if (collisions.length) {
     throw new Error(`Imported fixed identifiers now match service #${collisions[0].id}. Re-run Process Monthly Import before finalising.`);
@@ -471,7 +485,7 @@ async function createFixedService(connection, action, row, context) {
        :packageName,UPPER(TRIM(:packageName)),:activationDate,'active',:sourceHash,'Monthly Import',:rawImport)
   `, {
     fixedAccountId: fixedAccount.id,
-    title: row.customer_name || account.display_name || account.account_number,
+    title: (verifiedAccount?account.display_name:row.customer_name) || account.display_name || account.account_number,
     branch: imported.branchName || row.description || null,
     orderNumber: row.order_number || null,
     routerModel: imported.routerModel || null,
@@ -499,6 +513,7 @@ async function createFixedAccountAndService(connection, action, row, context) {
   }
   const normalised = normaliseAccountNumber(row.account_number);
   if (!normalised) throw new Error(`Fixed action #${action.id} has no valid imported account number.`);
+  await identityGuard.rejectRetiredAccount(connection,row.account_number);
   const [existingAccounts] = await connection.execute(`
     SELECT id FROM customer_accounts WHERE account_number_normalised=:normalised LIMIT 2 FOR UPDATE
   `, { normalised });

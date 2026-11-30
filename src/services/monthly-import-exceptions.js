@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const {isResolvedIdentityRejection}=require('./crm-import-identity-review');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 const { matchSingleRow, normaliseAccount } = require('./monthly-import-matcher');
 const {
@@ -70,7 +71,7 @@ function managerAction(row) {
   if (kind === 'fixed_approval') return 'Approve fixed creation';
   if (kind === 'failed') return 'Retry supported failed action';
   if (kind === 'deferred') return 'Deferred — update the record before rechecking';
-  if (kind === 'rejected') return 'Rejected — update the record before rechecking';
+  if (kind === 'rejected') return isResolvedIdentityRejection(row)?'NO recorded — no further review needed':'Rejected — update the record before rechecking';
   return row.match_domain === 'fixed' ? 'Select the correct customer account' : 'Select the correct customer';
 }
 
@@ -78,12 +79,16 @@ function decorateException(row) {
   return {
     ...row,
     exception_kind: exceptionKind(row),
+    identityRejectionResolved: isResolvedIdentityRejection(row),
     manager_action: managerAction(row),
     technical_status: `${row.classification || 'not matched'} / ${row.approval_status || 'no action'}`
   };
 }
 
 function matchesQueueFilter(row, filters) {
+  // Keep an explicit history filter, but don't ask management to decide a
+  // known rejected identifier again in the outstanding/conflict work queues.
+  if(row.identityRejectionResolved&&filters.exception!=='rejected')return false;
   if (filters.exception !== 'all' && row.exception_kind !== filters.exception) return false;
   if (!filters.search) return true;
   const haystack = [

@@ -33,7 +33,10 @@ const resultFor = row => ({
   conflict: 'Conflict',
   fixed_created: 'Fixed account created',
   fixed_updated: 'Fixed account updated',
-  failed: 'Failed'
+  failed: 'Failed',
+  rejected: 'Rejected — no action needed',
+  deferred: 'Deferred',
+  ready: 'Ready to finalise'
 }[row.status_key] || 'Waiting');
 const needsFor = row => {
   if (row.status_key === 'new_mobile_account') return 'Approve account number';
@@ -46,11 +49,11 @@ const needsFor = row => {
 const accountFor = row => row.live_account_number || row.live_fixed_account_number || row.imported_account_number || '';
 const bulkQuery = makeQuery({}, ['page','page_size']);
 const bulkCounts = bulkPreview.counts;
-const humanExceptions = bulkCounts.excluded - bulkCounts.completed;
+const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts.identityRejected||0);
 %>
 <main class="mim-shell">
   <header class="mim-hero">
-    <div><span class="eyebrow">Owner operations</span><h1>Monthly Import Management</h1><p>See each imported customer, the result, and the next management step.</p></div>
+    <div><span class="eyebrow">Owner operations</span><h1>Monthly Import Management</h1><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p><p>See each imported customer, the result, and the next management step.</p></div>
     <nav>
       <a class="btn" href="<%= basePath %>/backoffice<%= panelMode?'?panel=1':'' %>">Back to Administration</a>
       <a class="btn" href="<%= basePath %>/backoffice/data-import<%= panelMode?'?panel=1':'' %>">Open Monthly Import</a>
@@ -102,6 +105,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed;
         <div><dt>Fixed approvals</dt><dd><%= bulkCounts.fixedApprovals %></dd></div>
         <div><dt>Failed</dt><dd><%= bulkCounts.failed %></dd></div>
         <div><dt>Already completed</dt><dd><%= bulkCounts.completed %></dd></div>
+        <div><dt>Identity NO recorded — no action</dt><dd><%= bulkCounts.identityRejected||0 %></dd></div>
       </dl>
       <nav aria-label="Exception actions">
         <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review <%= humanExceptions %> exceptions</a>

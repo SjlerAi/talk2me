@@ -108,7 +108,7 @@ async function dashboard(hasMatchingSchema) {
       failed: finalisation.failed,
       approvedReady: finalisation.approved_ready,
       proposedNew: finalisation.proposed_new,
-      unresolved: bulkPreview.counts.excluded - bulkPreview.counts.completed,
+      unresolved: bulkPreview.counts.excluded - bulkPreview.counts.completed - (bulkPreview.counts.identityRejected||0),
       excluded: finalisation.excluded,
       mobileUpdates: finalisation.mobile_updates,
       fixedUpdates: finalisation.fixed_updates,

@@ -1,6 +1,8 @@
 'use strict';
 
 const db = require('../config/db');
+const guard = require('./crm-identity-import-guard');
+const { normaliseAccountCore } = require('./base-details-reconciliation');
 const { formatSouthAfricanMobile } = require('./sa-phone-normalisation');
 
 function clean(value, max = 255) {
@@ -49,26 +51,28 @@ function baseClientValues(line, userId, fallbackAccountId = null) {
   };
 }
 
-async function updateExistingClient(connection, clientId, values) {
+async function updateExistingClient(connection, clientId, values, verifiedIdentity = false) {
   await connection.execute(`
     UPDATE clients SET
-      account_id=COALESCE(account_id,:accountId),
-      account_number=CASE WHEN account_number IS NULL OR TRIM(account_number)='' THEN :accountNumber ELSE account_number END,
-      first_name=CASE WHEN first_name IS NULL OR TRIM(first_name)='' THEN :firstName ELSE first_name END,
-      surname=CASE WHEN surname IS NULL OR TRIM(surname)='' THEN :surname ELSE surname END,
-      company_name=CASE WHEN company_name IS NULL OR TRIM(company_name)='' THEN :companyName ELSE company_name END,
+      account_id=CASE WHEN :verifiedIdentity=1 THEN account_id ELSE COALESCE(account_id,:accountId) END,
+      account_number=CASE WHEN :verifiedIdentity=1 THEN account_number WHEN account_number IS NULL OR TRIM(account_number)='' THEN :accountNumber ELSE account_number END,
+      first_name=CASE WHEN :verifiedIdentity=1 THEN first_name WHEN first_name IS NULL OR TRIM(first_name)='' THEN :firstName ELSE first_name END,
+      surname=CASE WHEN :verifiedIdentity=1 THEN surname WHEN surname IS NULL OR TRIM(surname)='' THEN :surname ELSE surname END,
+      company_name=CASE WHEN :verifiedIdentity=1 THEN company_name WHEN company_name IS NULL OR TRIM(company_name)='' THEN :companyName ELSE company_name END,
       cell_number=CASE
+        WHEN :verifiedIdentity=1 THEN cell_number
         WHEN lead_source='Base Details import' THEN :cellNumber
         WHEN cell_number IS NULL OR TRIM(cell_number)='' THEN :cellNumber
         WHEN REPLACE(TRIM(cell_number),'+','')=:phone THEN :cellNumber
         ELSE cell_number
       END,
       cell_number_normalised=CASE
+        WHEN :verifiedIdentity=1 THEN cell_number_normalised
         WHEN cell_number_normalised IS NULL OR TRIM(cell_number_normalised)='' THEN :phone
         ELSE cell_number_normalised
       END,
-      email=CASE WHEN email IS NULL OR TRIM(email)='' THEN :email ELSE email END,
-      id_number=CASE WHEN id_number IS NULL OR TRIM(id_number)='' THEN :idNumber ELSE id_number END,
+      email=CASE WHEN :verifiedIdentity=1 THEN email WHEN email IS NULL OR TRIM(email)='' THEN :email ELSE email END,
+      id_number=CASE WHEN :verifiedIdentity=1 THEN id_number WHEN id_number IS NULL OR TRIM(id_number)='' THEN :idNumber ELSE id_number END,
       package_name=CASE WHEN package_name IS NULL OR TRIM(package_name)='' THEN :packageName ELSE package_name END,
       handset=CASE WHEN handset IS NULL OR TRIM(handset)='' THEN :handset ELSE handset END,
       previous_upgrade_date=COALESCE(previous_upgrade_date,:previousUpgrade),
@@ -80,7 +84,7 @@ async function updateExistingClient(connection, clientId, values) {
       is_active=1,
       updated_at=CURRENT_TIMESTAMP
     WHERE id=:clientId
-  `, { ...values, clientId });
+  `, { ...values, clientId, verifiedIdentity:verifiedIdentity?1:0 });
 }
 
 async function createClient(connection, values) {
@@ -132,22 +136,24 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
     let createdCount = 0;
     let linkedExistingCount = 0;
     const materialized = [];
+    const retiredCores = await guard.loadRetiredAccountCores(connection);
 
     for (const line of lines) {
       const values = baseClientValues(line, userId, target.account_id || null);
       if (!values.phone) continue;
+      if (retiredCores.has(normaliseAccountCore(values.accountNumber))) throw new Error('Imported account number was previously corrected by management. Review it against the current CRM before materialising.');
 
       let clientId = line.client_id ? Number(line.client_id) : null;
       let existing = null;
 
       if (clientId) {
-        [[existing]] = await connection.execute('SELECT id FROM clients WHERE id=:id LIMIT 1 FOR UPDATE', { id: clientId });
+        [[existing]] = await connection.execute('SELECT id,account_id,account_number,cell_number,cell_number_normalised FROM clients WHERE id=:id LIMIT 1 FOR UPDATE', { id: clientId });
         if (!existing) clientId = null;
       }
 
       if (!clientId) {
         [[existing]] = await connection.execute(
-          `SELECT id FROM clients
+          `SELECT id,account_id,account_number,cell_number,cell_number_normalised FROM clients
            WHERE cell_number_normalised=:phone
            ORDER BY is_active DESC,id ASC LIMIT 1 FOR UPDATE`,
           { phone: values.phone }
@@ -158,9 +164,22 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
         }
       }
 
+      const verifiedParent=await guard.loadVerifiedAccount(connection,existing?.account_id);
+      const verifiedAccount=verifiedParent||await guard.loadVerifiedAccount(connection,values.accountId);
+      if(verifiedParent)guard.verifySourceIdentity(existing,values);
+      if(verifiedAccount)guard.verifyAccountNumber(verifiedAccount,values.accountNumber);
       if (clientId) {
-        await updateExistingClient(connection, clientId, values);
+        const verified = await guard.loadVerifiedClient(connection, clientId);
+        if (verified) guard.verifySourceIdentity(verified, values);
+        await updateExistingClient(connection, clientId, values, Boolean(verified||verifiedAccount));
       } else {
+        await guard.rejectRetiredPhone(connection, values.phone);
+        if(verifiedAccount){
+          await guard.verifyNewServiceHolder(connection,verifiedAccount,values.companyName);
+          values.clientName=verifiedAccount.display_name||values.clientName;
+          values.companyName=verifiedAccount.display_name||values.companyName;
+          values.accountNumber=verifiedAccount.account_number;
+        }
         clientId = await createClient(connection, values);
         createdCount += 1;
       }

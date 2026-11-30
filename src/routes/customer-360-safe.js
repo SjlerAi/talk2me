@@ -381,6 +381,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
     // break the customer's tasks, notes or editable CRM detail.
     const management = ['owner','manager','admin'].includes(String(req.session.user.role||'').toLowerCase());
     const emptyMaster = { masterCustomer:null, masterServices:[], masterServiceConflict:null };
+    const {currentServiceDisplay,currentAccountDisplay}=require('../services/master-register-current-display');
     const masterRegister = management
       ? await optionalSection('one master customer register',id,emptyMaster,async()=>{
           const [[mapping]]=await db.execute(
@@ -392,7 +393,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
           if(!mapping.master_customer_key)
             return {...emptyMaster,masterServiceConflict:conflict};
           const [[customer]]=await db.execute(
-            'SELECT customer_key,display_name,account_number,verification_state,service_count '+
+            'SELECT customer_key,crm_account_id,display_name,account_number,verification_state,service_count '+
             'FROM crm_master_customers WHERE run_id=(SELECT run_id FROM crm_master_active WHERE singleton=1) '+
             'AND customer_key=:key',{key:mapping.master_customer_key});
           if(!customer)return {...emptyMaster,masterServiceConflict:conflict};
@@ -400,7 +401,8 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
             'SELECT service_key,phone,service_type,crm_client_id,mobile_base_id,fixed_service_id,link_state,display_name '+
             'FROM crm_v_master_service_register WHERE master_customer_key=:key '+
             'ORDER BY service_type,phone,service_key LIMIT 220',{key:customer.customer_key});
-          return {masterCustomer:customer,masterServices:services,masterServiceConflict:conflict};
+          const lineMap=new Map(lines.map(line=>[Number(line.id),line]));
+          return {masterCustomer:currentAccountDisplay(customer,accountRecord),masterServices:services.map(s=>currentServiceDisplay(s,lineMap.get(Number(s.crm_client_id)),accountRecord?.id)),masterServiceConflict:conflict};
         })
       : emptyMaster;
 

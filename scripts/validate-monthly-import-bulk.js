@@ -255,6 +255,28 @@ function action(id, phone, extra = {}) {
   assert.strictEqual(stableExecution.counts.applied, stablePreview.counts.safe,
     'When state is unchanged, preview safe count must equal execution applied count');
 
+  // A durable identity NO is resolved history, never another exception or write.
+  const rejectedIdentity=action(21,'27820000021',{
+    review_status:'rejected',approval_status:'rejected',
+    candidate_json:JSON.stringify({identityReview:{key:'a'.repeat(64),blocksImport:true,decision:'rejected'}})
+  });
+  const rejectedClass=classifyBulkSafety(rejectedIdentity,evidence());
+  assert(!rejectedClass.safe&&rejectedClass.category==='identity_rejected');
+  const rejectedRow={...rejectedIdentity,...rejectedClass};
+  const wasSafe=action(22,'27820000022',{safe:true,category:'existing_mobile'});
+  let prohibitedWrites=0;
+  const rejectedResults=await finaliseBulkSafe({batch:7},{userId:9},{
+    connectionFactory:async()=>fakeConnection(),
+    previewLoader:async()=>({filters:{batch:7},rows:[rejectedRow,wasSafe],safeRows:[wasSafe],excludedRows:[rejectedRow],counts:{selected:2,safe:1}}),
+    actionLoader:async()=>[{...rejectedIdentity,id:22,action_id:22,match_id:122}],
+    evidenceLoader:async()=>evidence(),
+    actionCompleter:async()=>{prohibitedWrites+=1;},
+    auditWriter:async()=>{}
+  });
+  assert.strictEqual(rejectedResults.counts.applied,0);
+  assert.strictEqual(rejectedResults.counts.skipped,2);
+  assert.strictEqual(rejectedResults.counts.exception,0);
+  assert.strictEqual(prohibitedWrites,0);
   const bulkSource = fs.readFileSync(bulkPath, 'utf8');
   for (const forbidden of ['DELETE FROM clients', 'DELETE FROM fixed_accounts', 'UPDATE clients SET is_active=0',
     'UPDATE fixed_accounts SET account_status', 'MERGE']) {
