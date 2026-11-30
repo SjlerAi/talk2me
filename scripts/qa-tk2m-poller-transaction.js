@@ -67,7 +67,7 @@ function exercise(scenario,options={}){
   assert.doesNotMatch(script,/\/home\/talk|\/usr\/sbin\/cloudlinux-selector|https:\/\/crm\.tk2m\.co\.za|kill -TERM/);
   const scriptPath=root+'/poller.sh';
   fs.writeFileSync(scriptPath,script,{mode:0o700});
-  const run=()=>{const r=spawnSync('bash',[scriptPath],{encoding:'utf8',timeout:20000,env:{PATH:bin+':'+process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:state}});assert.ifError(r.error);return{status:r.status,output:r.stdout+r.stderr,state:JSON.parse(fs.readFileSync(state,'utf8')),receipt:fs.readFileSync(ops+'/last-verified-release','utf8').trim()};};
+  const run=()=>{const r=spawnSync('bash',options.busy?['-c','exec 9>"$1"; flock -x 9; exec bash "$2"','qa',ops+'/production-poller.lock',scriptPath]:[scriptPath],{encoding:'utf8',timeout:20000,env:{PATH:bin+':'+process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:state}});assert.ifError(r.error);return{status:r.status,output:r.stdout+r.stderr,state:JSON.parse(fs.readFileSync(state,'utf8')),receipt:fs.readFileSync(ops+'/last-verified-release','utf8').trim()};};
   const result=run();
   if(options.replay)result.replay=run();
   return result;
@@ -79,7 +79,10 @@ const noActivation=r=>{failed(r);assert.equal(r.state.current,old);assert.ok(!r.
 const recovered=r=>{failed(r);assert.equal(r.state.status,'ROLLED_BACK');assert.equal(r.state.current,old);assert.equal(r.state.worker,old);assert.equal(r.state.dependencies,'old');assert.equal(r.receipt,oldReceipt);assert.match(r.output,/previous release restored and hosted proof PASS/);};
 let r=exercise('success',{replay:true});success(r);assert.equal(r.replay.status,0,r.replay.output);assert.equal(r.replay.state.trace.filter(x=>x==='run').length,1);assert.equal(r.replay.state.trace.filter(x=>x==='finalize').length,1);
 r=exercise('restart-success');success(r);assert.ok(r.state.trace.includes('scoped-restart'));
-r=exercise('success',{hold:true});assert.equal(r.status,0);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
+r=exercise('success',{hold:true,unapproved:true});assert.equal(r.status,0);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
+assert.equal(r.output.trim(),'TK2M_PRODUCTION_HOLD_ACK control='+control+' request='+req);
+r=exercise('success',{hold:true,busy:true});assert.equal(r.status,0);assert.equal(r.output.trim(),'TK2M_PRODUCTION_POLLER_BUSY');assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);assert.doesNotMatch(r.output,/HOLD_ACK/);
+r=exercise('success',{busy:true});assert.equal(r.status,0);assert.equal(r.output.trim(),'TK2M_PRODUCTION_POLLER_BUSY');assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
 for(const c of ['legacy-driver','preflight-failure'])noActivation(exercise(c));
 for(const o of [{unapproved:true},{wrongBaseline:true},{drift:true},{unhealthy:true}])noActivation(exercise('success',o));
 for(const c of ['activation-failure','stale-worker','restart-refused','early-receipt','stale-boot-time']){

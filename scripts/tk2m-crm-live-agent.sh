@@ -19,7 +19,10 @@ fail(){ printf 'TK2M_PROD_POLLER_REFUSED: %s\n' "$*" >&2; exit 1; }
 [[ -f /home/talk/crm-live/PRODUCTION_ACTIVE ]] || fail "production marker absent"
 [[ -d "$CONTROL/.git" && -x "$DRIVER" && -d "$APP/.git" ]] || fail "installed production control/driver missing"
 exec 8>"$STATE/production-poller.lock"
-flock -n 8 || exit 0
+if ! flock -n 8; then
+  printf 'TK2M_PRODUCTION_POLLER_BUSY\n'
+  exit 0
+fi
 
 head="$(git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)"
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || fail "GitHub control ref unavailable"
@@ -48,7 +51,12 @@ console.log([m.action,m.release_branch,m.release_sha,m.request_id,
 JS
 )"
 read -r action branch sha request expected_previous <<< "$parsed"
-[[ "$action" == hold ]] && exit 0
+if [[ "$action" == hold ]]; then
+  # Explicitly distinguish a validated current HOLD from a busy/no-op.
+  # This receipt confirms control acknowledgement, not hosted release proof.
+  printf 'TK2M_PRODUCTION_HOLD_ACK control=%s request=%s\n' "$head" "$request"
+  exit 0
+fi
 
 
 # V2 PAIRING CONTRACT: the existing private driver must be upgraded and tested
