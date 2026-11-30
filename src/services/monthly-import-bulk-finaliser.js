@@ -362,8 +362,8 @@ async function finaliseBulkSafe(filtersInput, context, {
   const results = {
     selected: preview.counts.selected,
     applied: [],
-    skipped: preview.rows.filter(row => row.category === 'completed'),
-    exceptions: preview.rows.filter(row => !row.safe && !['completed', 'failed'].includes(row.category)),
+    skipped: preview.rows.filter(row => ['completed','identity_rejected'].includes(row.category)),
+    exceptions: preview.rows.filter(row => !row.safe && !['completed','identity_rejected','failed'].includes(row.category)),
     failed: preview.rows.filter(row => row.category === 'failed')
   };
   const safeIds = preview.safeRows.map(row => Number(row.action_id));
@@ -383,7 +383,7 @@ async function finaliseBulkSafe(filtersInput, context, {
           continue;
         }
         const current = decorateClassification(action, classifyBulkSafety(action, evidence));
-        if (current.category === 'completed') {
+        if (['completed','identity_rejected'].includes(current.category)) {
           chunkResults.skipped.push(current);
           continue;
         }
