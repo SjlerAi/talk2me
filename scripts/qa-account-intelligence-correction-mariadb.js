@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const mysql=require('mysql2/promise');
 const ejs=require('ejs');
+const {parseMigrationMode,applyExact040,EXACT_040,REQUIRED_039,sha256}=require('./migrate');
 const correction=require('../src/services/account-intelligence-correction');
 const guard=require('../src/services/crm-identity-import-guard');
 const identityReview=require('../src/services/account-intelligence-identity-review');
@@ -43,9 +44,44 @@ async function main(){
   `);
   await q("CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY); INSERT INTO staff_users VALUES (11)");
   await q(fs.readFileSync('sql/ONE_OFF_060_monthly_import_matching_review.sql','utf8').split('\n').filter(line=>!line.trimStart().startsWith('--')).join('\n'));
-  await q(fs.readFileSync('migrations/039_account_intelligence.sql','utf8'));
-  await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
-  await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
+  // Exercise the actual exact migration operation against sparse historical
+  // ledger state. No production config, external services, or customer rows.
+  const migration040=fs.readFileSync('migrations/'+EXACT_040);
+  const hash040=sha256(migration040), hash039=sha256(fs.readFileSync('migrations/'+REQUIRED_039));
+  const syntheticLiveIdentity={CRM_LIVE_MODE:'true',CRM_STAGE_MODE:'false',DB_NAME:'talk_crm_stage',DB_USER:'talk_crmstg',APP_URL:'https://crm.tk2m.co.za'};
+  assert.throws(()=>parseMigrationMode([],syntheticLiveIdentity),/unrestricted/);
+  assert.throws(()=>parseMigrationMode([],{DB_NAME:'talk_crm_stage'}),/unrestricted/);
+  assert.throws(()=>parseMigrationMode(['--only=ROLLBACK_001.sql','--sha256='+hash040],syntheticLiveIdentity),/exact reviewed/);
+  assert.throws(()=>parseMigrationMode(['--only='+EXACT_040,'--sha256='+hash040],{}),/production identity/);
+  assert.deepEqual(parseMigrationMode(['--only='+EXACT_040,'--sha256='+hash040],syntheticLiveIdentity),{kind:'exact040',expectedSha:hash040});
+  assert.deepEqual(parseMigrationMode([],{DB_NAME:'synthetic_local'}),{kind:'legacy'});
+  const exactOptions={expectedSha:hash040,databaseName:'tk2m_identity_correction_qa'};
+  const exact=options=>applyExact040(db,{...exactOptions,...options});
+  await q(fs.readFileSync('migrations/'+REQUIRED_039,'utf8'));
+  await q('CREATE TABLE schema_migrations (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,migration_name VARCHAR(255) NOT NULL UNIQUE,checksum CHAR(64) NOT NULL,application_version VARCHAR(50),applied_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB');
+  const previousClients=await q('SELECT * FROM clients ORDER BY id');
+  await assert.rejects(exact({expectedSha:'0'.repeat(64)}),/checksum mismatch/);
+  await assert.rejects(exact({databaseName:'talk_crm_stage'}),/database\/engine/);
+  await assert.rejects(exact(),/039 prerequisite/);
+  await q('INSERT INTO schema_migrations(migration_name,checksum) VALUES (?,?)',[REQUIRED_039,hash039]);
+  const held=await db.getConnection();
+  try{
+    assert.equal(Number((await held.query("SELECT GET_LOCK('tk2m_identity_correction_qa:migration:040',0) acquired"))[0][0].acquired),1);
+    await assert.rejects(exact(),/lock busy/);
+  }finally{try{await held.query("SELECT RELEASE_LOCK('tk2m_identity_correction_qa:migration:040')");}finally{held.release();}}
+  // A pre-existing unrecorded table must stop the operation, not be adopted.
+  await q('CREATE TABLE account_intelligence_identity_history(id BIGINT PRIMARY KEY) ENGINE=InnoDB');
+  await assert.rejects(exact(),/partial or pre-existing/);
+  assert.equal((await one('SELECT COUNT(*) n FROM schema_migrations')).n,1);
+  await q('DROP TABLE account_intelligence_identity_history'); // disposable CI fixture only
+  assert.equal((await exact()).status,'applied');
+  assert.equal((await exact()).status,'already_applied');
+  assert.deepEqual(await q('SELECT migration_name,checksum FROM schema_migrations ORDER BY migration_name'),[
+    {migration_name:REQUIRED_039,checksum:hash039},{migration_name:EXACT_040,checksum:hash040}
+  ]);
+  assert.deepEqual(await q('SELECT * FROM clients ORDER BY id'),previousClients);
+  console.log('TK2M_EXACT_040_SPARSE_LEDGER_AND_NO_HISTORICAL_REPLAY_PASS');
+
   await q(`INSERT INTO account_intelligence_documents(id,account_number,original_filename,stored_filename,document_sha256,source_customer_name,uploaded_by) VALUES(1,'BQA0001','synthetic.pdf','00000000-0000-4000-8000-000000000001',REPEAT('a',64),'Synthetic old holder',1);
   INSERT INTO account_intelligence_account_links(account_number,crm_account_id,confirmed_by) VALUES('BQA0001',101,1);
   INSERT INTO account_intelligence_reviews(account_number,prior_month,current_month,match_key,status,reason,reviewer_id) VALUES('BQA0001','2026-10','2026-11','SYN','verified','Synthetic original review',1);`);
