@@ -4,6 +4,7 @@
 const crypto=require('node:crypto');
 const {normaliseOfficialAccountNumber}=require('./provisional-account-approval');
 const identityReview=require('./account-intelligence-identity-review');
+const {normaliseSouthAfricanMobile}=require('./sa-phone-normalisation');
 const MAX_ROWS=250;
 const CLIENT_FIELDS={
  client_name:255,first_name:120,surname:120,company_name:255,cell_number:50,
@@ -120,7 +121,11 @@ function editsFor(row,kind,body){
   if(k==='cell_number'&&!next)fail('A service number cannot be cleared here.');
   if(['cell_number','contact_number','alt_number','main_contact_number','authorised_contact_number'].includes(k)){
    const normalized=phone(next);
-   if(k==='cell_number')changes.cell_number_normalised=normalized;
+   if(k==='cell_number'){
+    const mobile=normaliseSouthAfricanMobile(next);
+    if(!mobile)fail('Enter a valid South African mobile service number.');
+    changes.cell_number_normalised=mobile;
+   }
    if(k==='contact_number')changes.contact_number_normalised=normalized;
    if(k==='main_contact_number')changes.main_contact_number_normalised=normalized;
   }
@@ -155,7 +160,14 @@ async function checkRenumber(conn,form,next){
   fail('Active staff assignments have conflicting account references. Resolve them before renumbering.',409);
  return assignments;
 }
-async function recordAudit(conn,actor,{action,type,id,before,after,reason,mode,source}){
+async function recordAudit(conn,actor,{action,type,id,before,after,reason,mode,source,accountId}){
+ // Retain a dedicated append-only verification history even if general audit logs
+ // are archived. This is written in the same transaction as the master change.
+ const oldPhone=type==='clients'?normaliseSouthAfricanMobile(before.cell_number_normalised||before.cell_number)||null:null;
+ const newPhone=type==='clients'?normaliseSouthAfricanMobile(after.cell_number_normalised||after.cell_number)||null:null;
+ await conn.execute('INSERT INTO account_intelligence_identity_history (account_id,entity_type,entity_id,source_reference,verified_by,before_json,after_json,old_phone,new_phone) VALUES (:accountId,:type,:id,:source,:staff,:before,:after,:oldPhone,:newPhone)',{
+  accountId,type,id,source,staff:actor.id,before:JSON.stringify(before),after:JSON.stringify({...after,sourceAccount:source}),oldPhone,newPhone
+ });
  await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent) '+
   'VALUES (:staff,:action,:type,:id,:description,:before,:after,:ip,:ua)',{
   staff:actor.id,action,type,id,description:('Account Intelligence '+mode+': '+reason).slice(0,500),
@@ -248,8 +260,8 @@ async function saveCorrection(db,body,actor){
   }
   const before={account,link:form.link,numberReferences:renumber?{clients:form.clients.map(r=>pickRow(r,['id','account_id','account_number'])),fixed:form.fixed.map(r=>pickRow(r,['id','account_id','account_number','linked_mobile_account_number'])),assignments}:null};
   const after={account:saved.account,link:saved.link,renumber,renamed,linkChanged,contactKind:form.chosen.kind,contactId:form.chosen.id};
-  await recordAudit(conn,actor,{action:'account_intelligence_master_corrected',type:'customer_accounts',id,before,after,reason,mode,source});
-  if(form.row&&Object.keys(changes).length)await recordAudit(conn,actor,{action:'account_intelligence_contact_corrected',type:form.chosen.kind==='client'?'clients':'fixed_accounts',id:form.chosen.id,before:form.row,after:saved.row,reason,mode,source});
+  await recordAudit(conn,actor,{action:'account_intelligence_master_corrected',type:'customer_accounts',id,before,after,reason,mode,source,accountId:id});
+  if(form.row&&Object.keys(changes).length)await recordAudit(conn,actor,{action:'account_intelligence_contact_corrected',type:form.chosen.kind==='client'?'clients':'fixed_accounts',id:form.chosen.id,before:form.row,after:saved.row,reason,mode,source,accountId:id});
   if(proposal)await identityReview.recordDecision(conn,proposal,{decision:'accepted',reason,actor,result:{id:saved.account.id,name:saved.account.display_name,number:saved.account.account_number,contactKind:form.chosen.kind,contactId:form.chosen.id}});
   await conn.commit();
   return {source,id,renumber,renamed,linkChanged,proposalAccepted:Boolean(proposal)};

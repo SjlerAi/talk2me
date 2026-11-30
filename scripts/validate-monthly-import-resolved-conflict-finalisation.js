@@ -123,6 +123,7 @@ function createStatefulConnection(actions, clients) {
       if (sql.includes('FROM clients') && sql.includes('WHERE COALESCE(')) {
         return [state.clients.map(value => ({ ...value }))];
       }
+      if (sql.includes('account_intelligence_identity_history')) return [[]]; // No management corrections in this fixture.
       if (sql.includes('SELECT * FROM clients WHERE id=:id')) {
         const found = state.clients.find(value => Number(value.id) === Number(params.id));
         return [[found ? { ...found } : undefined]];

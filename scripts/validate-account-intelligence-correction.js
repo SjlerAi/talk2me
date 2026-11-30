@@ -49,3 +49,13 @@ test('proposal keys ignore repeat documents and case, but change with material e
  assert.throws(()=>requirePending(a,'other'),{status:409});
  assert.throws(()=>validateDecision({id:1,role:'staff'},'Synthetic valid reason'),{status:403});
 });
+
+test('service corrections require actual SA mobile numbers and do not retire unchanged numbers',()=>{
+ assert.throws(()=>editsFor(client,'client',body(client,{detail_cell_number:'0210000001'})),/South African mobile/);
+});
+test('explicitly restored account core is no longer retired for that account',()=>{
+ const {retiredAccountCores}=require('../src/services/crm-identity-import-guard');
+ const event=(id,a,b)=>({entity_id:id,before_json:{account:{account_number:a}},after_json:{renumber:true,account:{id,account_number:b}}});
+ assert.deepEqual([...retiredAccountCores([event(1,'BQA1','BQA2'),event(1,'BQA2','BQA1')])],['BQA2']);
+ assert.deepEqual([...retiredAccountCores([event(1,'BQA1','BQA2'),event(1,'BQA2','BQA1'),event(2,'BQA1','BQA3')])],['BQA2','BQA1']);
+});

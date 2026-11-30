@@ -164,12 +164,20 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
         }
       }
 
+      const verifiedAccount=await guard.loadVerifiedAccount(connection,values.accountId);
+      if(verifiedAccount)guard.verifyAccountNumber(verifiedAccount,values.accountNumber);
       if (clientId) {
         const verified = await guard.loadVerifiedClient(connection, clientId);
         if (verified) guard.verifySourceIdentity(verified, values);
-        await updateExistingClient(connection, clientId, values, Boolean(verified));
+        await updateExistingClient(connection, clientId, values, Boolean(verified||verifiedAccount));
       } else {
         await guard.rejectRetiredPhone(connection, values.phone);
+        if(verifiedAccount){
+          guard.verifyNewServiceHolder(verifiedAccount,values.companyName);
+          values.clientName=verifiedAccount.display_name||values.clientName;
+          values.companyName=verifiedAccount.display_name||values.companyName;
+          values.accountNumber=verifiedAccount.account_number;
+        }
         clientId = await createClient(connection, values);
         createdCount += 1;
       }

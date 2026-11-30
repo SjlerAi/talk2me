@@ -81,7 +81,7 @@ jobs:
           npm ls --omit=dev --all --json > /dev/null
           node -e "const assert=require('node:assert/strict');const lock=require('./package-lock.json');assert.equal(require('./node_modules/pdfjs-dist/package.json').version,lock.packages['node_modules/pdfjs-dist'].version);"
           node scripts/validate-account-intelligence-pdf.js
-      - name: Prove migration 039 and backup restoration using synthetic MariaDB only
+      - name: Prove migrations 039 and 040 and backup restoration using synthetic MariaDB only
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
@@ -134,6 +134,23 @@ jobs:
           test "$(schema tk2m_deploy_qa)" = "$expected"
           test "$(fixture tk2m_deploy_qa)" = "$baseline"
           test "$(ai_fixture tk2m_deploy_qa)" = "$ai_baseline"
+          db tk2m_deploy_qa < migrations/040_account_intelligence_identity_decisions.sql
+          expected=account_intelligence_account_links,account_intelligence_documents,account_intelligence_email_drafts,account_intelligence_entries,account_intelligence_identity_decisions,account_intelligence_identity_history,account_intelligence_reviews
+          test "$(schema tk2m_deploy_qa)" = "$expected"
+          db tk2m_deploy_qa <<'SQL'
+          INSERT INTO account_intelligence_identity_decisions (decision_key,source_account,crm_account_id,source_document_id,decision,current_identity_json,supplier_identity_json,reason,decided_by) VALUES (REPEAT('a',64),'BQA0001',1,1,'rejected','{}','{}','Synthetic decision',1);
+          INSERT INTO account_intelligence_identity_history (account_id,entity_type,entity_id,source_reference,verified_by,before_json,after_json) VALUES (1,'customer_accounts',1,'BQA0001',1,'{}','{}');
+          SQL
+          identity_fixture() {
+            db "$1" -e "SELECT CONCAT(decision_key,':',decision,':',decided_by) FROM account_intelligence_identity_decisions; SELECT CONCAT(id,':',entity_type,':',verified_by) FROM account_intelligence_identity_history;"
+          }
+          identity_baseline="$(identity_fixture tk2m_deploy_qa)"
+          test -n "$identity_baseline"
+          db tk2m_deploy_qa < migrations/040_account_intelligence_identity_decisions.sql
+          test "$(schema tk2m_deploy_qa)" = "$expected"
+          test "$(fixture tk2m_deploy_qa)" = "$baseline"
+          test "$(ai_fixture tk2m_deploy_qa)" = "$ai_baseline"
+          test "$(identity_fixture tk2m_deploy_qa)" = "$identity_baseline"
           dump tk2m_deploy_qa "$tmp/after.sql.gz"
           sha256sum "$tmp/after.sql.gz"
           db -e 'CREATE DATABASE tk2m_deploy_restore_before_qa; CREATE DATABASE tk2m_deploy_restore_after_qa;'
@@ -144,7 +161,8 @@ jobs:
           test "$(fixture tk2m_deploy_restore_after_qa)" = "$baseline"
           test "$(schema tk2m_deploy_restore_after_qa)" = "$expected"
           test "$(ai_fixture tk2m_deploy_restore_after_qa)" = "$ai_baseline"
-          echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS'
+          test "$(identity_fixture tk2m_deploy_restore_after_qa)" = "$identity_baseline"
+          echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS 039 040 identity decisions and history'
 
   identity-correction-qa:
     name: Isolated CRM identity correction transaction proof

@@ -117,19 +117,31 @@ async function main(){
   guard.verifySourceIdentity(protectedLine,{accountId:101,accountNumber:'BQA0009',phone:'27710000004'});
   await assert.rejects(guard.rejectRetiredPhone(db,'0710000001'),/previously corrected/);
   await guard.rejectRetiredPhone(db,'0710000009');
+  await assert.rejects(guard.rejectRetiredAccount(db,'BQA0001'),/previously corrected/);
+  assert.equal((await guard.loadVerifiedAccount(db,101)).display_name,'Synthetic verified replacement');
+  assert.equal(await guard.loadVerifiedAccount(db,202),null);
+  assert.throws(()=>guard.verifyNewServiceHolder({display_name:'Synthetic verified replacement'},'Synthetic old holder'),/differs/);
+  // Ordinary audit archival must not remove the dedicated authority evidence.
+  await q("DELETE FROM audit_log WHERE action_type='account_intelligence_contact_corrected'");
+  assert.equal((await guard.loadVerifiedClient(db,1001)).id,1001);
+  await assert.rejects(guard.rejectRetiredPhone(db,'0710000001'),/previously corrected/);
+  // Formatting-only/non-phone corrections do not retire a still-current phone.
+  await guard.rejectRetiredPhone(db,'0710000004');
   const relink=await read(202);
   await save(relink,{mode:'wrong_match'});
   assert.equal((await read(202)).link.crm_account_id,202);
   const beforeFailure=await read(202);
   const auditCount=(await one('SELECT COUNT(*) n FROM audit_log')).n;
+  const historyCount=(await one('SELECT COUNT(*) n FROM account_intelligence_identity_history')).n;
   await q("CREATE TRIGGER qa_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic audit failure'");
   await assert.rejects(save(beforeFailure,{display_name:'Must roll back'}),/Synthetic audit failure/);
   assert.equal((await read(202)).account.display_name,beforeFailure.account.display_name);
   assert.equal((await one('SELECT COUNT(*) n FROM audit_log')).n,auditCount);
+  assert.equal((await one('SELECT COUNT(*) n FROM account_intelligence_identity_history')).n,historyCount);
   assert.deepEqual(await one('SELECT * FROM account_intelligence_documents WHERE id=1'),originalDoc);
   assert.deepEqual(await one('SELECT * FROM account_intelligence_reviews'),originalReview);
   assert.deepEqual(await one('SELECT * FROM fixed_services'),fixedService);
-  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial');
+  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial, durable import protection, rollback of verification history');
  }finally{await db.end();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

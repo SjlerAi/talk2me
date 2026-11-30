@@ -15,3 +15,23 @@ CREATE TABLE IF NOT EXISTS account_intelligence_identity_decisions (
  KEY idx_ai_identity_decision_account (crm_account_id,decided_at),
  KEY idx_ai_identity_decision_source (source_account,decided_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Dedicated, append-only management verification evidence. Import protection is
+-- independent of ordinary audit-log retention. No source or customer rewrite.
+CREATE TABLE IF NOT EXISTS account_intelligence_identity_history (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ account_id BIGINT UNSIGNED NOT NULL,
+ entity_type ENUM('customer_accounts','clients','fixed_accounts') NOT NULL,
+ entity_id BIGINT UNSIGNED NOT NULL,
+ source_reference VARCHAR(120) NOT NULL,
+ verified_by BIGINT UNSIGNED NOT NULL,
+ before_json JSON NOT NULL,
+ after_json JSON NOT NULL,
+ old_phone VARCHAR(20) NULL,
+ new_phone VARCHAR(20) NULL,
+ verified_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_ai_history_entity (entity_type,entity_id,id),
+ KEY idx_ai_history_account (account_id,id),
+ KEY idx_ai_history_source (source_reference,id),
+ KEY idx_ai_history_old_phone (old_phone,entity_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
