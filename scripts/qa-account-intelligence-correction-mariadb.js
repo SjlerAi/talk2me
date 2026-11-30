@@ -42,7 +42,7 @@ async function main(){
    INSERT INTO client_assignments(id,client_id,account_number,assigned_staff_id,is_active) VALUES(1,1001,'BQA0001',31,1),(2,1002,'BQA0001',33,1),(3,2001,'BQA0002',32,1),(4,1001,'BQA0001',99,0);
   `);
   await q("CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY); INSERT INTO staff_users VALUES (11)");
-  await q(fs.readFileSync('sql/ONE_OFF_060_monthly_import_matching_review.sql','utf8'));
+  await q(fs.readFileSync('sql/ONE_OFF_060_monthly_import_matching_review.sql','utf8').split('\n').filter(line=>!line.trimStart().startsWith('--')).join('\n'));
   await q(fs.readFileSync('migrations/039_account_intelligence.sql','utf8'));
   await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
   await q(fs.readFileSync('migrations/040_account_intelligence_identity_decisions.sql','utf8'));
