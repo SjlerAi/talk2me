@@ -165,6 +165,64 @@ function metadata(){
  assert(x.productionCutover===true&&x.stagingOnly===false,'release metadata identity');
  return x;
 }
+// The cPanel account exposes Python 3 POSIX xattrs even though getfacl/setfacl
+// are absent. Refuse unsupported attributes/types instead of replacing an
+// existing file and discovering lost ACLs only after the fact.
+function permissionSnapshot(root,names){
+ const script=`import os, sys, stat, json
+root=sys.argv[1]
+names=json.load(sys.stdin)
+if os.path.realpath(root)!=root: raise RuntimeError("root identity")
+entries={"."}
+if names is None:
+ def walk_error(e): raise e
+ for base,dirs,files in os.walk(root,followlinks=False,onerror=walk_error):
+  for n in dirs+files: entries.add(os.path.relpath(os.path.join(base,n),root))
+  if len(entries)>50000: raise RuntimeError("metadata limit")
+else:
+ for n in names:
+  if not n or os.path.isabs(n) or os.path.normpath(n)!=n or n==".." or n.startswith("../"): raise RuntimeError("invalid path")
+  while n!=".":
+   entries.add(n)
+   n=os.path.dirname(n) or "."
+ if len(entries)>50000: raise RuntimeError("metadata limit")
+out={}
+for n in sorted(entries):
+ p=os.path.join(root,n)
+ s=os.lstat(p)
+ if os.listxattr(p,follow_symlinks=False): raise RuntimeError("unsupported extended attributes")
+ if stat.S_ISLNK(s.st_mode):
+  if names is not None or os.path.commonpath([root,os.path.realpath(p)])!=root: raise RuntimeError("unsafe symbolic link")
+  kind="link"
+ elif stat.S_ISDIR(s.st_mode): kind="dir"
+ elif stat.S_ISREG(s.st_mode): kind="file"
+ else: raise RuntimeError("unsupported file type")
+ if names is not None and os.path.realpath(p)!=p: raise RuntimeError("indirect tracked path")
+ out[n]=[kind,s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode)]
+print(json.dumps(out,separators=(",",":")))
+`;
+ try{return JSON.parse(cmd('python3',['-c',script,root],{input:JSON.stringify(names)}))}
+ catch(e){throw Error('permission metadata unavailable or unsupported extended attributes; do not mutate')}
+}
+function trackedPermissionSnapshot(){
+ return permissionSnapshot(APP,[...git('ls-files','-z').split('\0').filter(Boolean),'.talk2me-release.json','tmp/restart.txt']);
+}
+function commonPermissions(before,after){
+ for(const n of Object.keys(before))if(Object.hasOwn(after,n))
+  assert(same(before[n],after[n]),'existing path permission metadata differs; review required');
+}
+function verifyBaselinePermissions(p){
+ assert(same(trackedPermissionSnapshot(),p.trackedPermissions)&&same(permissionSnapshot(DEPS,null),p.depPermissions),
+  'permission baseline moved before activation');
+}
+function verifyActivatedPermissions(p){
+ commonPermissions(p.trackedPermissions,trackedPermissionSnapshot());
+ assert(same(permissionSnapshot(DEPS,null),p.depChange?p.candidateDepPermissions:p.depPermissions),'dependency permission manifest differs');
+}
+function verifyRollbackPermissions(p){
+ assert(same(trackedPermissionSnapshot(),p.trackedPermissions)&&same(permissionSnapshot(DEPS,null),p.depPermissions),
+  'rollback permission manifest differs');
+}
 function checkRoots(){
  dir(APP);dir(OPS);dir(DEPS);regular(META,true);regular(RESTART);
  regular(RUNTIME,true);
@@ -215,7 +273,8 @@ function plan(m,prior){
  }else assert(!m.migration,'unexpected migration approval without source change');
  const depChange=changes.some(x=>['package.json','package-lock.json'].includes(x[1]));
  const dep=dir(DEPS);
- return {prior,boot,oldMeta,modes,changes,migration,depChange,depMode:dep.mode&511,depGid:dep.gid};
+ return {prior,boot,oldMeta,modes,changes,migration,depChange,depMode:dep.mode&511,depGid:dep.gid,
+  trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
 }
 function stage(d,p){
  const candidate=path.join(d,'candidate');
@@ -227,13 +286,22 @@ function stage(d,p){
  cmd(process.execPath,['--check',path.join(candidate,'server.js')]);
  if(p.depChange){
   const lock=path.join(candidate,'package-lock.json'),before=digest(lock);
-  cmd('npm',['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:candidate});
+  // Match the established dependency-directory creation policy only in the
+  // isolated staging tree. Shared paths must preserve their exact prior
+  // mode/owner/group, and no extended attributes are silently discarded.
+  assert([0o700,0o750,0o755,0o770,0o775].includes(p.depMode),'dependency creation policy requires review');
+  const oldUmask=process.umask(0o777 & ~p.depMode);
+  try{cmd('npm',['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:candidate})}
+  finally{process.umask(oldUmask)}
+
   assert(digest(lock)===before,'dependency lock mutated');
   cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:candidate});
   const newDeps=path.join(candidate,'node_modules');dir(newDeps);
   fs.chmodSync(newDeps,p.depMode);
   if(fs.statSync(newDeps).gid!==p.depGid)fs.chownSync(newDeps,uid,p.depGid);
   assert(fs.statSync(newDeps).dev===fs.statSync(DEPS).dev,'dependency swap crosses filesystem');
+  p.candidateDepPermissions=permissionSnapshot(newDeps,null);
+  commonPermissions(p.depPermissions,p.candidateDepPermissions);
  }else cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:APP});
  return candidate;
 }
@@ -301,6 +369,7 @@ function adopt(){
  const old=previous();
  assert(old.sha===a.previous_receipt_sha,'adoption previous receipt differs');
  checkRoots();clean();assert(git('rev-parse','HEAD')===sha,'adoption source differs');
+ const permissionBaseline={trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
  git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
  assert(git('rev-parse','FETCH_HEAD')===sha,'adoption release ref differs');
  const live=metadata();
@@ -314,10 +383,10 @@ function adopt(){
   cwd:APP,env:{...process.env,DOTENV_CONFIG_PATH:RUNTIME}
  });
  assert(verify==='TK2M_ADOPTION_SCHEMA_READONLY_PASS','adoption schema proof missing');
- const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,startedAt:new Date().toISOString()};
+ const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,permissionBaseline,startedAt:new Date().toISOString()};
  createJournal(j);j.backup=backup();save(j);
  assert(read(RECEIPT)===old.raw&&git('rev-parse','HEAD')===sha&&proof(sha,branch)===boot,'adoption baseline moved');
- freshControl();
+ verifyBaselinePermissions(permissionBaseline);freshControl();
  j.state='FINALIZING';save(j);writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
  j.state='ADOPTED';j.adoptedAt=new Date().toISOString();save(j);
  console.log('TK2M_DRIVER_V2_ADOPTED_NO_ACTIVATION');
@@ -348,19 +417,20 @@ function main(){
   const candidate=stage(d,p);
   j.backup=backup();save(j);
   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
-  clean();approval();
+  clean();verifyBaselinePermissions(p);approval();
   if(p.migration){
    j.migrationStarted=true;save(j);
    j.migrationReceipt=migrate(candidate,p);j.migrationVerified=true;save(j);
   }
   approval(); // A remote HOLD arriving during preparation/migration prevents activation.
+  verifyBaselinePermissions(p);
   j.sourceStarted=true;save(j);
   git('checkout','--detach',sha);
   if(p.depChange){
    fs.renameSync(DEPS,path.join(d,'previous-node_modules'));
    fs.renameSync(path.join(candidate,'node_modules'),DEPS);
   }
-  verifyModes(p);
+  verifyModes(p);verifyActivatedPermissions(p);
   clean();assert(git('rev-parse','HEAD')===sha,'candidate checkout differs');
   writeAtomic(META,JSON.stringify(nextMeta(p),null,2)+'\n');
   restartMarker();
@@ -373,7 +443,7 @@ function main(){
  if(mode==='finalize'){
   approval();
   assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
-  clean();verifyModes(p);assert(metadata().commit===sha,'final metadata differs');
+  clean();verifyModes(p);verifyActivatedPermissions(p);assert(metadata().commit===sha,'final metadata differs');
   j.verifiedBoot=proof(sha,branch,p.boot);
   j.state='FINALIZING';save(j);
   writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
@@ -390,17 +460,25 @@ function main(){
   clean();
   if(!j.sourceStarted){
    assert(current===p.prior.sha&&metadata().commit===p.prior.sha,'pre-activation baseline moved');
+   verifyBaselinePermissions(p);
    j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
    console.log('TK2M_DRIVER_V2_ROLLED_BACK (source unchanged)');return
   }
-  if(current===sha)git('checkout','--detach',p.prior.sha);
+  // Refuse to overwrite permission drift while recovering a partially
+  // completed activation. The retained dependency tree must be exact.
+  commonPermissions(p.trackedPermissions,trackedPermissionSnapshot());
   const oldDeps=path.join(d,'previous-node_modules');
+  if(exists(oldDeps)){
+   assert(same(permissionSnapshot(oldDeps,null),p.depPermissions),'retained dependency permissions differ');
+   if(exists(DEPS))assert(same(permissionSnapshot(DEPS,null),p.candidateDepPermissions),'activated dependency permissions differ');
+  }else assert(same(permissionSnapshot(DEPS,null),p.depPermissions),'original dependency permissions differ');
+  if(current===sha)git('checkout','--detach',p.prior.sha);
   if(exists(oldDeps)){
    dir(oldDeps);
    if(exists(DEPS)){dir(DEPS);fs.renameSync(DEPS,path.join(d,'failed-node_modules'))}
    fs.renameSync(oldDeps,DEPS);
   }
-  verifyModes(p,true);
+  verifyModes(p,true);verifyRollbackPermissions(p);
   writeAtomic(META,read(path.join(d,'previous-release.json')));
   if(j.sourceStarted)restartMarker();
   clean();assert(git('rev-parse','HEAD')===p.prior.sha,'rollback SHA differs');

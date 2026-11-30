@@ -74,8 +74,12 @@ function exercise(options,body){
  "Object.assign(process.env,{CRM_LIVE_MODE:'true',CRM_STAGE_MODE:'false',DB_NAME:'talk_crm_stage',DB_USER:'talk_crmstg',APP_URL:'https://crm.tk2m.co.za'});"
  ].join('\n');
  write(root+'/dotenv-fixture.js',dotenv);
+ fs.chmodSync(root+'/dotenv-fixture.js',0o664);
  write(app+'/node_modules/dotenv/config.js',dotenv);
+ fs.chmodSync(app+'/node_modules/dotenv/config.js',0o664);
+ fs.chmodSync(app+'/node_modules/dotenv',0o775);
  write(app+'/node_modules/dependency-marker','old');
+ fs.chmodSync(app+'/node_modules/dependency-marker',0o664);
  fs.chmodSync(app+'/node_modules',0o775);
  write(runtime,'# synthetic runtime, no credentials\n');
  write(root+'/crm-live/PRODUCTION_ACTIVE','synthetic fixture\n');
@@ -136,7 +140,9 @@ function exercise(options,body){
   "const fs=require('node:fs'),p=process.env.QA_STATE,s=JSON.parse(fs.readFileSync(p,'utf8'));",
   "if(s.restartRefused)process.exit(1);",
   "const m=JSON.parse(fs.readFileSync(process.env.QA_ROOT+'/app/.talk2me-release.json','utf8'));",
-  "s.worker=m.commit;s.boot='2026-11-27T06:01:00.000Z';fs.writeFileSync(p,JSON.stringify(s));"
+  "s.worker=m.commit;s.boot='2026-11-27T06:01:00.000Z';",
+  "if(s.cancelAfterActivation&&!s.withdrawn){const root=process.env.QA_ROOT,o=root+'/origin',f=o+'/deploy/tk2m-crm-live-control.json',m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture approval withdrawn after activation');s.withdrawn=true;}",
+  "fs.writeFileSync(p,JSON.stringify(s));"
  ].join('\n'),0o700);
  let poller=pollerSource.replace('export PATH="/opt/alt/alt-nodejs20/root/usr/bin:/usr/local/bin:/usr/bin:/bin:$PATH"','export PATH="'+bin+':'+path.dirname(process.execPath)+':/usr/local/bin:/usr/bin:/bin"')
   .replaceAll('/home/talk/crm-live',root+'/crm-live')
@@ -225,6 +231,23 @@ try{
   const r=f.runPoller();assert.notEqual(r.status,0,r.output);assert.match(r.output,/previous release restored and hosted proof PASS/);
   assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');assert.equal(f.head(),f.old);assert.equal(f.getState().worker,f.old);
   assert.equal(f.receipt(),f.priorReceipt);assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');
+ });
+ scenario('extended attributes refuse before production source mutation',{},f=>{
+  exec('python3',['-c','import os,sys; os.setxattr(sys.argv[1],"user.tk2m_fixture",b"synthetic")',f.app+'/server.js']);
+  assert.match(f.no('dry-run'),/unsupported extended attributes/);
+  assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');
+ });
+ scenario('nested dependency permission mismatch refuses before activation',{dependencies:true},f=>{
+  fs.chmodSync(f.app+'/node_modules/dependency-marker',0o600);
+  assert.match(f.no('dry-run'),/existing path permission metadata differs/);
+  assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');
+ });
+ scenario('withdrawal after actual worker activation rolls back before receipt write',{dependencies:true},f=>{
+  f.setState({...f.getState(),cancelAfterActivation:true});
+  const r=f.runPoller();assert.notEqual(r.status,0,r.output);assert.match(r.output,/finalization refused before receipt write/);assert.match(r.output,/previous release restored and hosted proof PASS/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');assert.equal(f.head(),f.old);assert.equal(f.getState().worker,f.old);
+  assert.equal(f.receipt(),f.priorReceipt);assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');
+  const again=f.runPoller();assert.equal(again.status,0,again.output);assert.match(again.output,/HOLD_ACK/);
  });
  console.log('TK2M_ACTUAL_DRIVER_ISOLATED_TRANSACTION_PASS '+count+' scenarios (real Git/locks/files, fixture DB/npm/network)');
 }finally{process.umask(previousUmask)}

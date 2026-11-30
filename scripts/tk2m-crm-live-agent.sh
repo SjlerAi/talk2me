@@ -159,8 +159,18 @@ finalize_candidate(){
     rollback_and_fail "source/receipt changed before finalization"
   # An indeterminate finalization must be reconciled, never blindly rolled back
   # or replayed. The durable driver journal must retain the recovery evidence.
-  "$DRIVER" "$branch" "$sha" "$request" finalize ||
+  if ! "$DRIVER" "$branch" "$sha" "$request" finalize; then
+    local failed_status
+    failed_status="$("$DRIVER" "$branch" "$sha" "$request" status)" ||
+      fail "finalization journal unavailable; preserve and reconcile"
+    # A refusal before FINALIZING and an unchanged prior receipt prove that
+    # commit has not started. Recover via the existing guarded rollback only.
+    if [[ "$failed_status" == TK2M_DRIVER_V2_ACTIVATED &&
+          "$(cat "$STATE/last-verified-release")" == "$last" ]]; then
+      rollback_and_fail "finalization refused before receipt write (including withdrawn approval)"
+    fi
     fail "finalization indeterminate; preserve journal and reconcile"
+  fi
   local committed
   committed="$("$DRIVER" "$branch" "$sha" "$request" status)" ||
     fail "finalization journal unavailable"
