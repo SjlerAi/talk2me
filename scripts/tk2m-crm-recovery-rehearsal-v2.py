@@ -220,6 +220,9 @@ def inspect_dump(p):
     tables, referenced = {}, set()
     ddl = None
     ddl_name = None
+    insert_name = None
+    insert_chunks = []
+    insert_bytes = 0
     expanded = 0
     header, completed = False, False
     with gzip.open(p, "rb") as f:
@@ -244,6 +247,18 @@ def inspect_dump(p):
                     tables[ddl_name] = 0
                     ddl = None
                     ddl_name = None
+                continue
+            if insert_name is not None:
+                # MariaDB 10.11 emits an INSERT header followed by one or
+                # more physical value lines. Bound the entire statement.
+                insert_bytes += len(line)
+                require(insert_bytes <= MAX_LINE, "INSERT statement limit")
+                insert_chunks.append(line)
+                if line.endswith(b";"):
+                    tables[insert_name] += tuples(b" ".join(insert_chunks)[:-1])
+                    insert_name = None
+                    insert_chunks = []
+                    insert_bytes = 0
                 continue
             if line.startswith(b"--"):
                 if re.match(br"-- Host:.*Database:", line):
@@ -278,14 +293,20 @@ def inspect_dump(p):
                 ddl = line
                 require(len(tables) < MAX_TABLES, "dump table limit")
                 continue
-            m = re.fullmatch(br"INSERT INTO \x60([A-Za-z0-9_]{1,64})\x60 VALUES (.+);", line, re.I)
+            m = re.fullmatch(br"INSERT INTO \x60([A-Za-z0-9_]{1,64})\x60 VALUES(?:\s+(.+))?", line, re.I)
             if m:
                 name = m[1].decode()
                 require(name in tables, "INSERT before table definition")
-                tables[name] += tuples(m[2])
+                values = m[2]
+                if values is not None and values.endswith(b";"):
+                    tables[name] += tuples(values[:-1])
+                else:
+                    insert_name = name
+                    insert_chunks = [values] if values is not None else []
+                    insert_bytes = len(values or b"")
                 continue
             raise Refused("unsupported table-only dump format")
-    require(ddl is None and header and completed and REQUIRED <= set(tables)
+    require(ddl is None and insert_name is None and header and completed and REQUIRED <= set(tables)
             and referenced <= set(tables), "dump table inventory incomplete")
     return tables
 

@@ -321,7 +321,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='8b190c2b0d3ae013b5bd2dfd03d0e976e2d4c656';
+const RECOVERY_HELPER_BLOB='f1e6abcb727e73e0a3ba07be79e24d760428cfd9';
 function recoveryCapability(){
  const helper=path.join(OPS,'tk2m-recovery-rehearsal-v2.py');
  assert(exists(helper)&&exists(path.join(OPS,'recovery-db.cnf')),'commissioned recovery capability missing');
