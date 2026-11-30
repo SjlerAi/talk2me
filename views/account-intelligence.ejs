@@ -41,7 +41,7 @@
 <section class="ai-shell">
   <p><a href="<%= basePath %>/backoffice">← Back to Administration</a></p>
   <h1>Account Intelligence</h1>
-  <p class="ai-sub">Monthly billing review, CRM line cross-check and customer report preparation. Read-only customer records; management approval required for every explanation.</p>
+  <p class="ai-sub">Monthly billing review, CRM line cross-check and customer report preparation. Verified CRM identity corrections and explanations require management approval.</p>
   <% if(message){ %><p class="ai-warning"><%= message %></p><% } %>
   <% if(schemaRequired){ %>
     <div class="ai-card ai-warning"><h2>Database setup has not been authorised</h2>
@@ -66,7 +66,7 @@
         <form method="get" action="<%= basePath %>/backoffice/account-intelligence">
           <label for="ai-account">Account</label>
           <select id="ai-account" name="account" required>
-            <% accounts.forEach(function(a){ const doc=documents.find(d=>d.account_number===a&&d.source_customer_name); %><option value="<%= a %>" <%= a===selected?'selected':'' %>><%= doc?.source_customer_name||'Name pending' %> — <%= a %></option><% }); %>
+            <% accounts.forEach(function(a){ const doc=documents.find(d=>d.account_number===a&&d.source_customer_name); %><option value="<%= a %>" <%= a===selected?'selected':'' %>><%= (a===selected&&crm?.status==='linked'?displayCustomer:doc?.verified_customer_name)||doc?.source_customer_name||'Name pending' %> — <%= a %></option><% }); %>
           </select>
           <label for="ai-month">Current billing month</label>
           <input id="ai-month" type="month" name="month" value="<%= month %>" required>
@@ -76,6 +76,7 @@
       </section>
     </div>
     <% if(report){ %>
+      <%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath}) %>
       <section class="ai-card">
         <h2><%= displayCustomer||'Customer name pending' %></h2>
         <p class="ai-sub"><strong>Account number: <%= selected %></strong> · <strong><%= monthLabel(prior) %> compared with <%= monthLabel(month) %></strong></p>
@@ -128,7 +129,7 @@
       <section class="ai-card">
         <h2>CRM account snapshot</h2>
         <% if(!crm?.account){ %>
-          <p class="ai-warning">No exact matching CRM account has been found for <strong><%= selected %></strong>. Gerda must first verify or correct the account number in the normal CRM customer management screen. No customer lines will be joined automatically.</p>
+          <p class="ai-warning">No verified CRM account has been found for <strong><%= selected %></strong>. Use the CRM correction panel above to search and select the correct existing customer. No customer lines will be joined automatically.</p>
         <% } else { %>
           <% if(crm.status!=='linked'){ %>
             <div class="ai-warning"><strong>Suggested CRM match (not yet confirmed):</strong> <%= crm.account.display_name %> / <%= crm.account.account_number %>.

@@ -65,7 +65,7 @@ const fakeDb={
    return [rows.slice(0,40000)];
   }
   if(/FROM customer_accounts/.test(sql))return [accounts.filter(x=>
-      p.id?x.id===p.id&&x.account_number_normalised===p.number:x.account_number_normalised===p.num
+      p.id?x.id===p.id&&(!p.number||x.account_number_normalised===p.number):x.account_number_normalised===p.num
    ).slice(0,2).map(x=>({...x}))];
   if(/FROM account_intelligence_account_links/.test(sql))
     return [state.links.filter(x=>x.account_number===p.num).slice(0,1)];

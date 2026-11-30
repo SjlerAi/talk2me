@@ -11,6 +11,7 @@ const {audit}=require('../services/audit');
 const core=require('../services/account-intelligence-core');
 const {extractPdfText}=require('../services/account-intelligence-pdf');
 const presentation=require('../services/account-intelligence-presentation');
+const identityCorrection=require('../services/account-intelligence-correction');
 
 const router=express.Router();
 const URL='/backoffice/account-intelligence';
@@ -74,23 +75,27 @@ async function accountRows(accountNumber) {
  return unique;
 }
 async function crmSnapshot(accountNumber) {
+ // A confirmed statement association may intentionally point to a corrected
+ // canonical CRM account number. Supplier evidence is never rewritten.
+ const [[link]]=await db.execute(
+  'SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1',
+  {num:accountNumber});
  const [accounts]=await db.execute(
    'SELECT ca.id,ca.account_number,ca.account_number_normalised,ca.display_name,ca.assigned_staff_id,'+
    's.full_name assigned_staff_name FROM customer_accounts ca '+
    'LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id AND s.is_active=1 '+
-   'WHERE ca.account_number_normalised=:num OR ca.account_number=:num LIMIT 2',{num:accountNumber});
+   (link?'WHERE ca.id=:id LIMIT 2':'WHERE ca.account_number_normalised=:num OR ca.account_number=:num LIMIT 2'),
+   link?{id:Number(link.crm_account_id)}:{num:accountNumber});
  if(accounts.length!==1)return {status:accounts.length?'ambiguous':'unlinked',lines:[],account:null};
  const account=accounts[0];
- const [[link]]=await db.execute(
-  'SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1',
-  {num:accountNumber});
  const confirmed=link&&Number(link.crm_account_id)===Number(account.id);
+ const canonicalNumber=account.account_number_normalised;
  const [lines]=await db.execute(
    'SELECT id,cell_number,line_status,package_name,monthly_invoice_amount,created_at,'+
    'DATE_FORMAT(next_upgrade_date,"%Y-%m-%d") next_upgrade_date '+
    'FROM clients WHERE account_id=:id OR (account_id IS NULL AND account_number IS NOT NULL AND '+ 
    'UPPER(REPLACE(TRIM(account_number)," ",""))=:number) ORDER BY id LIMIT 5001',
-   {id:account.id,number:accountNumber});
+   {id:account.id,number:canonicalNumber});
  const truncated=lines.length>5000;
  let fixedServices=null,fixedTruncated=false;
  try {
@@ -99,10 +104,10 @@ async function crmSnapshot(accountNumber) {
      'fs.service_status,DATE_FORMAT(fs.activation_date,"%Y-%m-%d") activation_date '+
      'FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id '+
      'WHERE fa.account_id=:id OR (fa.account_id IS NULL AND fa.account_number_normalised=:number) '+
-     'ORDER BY fs.id LIMIT 1001',{id:account.id,number:accountNumber});
+     'ORDER BY fs.id LIMIT 1001',{id:account.id,number:canonicalNumber});
    fixedTruncated=rows.length>1000;fixedServices=rows.slice(0,1000);
  }catch(e){fixedServices=null;}
- return {status:confirmed?'linked':'candidate',account,lines:lines.slice(0,5000),truncated,fixedServices,fixedTruncated};
+ return {status:confirmed?'linked':'candidate',account,lines:lines.slice(0,5000),truncated,fixedServices,fixedTruncated,confirmedAt:link?.confirmed_at||null};
 }
 
 async function accountActivity(crm,month) {
@@ -146,18 +151,31 @@ async function dashboard(req,res) {
  delete req.session.accountIntelNotice;
  const [documents]=await db.execute(
   'SELECT id,account_number,original_filename,document_kind,source_customer_name,invoice_number,total_cents,DATE_FORMAT(source_date,"%Y-%m-%d") source_date,uploaded_at,'+
-  'extraction_warnings FROM account_intelligence_documents ORDER BY uploaded_at DESC,id DESC LIMIT 80');
+  'extraction_warnings,(SELECT ca.display_name FROM account_intelligence_account_links al JOIN customer_accounts ca ON ca.id=al.crm_account_id WHERE al.account_number=account_intelligence_documents.account_number LIMIT 1) verified_customer_name FROM account_intelligence_documents ORDER BY uploaded_at DESC,id DESC LIMIT 80');
  const accounts=[...new Set(documents.map(x=>x.account_number))];
  const selected=String(req.query.account||accounts[0]||'').trim().toUpperCase();
  const month=period(req.query.month)||new Date().toISOString().slice(0,7);
  const prior=previousMonth(month);
- let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null;
+ let report=null,crm=null,activity=null,reviews=[],sourceMatches=[],sourceName=null,displayCustomer=null,correction=null;
  if(selected&&accounts.includes(selected)){
    const entries=await accountRows(selected);
    report=core.compareMonths(entries,prior,month);
    crm=await crmSnapshot(selected);
    sourceName=documents.find(x=>x.account_number===selected&&x.source_customer_name)?.source_customer_name||null;
    displayCustomer=presentation.customerName(crm,sourceName);
+   if(req.query.correct==='1'){
+     const q=String(req.query.q||'').slice(0,100);
+     const candidates=await identityCorrection.searchAccounts(db,q);
+     try{
+       const form=await identityCorrection.readCorrection(db,{
+         source:selected,id:req.query.crm_id||crm.account?.id||null,contact:req.query.contact||'none'
+       });
+       correction={...form,q,candidates,error:null};
+     }catch(e){
+       if(!(e instanceof identityCorrection.CorrectionError))throw e;
+       correction={account:null,row:null,q,candidates,error:e.message};
+     }
+   }
    activity=await accountActivity(crm,month);
    report.top=crmAnnotations(report.top,crm.lines);
    const [existing]=await db.execute(
@@ -182,7 +200,7 @@ async function dashboard(req,res) {
  res.set('Cache-Control','private,no-store');
  res.render('account-intelligence',{
    title:'Account Intelligence',csrf:csrf(req),documents,accounts,selected,month,prior,
-   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
+   report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
  });
 }
 router.get(URL,requireOwner,async(req,res,next)=>{
@@ -190,7 +208,7 @@ router.get(URL,requireOwner,async(req,res,next)=>{
  catch(e) {
    if(e.code==='ER_NO_SUCH_TABLE')return res.status(503).render('account-intelligence',{
      title:'Account Intelligence',csrf:csrf(req),documents:[],accounts:[],selected:'',month:'',prior:'',
-     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
+     report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
      renderError:null,rand:core.rand
    });
    next(e);
@@ -336,29 +354,53 @@ function safeSubject(value){
  return str.length>=1&&str.length<=180&&!/[\r\n\x00-\x1f]/.test(str);
 }
 router.post(URL+'/confirm-account',requireOwner,async(req,res,next)=>{
+ let conn;
  try{
    if(!csrfValid(req))return res.sendStatus(403);
    const account=core.normaliseAccount(req.body.account),candidateId=Number(req.body.crm_account_id);
    if(!account||!Number.isSafeInteger(candidateId)||candidateId<1)return res.sendStatus(400);
-   const [docs]=await db.execute('SELECT id FROM account_intelligence_documents WHERE account_number=:account LIMIT 1',{account});
-   if(!docs.length)return res.sendStatus(404);
-   const [candidates]=await db.execute(
+   conn=await db.getConnection();
+   await conn.beginTransaction();
+   const [docs]=await conn.execute('SELECT id FROM account_intelligence_documents WHERE account_number=:account ORDER BY id LIMIT 1 FOR UPDATE',{account});
+   if(!docs.length){await conn.rollback();return res.sendStatus(404);}
+   const [[link]]=await conn.execute('SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1 FOR UPDATE',{num:account});
+   const [candidates]=await conn.execute(
      'SELECT id,display_name FROM customer_accounts WHERE id=:id AND '+
-     '(account_number_normalised=:number OR account_number=:number) LIMIT 1',
+     '(account_number_normalised=:number OR account_number=:number) LIMIT 1 FOR UPDATE',
      {id:candidateId,number:account});
-   if(candidates.length!==1)return res.status(409).type('text/plain')
-     .send('The account number does not exactly match the proposed CRM record. No link was saved.');
-   await db.execute(
+   if(candidates.length!==1||link&&Number(link.crm_account_id)!==candidateId){
+     await conn.rollback();
+     return res.status(409).type('text/plain').send('The account does not match the existing verified CRM identity. Use Edit / correct CRM customer details. No link was saved.');
+   }
+   await conn.execute(
      'INSERT INTO account_intelligence_account_links(account_number,crm_account_id,confirmed_by) '+
-     'VALUES (:number,:id,:by) ON DUPLICATE KEY UPDATE '+
-     'crm_account_id=VALUES(crm_account_id),confirmed_by=VALUES(confirmed_by),confirmed_at=NOW()',
+     'VALUES (:number,:id,:by) ON DUPLICATE KEY UPDATE crm_account_id=crm_account_id',
      {number:account,id:candidateId,by:req.session.user.id});
-   await audit(req,{actionType:'account_intelligence_identity_confirmed',
-     entityType:'account_intelligence_account_links',description:'Management confirmed supplier account to exact-number CRM account',
-     after:{account,crmAccountId:candidateId}});
+   await conn.execute(
+     'INSERT INTO audit_log (staff_id,action_type,entity_type,description,before_json,after_json) '+
+     'VALUES (:staff,:actionType,"account_intelligence_account_links",:description,:before,:after)',
+     {staff:req.session.user.id,actionType:'account_intelligence_identity_confirmed',description:'Management confirmed supplier account to exact-number CRM account',
+      before:JSON.stringify(link||null),after:JSON.stringify({account,crmAccountId:candidateId})});
+   await conn.commit();
    setNotice(req,'Account identity confirmed. Existing CRM customers and staff assignments were not modified.');
    res.redirect(303,URL+'?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(period(req.body.month)||new Date().toISOString().slice(0,7)));
- }catch(e){next(e);}
+ }catch(e){if(conn)try{await conn.rollback();}catch(_){}next(e);}
+ finally{if(conn)conn.release();}
+});
+router.post(URL+'/correct-account',requireOwner,async(req,res,next)=>{
+ try{
+   if(!csrfValid(req))return res.sendStatus(403);
+   const month=period(req.body.month);
+   if(!month)return res.sendStatus(400);
+   const result=await identityCorrection.saveCorrection(db,req.body,{
+     id:req.session.user.id,role:req.session.user.role,ip:req.ip,ua:req.get('user-agent')
+   });
+   setNotice(req,'Verified CRM correction saved to the master record. Original statements and review history are unchanged. Review any earlier customer email drafts before using them.');
+   res.redirect(303,URL+'?account='+encodeURIComponent(result.source)+'&month='+encodeURIComponent(month));
+ }catch(e){
+   if(e instanceof identityCorrection.CorrectionError)return res.status(e.status).render('error',{title:'CRM correction not saved',message:e.message});
+   next(e);
+ }
 });
 async function draftContext(account,month){
  const [docs]=await db.execute(
