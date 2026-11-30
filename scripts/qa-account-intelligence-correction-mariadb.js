@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const mysql=require('mysql2/promise');
 const ejs=require('ejs');
 const correction=require('../src/services/account-intelligence-correction');
+const guard=require('../src/services/crm-identity-import-guard');
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  const port=Number(process.env.QA_DB_PORT);
@@ -80,6 +81,14 @@ async function main(){
   assert.equal(after.fixed[0].linked_mobile_account_number,'BQA0009');
   assert.deepEqual((await q('SELECT account_number,assigned_staff_id FROM client_assignments ORDER BY id')).map(x=>[x.account_number,x.assigned_staff_id]),[['BQA0009',31],['BQA0009',33],['BQA0002',32],['BQA0001',99]]);
   assert.equal(after.link.crm_account_id,101);
+  assert.ok((await guard.loadRetiredAccountCores(db)).has('BQA0001'));
+  const protectedLine=await guard.loadVerifiedClient(db,1001);
+  assert.equal(protectedLine.id,1001);
+  assert.equal(await guard.loadVerifiedClient(db,1002),null);
+  assert.throws(()=>guard.verifySourceIdentity(protectedLine,{accountId:101,accountNumber:'BQA0001',phone:'27710000001'}),/conflicts/);
+  guard.verifySourceIdentity(protectedLine,{accountId:101,accountNumber:'BQA0009',phone:'27710000004'});
+  await assert.rejects(guard.rejectRetiredPhone(db,'0710000001'),/previously corrected/);
+  await guard.rejectRetiredPhone(db,'0710000009');
   const relink=await read(202);
   await save(relink,{mode:'wrong_match'});
   assert.equal((await read(202)).link.crm_account_id,202);

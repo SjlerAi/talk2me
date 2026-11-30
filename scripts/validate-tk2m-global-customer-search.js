@@ -105,6 +105,22 @@ const owner={id:1,role:'owner'},manager={id:9,role:'manager'},staff={id:2,role:'
  assert.equal(results[0].record_type,'mobile');
  assert.equal(results[0].client_name,'SYNTHETIC LINKED');
 
+ // Live verified line values win over stale supplier/master snapshot data.
+ masterRows=[{...masterRows[0],phone:'0710000000',crm_phone:'0710000009',crm_email:'corrected@invalid.example',base_email:'old@invalid.example',official_account:'B-CORRECTED',crm_name:'SYNTHETIC CORRECTED'}];
+ crmRows=[];
+ results=await searchMaster({query:'SYNTHETIC CORRECTED',user:owner,basePath:''});
+ assert.equal(results[0].client_name,'SYNTHETIC CORRECTED');
+ assert.equal(results[0].account_number,'B-CORRECTED');
+ assert.equal(results[0].cell_number,'0710000009');
+ assert.equal(results[0].email,'corrected@invalid.example');
+ masterRows=[{...masterRows[0],crm_email:null}];
+ results=await searchMaster({query:'SYNTHETIC CORRECTED',user:owner,basePath:''});
+ assert.equal(results[0].email,null,'Do not silently restore a cleared old email');
+ masterRows=[{run_id:3,service_key:'fixed:synthetic',service_type:'fixed',fixed_account_id:90,fixed_name:'SYNTHETIC CURRENT FIXED',master_customer_name:'SYNTHETIC OLD FIXED',fixed_contact:'0210000001',fixed_email:null,base_email:'old@invalid.example',link_state:'crm_customer_linked'}];
+ results=await searchMaster({query:'SYNTHETIC CURRENT FIXED',user:owner,basePath:''});
+ assert.equal(results[0].client_name,'SYNTHETIC CURRENT FIXED');
+ assert.equal(results[0].cell_number,'0210000001');
+ assert.equal(results[0].email,null);
  // Pending master conflicts remain visible to management only, not staff.
  masterRows=[];
  crmRows=[
