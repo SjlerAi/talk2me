@@ -25,8 +25,9 @@
   <div class="top">
     <div>
       <div class="tag">TALK2ME · MASTER CUSTOMER REGISTER</div>
-      <h1><%= service.phone||service.display_name %></h1>
-      <p class="muted"><%= service.display_name %> · <%= service.service_type %> service</p>
+      <h1><%= service.current_phone||service.phone||service.display_name %></h1>
+      <% if(service.source_phone_differs){ %><p class="muted">Historical snapshot telephone: <%= service.historical_phone %>. Current CRM number shown above.</p><% } %>
+      <p class="muted"><%= service.current_display_name||service.display_name %> · <%= service.service_type %> service</p>
     </div>
     <a class="back" href="<%= basePath %>/grouped-upgrade-accounts/master-review">Back to Conflict Resolution</a>
   </div>
@@ -34,7 +35,7 @@
     <div class="details">
       <div class="item"><small>Current customer/account</small><strong><%= customer?.display_name||'Not verified yet' %></strong></div>
       <div class="item"><small>Official account number</small><strong><%= customer?.account_number||'Not yet verified' %></strong></div>
-      <div class="item"><small>Customer relationship</small><strong><%= service.link_state.replace(/_/g,' ') %></strong></div>
+      <div class="item"><small>Customer relationship</small><strong><%= service.source_phone_differs?'Current CRM line — historical source number differs':service.link_state.replace(/_/g,' ') %></strong></div>
       <div class="item"><small>Original records</small><strong><%= sources.length %></strong></div>
     </div>
     <% if(customer){ %><p><a href="<%= basePath %>/master-register/customer/<%= encodeURIComponent(customer.customer_key) %>">View this customer and all services</a></p><% } %>

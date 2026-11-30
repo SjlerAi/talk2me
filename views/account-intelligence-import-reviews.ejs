@@ -1,0 +1,45 @@
+<style>
+.air-shell{max-width:1100px;margin:0 auto;padding:14px;color:#183048}
+.air-card{background:#fff;border:1px solid #dbe4ed;border-radius:12px;padding:16px;margin:14px 0}
+.air-nav{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.air-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.air-grid section{min-width:0;padding:10px;background:#f4f7fa;border-radius:8px;overflow-wrap:anywhere}
+.air-card label{display:block;font-weight:700;margin:10px 0 5px}
+.air-card textarea,.air-card select{box-sizing:border-box;width:100%;max-width:100%;border:1px solid #bac9d8;border-radius:7px;padding:9px;color:#183048;background:#fff}
+.air-card button,.air-nav a{display:inline-block;padding:10px 14px;border:0;border-radius:8px;background:#174a80;color:#fff;font-weight:700;text-decoration:none;cursor:pointer;margin:4px 6px 4px 0}
+.air-note{background:#fff6e5;border:1px solid #e6c680;padding:10px;border-radius:8px}
+@media(max-width:720px){.air-grid{grid-template-columns:1fr}.air-shell{padding:8px}.air-card{padding:12px}}
+</style>
+<section class="air-shell">
+ <p><a href="<%= basePath %>/backoffice/account-intelligence">Back to Account Intelligence</a></p>
+ <h1>Management identity reviews</h1>
+ <p>Confirmed spreadsheet imports that conflict with an unambiguously identified, management-verified CRM record appear here. Original supplier rows are retained. An unresolved or rejected proposal cannot replace the current CRM identity.</p>
+ <p class="air-note">A supplier row is not proof of ownership. Verify the exact customer and service, including any separate contact or authority details, before accepting. Ambiguous links stay in the existing Monthly Import exception process. A new service or ownership transfer may need additional verification.</p>
+ <nav class="air-nav" aria-label="Identity review status"><% ['pending','accepted','rejected'].forEach(s=>{ %><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews?status=<%= s %>" <%= status===s?'aria-current="page"':'' %>><%= s==='pending'?'Pending decisions':s==='accepted'?'YES — accepted':'NO — rejected' %></a><% }); %></nav>
+ <% if(message){ %><p role="status" class="air-note"><%= message %></p><% } %>
+ <% if(!proposals.length){ %><p class="air-card">No <%= status %> identity proposals.</p><% } %>
+ <% const labels={display_name:'Account holder name',account_number:'Account number',detail_client_name:'Line customer name',detail_cell_number:'Mobile service number',detail_first_name:'First name',detail_surname:'Surname',detail_email:'Email address',detail_id_number:'Identity number'}; %>
+ <% proposals.forEach(p=>{ %>
+ <article class="air-card" aria-labelledby="identity-<%= p.proposal_key %>">
+ <h2 id="identity-<%= p.proposal_key %>"><%= p.current.display_name||'Verified CRM account' %> — <%= p.current.account_number %></h2>
+ <p>Imported source row #<%= p.latest_source_row_id %><% if(p.client_id){ %> · Selected CRM line #<%= p.client_id %><% }else{ %> · Account-level proposal (no line details will be changed)<% } %></p>
+ <div class="air-grid">
+  <section><h3>Current CRM at review</h3><% Object.keys(p.proposed).forEach(k=>{ %><p><strong><%= labels[k]||k %>:</strong> <%= p.current[k]||'(not recorded)' %></p><% }); %></section>
+  <section><h3>Proposed supplier details</h3><% Object.entries(p.proposed).forEach(([k,v])=>{ %><p><strong><%= labels[k]||k %>:</strong> <%= v %></p><% }); %></section>
+ </div>
+ <% if(p.decision==='pending'){ %>
+ <form method="post" action="<%= basePath %>/backoffice/account-intelligence/identity-reviews/decision">
+  <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="proposal_key" value="<%= p.proposal_key %>">
+  <label for="air-mode-<%= p.proposal_key %>">Correction category (for YES)</label>
+  <select id="air-mode-<%= p.proposal_key %>" name="mode"><option value="detail_update">Verified detail update</option><option value="import_error">Incorrect historical import</option><option value="ownership_transfer">Verified ownership transfer</option></select>
+  <label for="air-reason-<%= p.proposal_key %>">Verification evidence / reason for this decision</label>
+  <textarea id="air-reason-<%= p.proposal_key %>" name="reason" required minlength="12" maxlength="400" rows="3"></textarea>
+  <% if(Object.hasOwn(p.proposed,'account_number')){ %><label><input type="checkbox" name="confirm_number_change" value="1"> For YES: I approve the verified account-number correction and its current linked references.</label><% } %>
+  <label><input type="checkbox" name="confirm_change" value="1"> For YES: I verified the current owner, affected service/contact and the exact proposed details. Unlisted fields and historical statements remain unchanged.</label>
+  <button type="submit" name="decision" value="yes">YES — update verified CRM</button>
+  <button type="submit" name="decision" value="no" style="background:#405b73">NO — keep current CRM</button>
+ </form>
+ <% }else{ %><p><strong><%= p.decision==='accepted'?'YES — accepted':'NO — rejected' %></strong> · <%= p.decided_at %> · Management user #<%= p.decided_by %></p><p><%= p.reason %></p><p>Repeated materially identical proposals retain this decision.</p><% } %>
+ </article><% }); %>
+ <% if(proposals.length===100){ %><p class="air-note">Showing the latest 100 records for this status. Resolve pending records to reveal earlier entries.</p><% } %>
+</section>

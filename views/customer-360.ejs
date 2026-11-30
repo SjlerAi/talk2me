@@ -74,9 +74,9 @@
     <thead><tr><th>Service</th><th>Type</th><th>Customer relationship</th><th>Source record</th></tr></thead>
     <tbody>
       <% masterServices.forEach(x=>{ %><tr>
-        <td><strong><%= x.phone||x.display_name||x.service_key %></strong></td>
+        <td><strong><%= x.current_phone||x.phone||x.display_name||x.service_key %></strong><% if(x.source_phone_differs){ %><small style="display:block">Historical snapshot: <%= x.historical_phone %></small><% } %></td>
         <td><%= x.service_type==='fixed'?'Fixed':x.service_type==='voip'?'VoIP':x.service_type==='mobile'?'Mobile':'Telephone' %></td>
-        <td><%= x.link_state==='verified_crm_supplier_link'?'CRM & supplier match':x.link_state==='crm_customer_linked'?'CRM record linked':x.link_state==='account_only_no_customer'?'Account known; individual contact not confirmed':'Check relationship before using' %></td>
+        <td><%= x.source_phone_differs?'Current CRM line — historical source number differs':x.link_state==='verified_crm_supplier_link'?'CRM & supplier match':x.link_state==='crm_customer_linked'?'CRM record linked':x.link_state==='account_only_no_customer'?'Account known; individual contact not confirmed':'Check relationship before using' %></td>
         <td>
           <% if(x.crm_client_id&&x.link_state!=='needs_conflict_review'){ %>
             <a href="<%= basePath %>/customers/<%= x.crm_client_id %>/360">Open CRM line</a>

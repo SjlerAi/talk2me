@@ -1,0 +1,94 @@
+<section class="ai-card" aria-labelledby="crm-identity-heading" id="crm-identity-correction">
+ <h2 id="crm-identity-heading">3. Verify or correct CRM customer details</h2>
+ <p class="ai-sub">Supplier statement account: <strong><%= selected %></strong><% if(sourceName){ %> · Original supplier name: <strong><%= sourceName %></strong><% } %>. Original supplier evidence is never edited here.</p>
+ <% if(crm?.account){ %>
+ <p><strong>Current CRM customer:</strong> <%= crm.account.display_name||'(name not recorded)' %> · <strong>CRM account:</strong> <%= crm.account.account_number %> · <%= crm.status==='linked'?'Management-confirmed':'Not yet verified' %></p>
+
+ <% }else{ %><p class="ai-warning">No current CRM identity is verified. Search for the correct existing account below.</p><% } %>
+ <% const root=basePath+'/backoffice/account-intelligence'; const ctx='?account='+encodeURIComponent(selected)+'&month='+encodeURIComponent(month)+'&correct=1'; %>
+<% const proposal=typeof identityProposal==='undefined'?null:identityProposal; %>
+ <% if(proposal){ %>
+ <fieldset class="ai-card" aria-labelledby="ai-identity-decision-heading"><legend id="ai-identity-decision-heading">Management decision — conflicting supplier identity</legend>
+ <div class="ai-grid">
+ <div><strong>Current verified CRM</strong><p>Customer: <%= proposal.current.name||'(not recorded)' %></p><p>Account: <%= proposal.current.number %></p></div>
+ <div><strong>Imported statement</strong><p>Customer: <%= proposal.supplier.name||'(not supplied)' %></p><p>Account: <%= proposal.supplier.number %></p></div>
+ </div>
+ <% if(proposal.decision){ %>
+ <p class="ai-sub" role="status"><strong><%= proposal.decision.decision==='rejected'?'NO — rejected':'YES — accepted' %>.</strong> Recorded <%= proposal.decision.decided_at %>. Identical imported identity details do not create another request. The original evidence remains unchanged. Use the separate manual correction editor if new verified evidence warrants a change.</p>
+ <% }else{ %>
+ <p class="ai-warning">Pending management decision. The CRM remains authoritative. Supplier documents are not proof of ownership. Verify the current customer and exact account/line before accepting.</p>
+ <a class="ai-button" href="<%= root+ctx+'&crm_id='+encodeURIComponent(proposal.current.id)+'&approve='+encodeURIComponent(proposal.fingerprint) %>#crm-identity-correction">YES — review and accept proposed details</a>
+ <form method="post" action="<%= root %>/reject-identity-proposal">
+ <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="account" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>">
+ <input type="hidden" name="crm_account_id" value="<%= proposal.current.id %>"><input type="hidden" name="proposal_token" value="<%= proposal.fingerprint %>">
+ <label for="ai-reject-reason">Reason for retaining the existing CRM identity</label><textarea id="ai-reject-reason" name="reason" rows="2" minlength="12" maxlength="400" required style="width:100%;box-sizing:border-box"></textarea>
+ <button type="submit">NO — keep current CRM details</button>
+ </form>
+ <% } %>
+ </fieldset>
+ <% } %>
+ <% if(!correction){ %>
+ <a class="ai-button" href="<%= root+ctx %>#crm-identity-correction">Edit / correct CRM customer details</a>
+ <% }else{ %>
+ <p><a href="<%= root+'?account='+encodeURIComponent(selected)+'&month='+encodeURIComponent(month) %>">Close editor without saving</a></p>
+ <% if(correction.error){ %><p role="alert" class="ai-warning"><%= correction.error %></p><% } %>
+ <form method="get" action="<%= root %>#crm-identity-correction">
+  <input type="hidden" name="account" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>"><input type="hidden" name="correct" value="1">
+  <label for="ai-crm-search">Find existing CRM customer by name, account, telephone, email or service reference</label>
+  <input id="ai-crm-search" name="q" value="<%= correction.q %>" minlength="2" maxlength="100" required>
+  <button type="submit">Search CRM</button>
+ </form>
+ <% if(correction.q){ %><div class="ai-table-wrap"><table class="ai-table"><thead><tr><th>CRM customer</th><th>Account number</th><th>Status</th><th>Action</th></tr></thead><tbody>
+ <% correction.candidates.forEach(c=>{ %><tr><td><%= c.display_name||'(name not recorded)' %></td><td><%= c.account_number %></td><td><%= c.account_status %></td><td><a href="<%= root+ctx+'&crm_id='+encodeURIComponent(c.id)+'&q='+encodeURIComponent(correction.q) %>#crm-identity-correction">Select for verification</a></td></tr><% }); %>
+ <% if(!correction.candidates.length){ %><tr><td colspan="4">No matching existing accounts. Try another customer detail.</td></tr><% } %>
+ </tbody></table></div><% } %>
+ <% if(correction.account){ const a=correction.account, row=correction.row; %>
+ <% if(correction.approval){ %><p class="ai-warning"><strong>YES — proposed identity review.</strong> Imported name/account details are prefilled where they differ. No contact or telephone is inferred from a statement. Choose the exact contact if required, verify evidence, and confirm before saving.</p><% } %>
+ <p class="ai-warning"><strong>Selected CRM record:</strong> <%= a.display_name||'(name not recorded)' %> — <%= a.account_number %>. Check that this is the intended customer before making changes. Selecting another customer does not merge or transfer unrelated lines.</p>
+ <form method="get" action="<%= root %>#crm-identity-correction">
+  <input type="hidden" name="account" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>"><input type="hidden" name="correct" value="1">
+  <input type="hidden" name="crm_id" value="<%= a.id %>"><input type="hidden" name="q" value="<%= correction.q %>"><% if(correction.approval){ %><input type="hidden" name="approve" value="<%= correction.approval.fingerprint %>"><% } %>
+  <label for="ai-crm-contact">Select the exact mobile line or fixed-account contact to edit (optional)</label>
+  <select id="ai-crm-contact" name="contact">
+    <option value="none">Account name and number only</option>
+    <% correction.clients.forEach(c=>{const key='client:'+c.id; %><option value="<%= key %>" <%= correction.chosen.kind==='client'&&correction.chosen.id===Number(c.id)?'selected':'' %>><%= c.client_name||'(name not recorded)' %> — <%= c.cell_number||'(number not recorded)' %><%= c.account_id?'':' — unlinked candidate' %></option><% }); %>
+    <% correction.fixed.forEach(f=>{const key='fixed:'+f.id; %><option value="<%= key %>" <%= correction.chosen.kind==='fixed'&&correction.chosen.id===Number(f.id)?'selected':'' %>>Fixed account: <%= f.customer_name %> — <%= f.contact_number||f.account_number %><%= f.account_id?'':' — unlinked candidate' %></option><% }); %>
+  </select>
+  <button type="submit">Load contact details</button>
+ </form>
+ <form method="post" action="<%= root %>/correct-account">
+   <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="account" value="<%= selected %>"><input type="hidden" name="month" value="<%= month %>">
+   <input type="hidden" name="crm_account_id" value="<%= a.id %>"><input type="hidden" name="snapshot" value="<%= correction.token %>"><input type="hidden" name="contact" value="<%= row?correction.chosen.kind+':'+row.id:'none' %>">
+   <% if(correction.approval){ %><input type="hidden" name="proposal_token" value="<%= correction.approval.fingerprint %>"><% } %>
+   <fieldset class="ai-card"><legend>Master CRM account</legend><div class="ai-grid">
+     <div><label for="ai-crm-name">Customer / account holder name</label><input id="ai-crm-name" name="display_name" value="<%= correction.approval?.nameChanged?correction.approval.supplier.name:(a.display_name||'') %>" required maxlength="180" style="width:100%;box-sizing:border-box"></div>
+     <div><label for="ai-crm-number">CRM account number</label><input id="ai-crm-number" name="account_number" value="<%= correction.approval?.numberChanged?correction.approval.supplier.number:a.account_number %>" required maxlength="80" style="width:100%;box-sizing:border-box"></div>
+   </div>
+   <p class="ai-sub">Changing the account number updates the canonical account and its verified current account-number references only. The original statement number stays unchanged. Conflicts are refused.</p>
+   <label><input type="checkbox" name="confirm_number_change" value="1"> I explicitly approve changing the account number and current linked references if the number has been edited.</label>
+   </fieldset>
+   <% if(row){ %><fieldset class="ai-card"><legend>Selected <%= correction.chosen.kind==='client'?'mobile line':'fixed-account contact' %></legend>
+     <p class="ai-sub">Only this selected record is editable. Other customer lines, site names, service contracts, staff allocations, tasks and historical records remain unchanged.</p>
+     <% if(!row.account_id){ %><label class="ai-warning"><input type="checkbox" name="attach_contact" value="1" required> I verify that this previously unlinked record belongs to the selected account.</label><% } %>
+     <div class="ai-grid">
+     <% const fields=correction.chosen.kind==='client'?[
+      ['client_name','CRM line customer name',255],['first_name','First name',120],['surname','Surname',120],['company_name','Company name',255],
+      ['cell_number','Telephone / service number',50],['alt_number','Alternative telephone',50],['main_contact_name','Main contact name',255],['main_contact_number','Main contact telephone',50],
+      ['email','Email address',255],['city_town','Town / city',150],['id_number','Identity number (verify or clear if ownership changed)',30],['birthday','Birth date (YYYY-MM-DD)',10]
+     ]:[
+      ['customer_name','Fixed account customer name',180],['contact_name','Contact name',160],['contact_number','Contact telephone',30],['email','Email address',190],
+      ['authorised_contact_name','Authorised contact name',160],['authorised_contact_number','Authorised contact telephone',30]
+     ]; fields.forEach(f=>{ %>
+      <div><label for="ai-detail-<%= f[0] %>"><%= f[1] %></label><input id="ai-detail-<%= f[0] %>" name="detail_<%= f[0] %>" value="<%= row[f[0]]??'' %>" maxlength="<%= f[2] %>" style="width:100%;box-sizing:border-box" <%= ['client_name','customer_name'].includes(f[0])?'required':'' %>></div>
+     <% }); %>
+     <% if(correction.chosen.kind==='fixed'){ %><div><label for="ai-authority">Authority status (verify current authority)</label><select id="ai-authority" name="detail_authority_status"><% ['unknown','confirmed','not_authorised'].forEach(s=>{ %><option value="<%= s %>" <%= row.authority_status===s?'selected':'' %>><%= s.replace(/_/g,' ') %></option><% }); %></select></div><% } %>
+     </div></fieldset><% } %>
+   <label for="ai-correction-mode">Reason category</label><select id="ai-correction-mode" name="mode" required><option value="">Choose reason</option><option value="import_error">Incorrect historical/imported details</option><option value="ownership_transfer">Verified ownership transfer</option><option value="wrong_match">Incorrect CRM customer match</option><option value="detail_update">Verified customer detail update</option></select>
+   <label for="ai-correction-reason">Verification evidence / reason</label><textarea id="ai-correction-reason" name="reason" rows="3" minlength="12" maxlength="400" required style="width:100%;box-sizing:border-box"></textarea>
+   <p class="ai-warning">This saves into the actual CRM master records, not only this report. Check any old identity, telephone, email and authority details carefully. Earlier supplier documents and reviews remain as evidence.</p>
+   <label><input type="checkbox" name="confirm_change" value="1" required> I have verified the current owner and the exact records to change.</label>
+   <button type="submit"><%= correction.approval?'YES — confirm and update master CRM':'Save and update master CRM' %></button>
+ </form>
+ <% } %>
+ <% } %>
+</section>

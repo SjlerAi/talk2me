@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const identityReview = require('./crm-import-identity-review');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 const { normaliseAccountCore, baseDetailsResult } = require('./base-details-reconciliation');
 
@@ -98,7 +99,8 @@ async function loadReferenceData(connection) {
   for (const service of services) addToMap(servicesByFixedAccount, Number(service.fixed_account_id), service);
   return {
     mobile, currentMobileByPhone, accountsByNumber, accountsByCore, accountsById,
-    fixedAccountsByAccountId, fixedAccountsByNumber, servicesByFixedAccount
+    fixedAccountsByAccountId, fixedAccountsByNumber, servicesByFixedAccount,
+    identityReviews:{...(await identityReview.loadReviewReferences(connection)),allAccountCores:accountsByCore}
   };
 }
 
@@ -303,7 +305,33 @@ async function matchSingleRow(connection, row, { references = null, resetDecisio
   const result = row.import_type === 'base_details'
     ? baseDetailsResult(row, source)
     : (row.import_type === 'fixed_base' ? fixedResult(row, source) : mobileResult(row, source));
+  const proposal=identityReview.detectProposal(row,result,source.identityReviews);
+  if(proposal){
+    const review=await identityReview.saveProposal(connection,proposal);
+    const blocksImport=row.import_type!=='base_details'&&(result.classification==='new_record'||Object.hasOwn(proposal.proposed,'account_number')||Object.hasOwn(proposal.proposed,'detail_cell_number'));
+    result.candidates={...result.candidates,identityReview:{key:review.fingerprint,decision:review.decision,blocksImport}};
+    result.reason+=' Management-verified identity discrepancy: '+(review.decision==='rejected'?'previously rejected; keep CRM identity.':review.decision==='accepted'?'previously accepted; recheck current match.':'pending YES/NO in Account Intelligence identity reviews.');
+    // Do not let an imported identity discrepancy become a new account/line.
+    // Base staging preserves raw supplier evidence and does not write CRM identity.
+    if(blocksImport){
+      result.classification='conflict';result.confidence=0;
+      result.actionType=result.domain==='fixed'?'resolve_fixed_conflict':'resolve_mobile_conflict';
+      result.targetType=result.domain==='fixed'?'fixed_services':'clients';result.targetId=null;
+    }
+  }
+  // A fresh material proposal may supersede only an inherited identity NO, not
+  // independent manager decisions. Applied actions are never reset here.
+  const review=result.candidates?.identityReview;
+  const [[previous]]=await connection.execute(`
+    SELECT m.review_notes,m.review_status,a.approval_status,a.applied_status
+    FROM monthly_import_matches m JOIN monthly_import_actions a ON a.match_id=m.id
+    WHERE m.import_row_id=:id FOR UPDATE
+  `,{id:row.id});
+  const inherited=previous?.review_status==='rejected'&&previous.approval_status==='rejected'
+    &&previous.applied_status==='not_applied'&&/^Identity review NO: [a-f0-9]{64}$/.test(previous.review_notes||'');
+  if(inherited&&previous.review_notes!=='Identity review NO: '+review?.key)resetDecision=true;
   const matchId = await upsertResult(connection, row, result, { resetDecision });
+  if(review?.blocksImport&&review.decision==='rejected')await identityReview.syncRejectedIdentity(connection,review.key);
   return { ...result, matchId };
 }
 

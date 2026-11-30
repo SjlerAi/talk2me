@@ -11,10 +11,13 @@
 .ai-email-success{background:#f0f8f2;border:1px solid #9ccdac;border-radius:9px;padding:12px}
 @media(max-width:720px){.ai-email-row{grid-template-columns:1fr}.ai-email-shell{padding:8px}}
 </style>
+<% const comm=typeof communicationState==='undefined'?null:communicationState;const held=comm?.blocked||(comm?.required&&!comm.approved);const exportAllowed=crm?.status==='linked'&&!held&&(!comm?.required||comm.draftVerified); %>
 <section class="ai-email-shell">
  <p><a href="<%= basePath %>/backoffice/account-intelligence?account=<%= encodeURIComponent(account) %>&month=<%= encodeURIComponent(month) %>">← Back to Account Intelligence</a></p>
  <h1>Customer email — editable draft</h1>
- <p class="ai-email-muted"><strong><%= displayCustomer %></strong> · Account <%= account %> · <%= monthLabel(prior) %> compared with <%= monthLabel(month) %></p>
+ <p class="ai-email-muted"><strong><%= displayCustomer %></strong> · Account <%= typeof canonicalAccount==='undefined'?account:canonicalAccount %> · <%= monthLabel(prior) %> compared with <%= monthLabel(month) %></p>
+ <% if(held){ %><p class="ai-email-notice"><strong>Communication on hold.</strong> Return to Account Intelligence and reverify the current customer and billing period.</p><% } %>
+ <% if(typeof staleDraft!=='undefined'&&staleDraft){ %><p class="ai-email-notice">The earlier draft is no longer verified. Its recipient and text have not been reused. Enter and verify a new recipient before saving.</p><% } %>
  <% if(notice){ %><p class="ai-email-success"><%= notice %></p><% } %>
  <div class="ai-email-notice">
   <strong>Management review only — no email has been sent.</strong>
@@ -45,15 +48,17 @@
    <input type="hidden" name="csrf" value="<%= csrf %>">
    <input type="hidden" name="account" value="<%= account %>">
    <input type="hidden" name="month" value="<%= month %>">
+   <input type="hidden" name="revision" value="<%= comm?.revision||'' %>">
    <label for="ai-email-recipient">Client email address — enter and verify manually</label>
    <input id="ai-email-recipient" type="email" name="recipient" maxlength="254" autocomplete="off" value="<%= saved?.recipient_email||'' %>" placeholder="client@example.co.za">
    <label for="ai-email-subject">Subject</label>
    <input id="ai-email-subject" type="text" name="subject" maxlength="180" required value="<%= saved?.subject||defaultDraft.subject %>">
    <label for="ai-email-body">Email message (Gerda can change any wording)</label>
    <textarea id="ai-email-body" name="body" maxlength="6000" required><%= saved?.body||defaultDraft.body %></textarea>
-   <button type="submit">Save editable email draft</button>
-   <button type="button" id="ai-copy-email">Copy email text</button>
-   <button type="button" id="ai-open-mail" style="background:#4f667c" <%= crm?.status!=='linked'?'disabled title="Confirm the CRM account first"':'' %>>Open in email app (review before sending)</button>
+   <% if(comm?.required){ %><label><input style="width:auto" type="checkbox" name="confirm_recipient" value="1" required> I have independently confirmed the current customer recipient and reviewed the message.</label><% } %>
+   <button type="submit" <%= held?'disabled':'' %>>Save editable email draft</button>
+   <button type="button" id="ai-copy-email" <%= exportAllowed?'':'disabled' %>>Copy email text</button>
+   <button type="button" id="ai-open-mail" style="background:#4f667c" <%= exportAllowed?'':'disabled' %>>Open in email app (review before sending)</button>
   </form>
   <p id="ai-email-status" class="ai-email-muted" role="status" aria-live="polite">Saving creates an internal draft; it does not send the message.</p>
   <% if(saved){ %><p class="ai-email-muted">Last internal draft save: <%= saved.edited_at %></p><% } %>
@@ -64,15 +69,27 @@
  const byId=id=>document.getElementById(id);
  const status=byId('ai-email-status');
  const compose=()=>({to:byId('ai-email-recipient').value.trim(),subject:byId('ai-email-subject').value.trim(),body:byId('ai-email-body').value.trim()});
+ const verify=async(m)=>{
+   const form=byId('ai-email-form');
+   const p=new URLSearchParams(new FormData(form));
+   p.set('recipient',m.to);p.set('subject',m.subject);p.set('body',m.body);
+   try{
+     const r=await fetch(form.action+'/verify-export',{method:'POST',body:p,credentials:'same-origin',headers:{Accept:'application/json'}});
+     if(!r.ok){status.textContent='Customer communication is no longer verified. Reload and review the current account and saved draft.';return false;}
+     const result=await r.json();return result.ok===true;
+   }catch(e){status.textContent='Could not verify the current customer. Nothing was opened or copied.';return false;}
+ };
  byId('ai-copy-email').addEventListener('click',async()=>{
    const m=compose();
+   if(!await verify(m))return;
    try{await navigator.clipboard.writeText('To: '+m.to+'\nSubject: '+m.subject+'\n\n'+m.body);status.textContent='Email content copied. No email has been sent.';}
    catch(e){status.textContent='Copy is unavailable. Select the text directly to copy it.';}
  });
- byId('ai-open-mail').addEventListener('click',()=>{
+ byId('ai-open-mail').addEventListener('click',async()=>{
    const m=compose();
    if(!m.to||!m.to.includes('@')){status.textContent='Enter and confirm the correct recipient before opening the email app.';return;}
    if(!window.confirm('Open an external email draft addressed to '+m.to+'? Nothing will be sent automatically. Attach the approved PDF yourself.'))return;
+   if(!await verify(m))return;
    window.location.href='mailto:'+encodeURIComponent(m.to)+'?subject='+encodeURIComponent(m.subject)+'&body='+encodeURIComponent(m.body);
    status.textContent='External email draft requested. Check its recipient and attach the approved PDF before sending.';
  });

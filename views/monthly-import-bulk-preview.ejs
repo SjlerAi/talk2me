@@ -40,7 +40,7 @@ const counts = preview.counts;
   </section>
 
   <section class="panel mim-bulk-list mim-exception-list" id="exceptions">
-    <header><div><span class="eyebrow">Exceptions requiring individual review</span><h2><%= counts.excluded %> excluded row(s)</h2></div>
+    <header><div><span class="eyebrow">Excluded records and review history</span><h2><%= counts.excluded %> excluded row(s)</h2><p><%= counts.identityRejected||0 %> identity rejection(s) already decided; no further action.</p></div>
       <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= returnQuery %>">Resolve exceptions</a>
     </header>
     <div class="mim-bulk-rows">

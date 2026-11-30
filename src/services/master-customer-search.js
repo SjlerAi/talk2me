@@ -112,7 +112,7 @@ async function searchMaster({query,user,basePath='/talk2me'}){
  const sql=[
   "SELECT s.run_id,s.service_key,s.phone,s.service_type,s.master_customer_key,",
   "s.link_state,s.crm_client_id,s.mobile_base_id,s.fixed_service_id,s.display_name master_line_name,",
-  "m.account_number official_account,m.display_name master_customer_name,",
+  "COALESCE(acct.account_number,m.account_number) official_account,COALESCE(NULLIF(acct.display_name,''),m.display_name) master_customer_name,",
   "acct.assigned_staff_id crm_account_staff_id,",
   "c.client_name crm_name,c.account_number crm_account,c.cell_number crm_phone,",
   "c.email crm_email,c.handset crm_handset,c.package_name crm_package,",
@@ -135,10 +135,11 @@ async function searchMaster({query,user,basePath='/talk2me'}){
   "(:phone IS NOT NULL AND s.phone=:phone)",
   "OR s.phone LIKE :like OR s.display_name LIKE :like",
   "OR m.display_name LIKE :like OR m.account_number LIKE :like",
-  "OR c.client_name LIKE :like OR c.email LIKE :like OR c.id_number LIKE :like",
+  "OR c.client_name LIKE :like OR c.email LIKE :like OR c.id_number LIKE :like OR c.cell_number LIKE :like OR c.account_number LIKE :like",
+  "OR acct.display_name LIKE :like OR acct.account_number LIKE :like",
   "OR b.account_name LIKE :like OR b.account_code LIKE :like",
   "OR b.email_address LIKE :like OR b.icc_id LIKE :like OR b.imsi LIKE :like",
-  "OR fa.customer_name LIKE :like OR fa.account_number LIKE :like",
+  "OR fa.customer_name LIKE :like OR fa.account_number LIKE :like OR fa.contact_number LIKE :like",
   "OR fs.branch_name LIKE :like OR fs.solution_id LIKE :like",
   ")",
   "ORDER BY CASE WHEN :phone IS NOT NULL AND s.phone=:phone THEN 0 ELSE 1 END,",
@@ -164,9 +165,9 @@ async function searchMaster({query,user,basePath='/talk2me'}){
    service_type:r.service_type,verification_status:r.link_state,
    master_customer_key:r.master_customer_key,
    account_number:r.official_account||r.crm_account||r.base_account||r.fixed_account||null,
-   client_name:r.crm_name||r.master_customer_name||r.base_name||r.fixed_name||r.master_line_name,
-   cell_number:r.phone||r.fixed_contact||null,
-   email:r.crm_email||r.base_email||r.fixed_email||null,
+   client_name:fixed?(r.fixed_name||r.master_customer_name||r.master_line_name):(r.crm_name||r.master_customer_name||r.base_name||r.master_line_name),
+   cell_number:fixed?(r.fixed_account_id?r.fixed_contact||null:r.phone||null):(r.crm_client_id?r.crm_phone||r.phone||null:r.phone||null),
+   email:fixed?(r.fixed_account_id?r.fixed_email||null:r.base_email||null):(r.crm_client_id?r.crm_email||null:r.base_email||null),
    handset:r.crm_handset||[r.device_manufacturer,r.device_name].filter(Boolean).join(' ')||r.router_model||null,
    package_name:r.crm_package||r.base_tariff||r.base_price_plan||r.fixed_package||null,
    branch_name:r.branch_name||null,solution_id:r.solution_id||null,url
@@ -179,8 +180,9 @@ async function searchMaster({query,user,basePath='/talk2me'}){
  // A full phone lookup is also used to authorize Base Details service access.
  // Put its verified exact master service first, then missing CRM lines, then
  // other source results; do not let CRM duplicates displace an exact service.
- const exact=canon?masterResults.filter(r=>r.cell_number===canon):[];
- const remaining=canon?masterResults.filter(r=>r.cell_number!==canon):masterResults;
+ const isExact=(r,i)=>normalPhone(r.cell_number)===canon||normalPhone(rows[i].phone)===canon;
+ const exact=canon?masterResults.filter(isExact):[];
+ const remaining=canon?masterResults.filter((r,i)=>!isExact(r,i)):masterResults;
  return [...exact,...fallback,...remaining].slice(0,20);
 }
 module.exports={searchMaster,normalPhone};

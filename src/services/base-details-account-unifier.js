@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const {loadRetiredAccountCores}=require('./crm-identity-import-guard');
 const { normaliseAccountCore } = require('./base-details-reconciliation');
 
 function normaliseAccountNumber(value) {
@@ -41,11 +42,17 @@ async function unifyBaseAccounts({ userId = null } = {}) {
     let linkedCreated = 0;
     let aliasConflicts = 0;
     const conflictCores = [];
+    const retiredCores=await loadRetiredAccountCores(connection);
 
     for (const base of baseAccounts) {
       const core = normaliseAccountCore(base.account_code_core || base.account_code);
       if (!core) continue;
       const candidates = byCore.get(core) || [];
+      if(retiredCores.has(core)){
+        aliasConflicts+=1;
+        conflictCores.push({core,baseAccountCode:base.account_code,reason:'Management corrected this account number; historical source requires review.',candidateIds:candidates.map(item=>Number(item.id)),candidateNumbers:candidates.map(item=>item.account_number)});
+        continue;
+      }
 
       if (candidates.length === 1) {
         const accountId = Number(candidates[0].id);

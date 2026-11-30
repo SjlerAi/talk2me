@@ -179,6 +179,18 @@ router.get('/grouped-upgrade-accounts/master-review',requireOwner,async(req,res,
  }catch(e){next(e)}
 });
 
+const {currentServiceDisplay,currentAccountDisplay}=require('../services/master-register-current-display');
+async function overlayRegisterServices(services,account){
+ if(!account?.id)return services;
+ const [lines]=await db.execute('SELECT id,account_id,cell_number,client_name FROM clients WHERE account_id=?',[account.id]);
+ const byId=new Map(lines.map(line=>[Number(line.id),line]));
+ return services.map(s=>currentServiceDisplay(s,byId.get(Number(s.crm_client_id)),account.id));
+}
+async function currentRegisterAccount(customer){
+ if(!customer?.crm_account_id)return null;
+ const [[account]]=await db.execute('SELECT id,account_number,display_name FROM customer_accounts WHERE id=?',[customer.crm_account_id]);
+ return account||null;
+}
 // One canonical customer/account/service register.
 // Read-only management view: every provider line and every CRM record is
 // represented here; raw source tables are retained for evidence only.
@@ -194,15 +206,15 @@ router.get('/master-register',requireOwner,async(req,res,next)=>{
   const state=states.includes(filter)?filter:'all';
   const where=['c.run_id=?'],params=[active.run_id];
   if(state!=='all'){where.push('c.verification_state=?');params.push(state);}
-  if(q){where.push("(c.display_name LIKE ? OR c.account_number LIKE ? OR c.customer_key LIKE ? OR EXISTS "+
-    "(SELECT 1 FROM crm_master_services s WHERE s.run_id=c.run_id AND s.master_customer_key=c.customer_key "+
-    "AND s.phone LIKE ?))");
-   const search='%'+q+'%';params.push(search,search,search,search);}
-  const from=' FROM crm_master_customers c WHERE '+where.join(' AND ');
+  if(q){where.push("(COALESCE(ca.display_name,c.display_name) LIKE ? OR COALESCE(ca.account_number,c.account_number) LIKE ? OR c.customer_key LIKE ? OR EXISTS "+
+    "(SELECT 1 FROM crm_master_services s LEFT JOIN clients cl ON cl.id=s.crm_client_id AND cl.account_id=c.crm_account_id WHERE s.run_id=c.run_id AND s.master_customer_key=c.customer_key "+
+    "AND (s.phone LIKE ? OR cl.cell_number LIKE ?)))");
+   const search='%'+q+'%';params.push(search,search,search,search,search);}
+  const from=' FROM crm_master_customers c LEFT JOIN customer_accounts ca ON ca.id=c.crm_account_id WHERE '+where.join(' AND ');
   const [[count]]=await db.query('SELECT COUNT(*) total'+from,params);
   const total=Number(count.total),pages=Math.max(1,Math.ceil(total/35));
   const page=Math.min(n(req.query.page)||1,pages);
-  const [customers]=await db.query('SELECT c.customer_key,c.crm_account_id,c.account_number,c.display_name,'+
+  const [customers]=await db.query('SELECT c.customer_key,c.crm_account_id,COALESCE(ca.account_number,c.account_number) account_number,COALESCE(ca.display_name,c.display_name) display_name,'+
    'c.verification_state,c.customer_kind,c.source_count,c.service_count'+from+
    ' ORDER BY c.service_count DESC,c.display_name LIMIT ? OFFSET ?',[...params,35,(page-1)*35]);
   const [[statesCount]]=await db.query(
@@ -235,7 +247,8 @@ router.get('/master-register/customer/:key',requireOwner,async(req,res,next)=>{
   const [sources]=await db.execute('SELECT source_type,COUNT(*) total FROM crm_master_customer_sources '+
    'WHERE run_id=? AND customer_key=? GROUP BY source_type ORDER BY source_type',[active.run_id,key]);
   res.set('Cache-Control','private, no-store');
-  return res.render('master-customer-register-detail',{title:'Master customer services',active,customer,services,sources});
+  const account=await currentRegisterAccount(customer);
+  return res.render('master-customer-register-detail',{title:'Master customer services',active,customer:currentAccountDisplay(customer,account),services:await overlayRegisterServices(services,account),sources});
  }catch(e){next(e)}
 });
 router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
@@ -251,7 +264,7 @@ router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
   if(!service)return res.status(404).render('error',{title:'Service not found',
    message:'This telephone line is not present in the active master register.'});
   const [[customer]]=service.master_customer_key?await db.execute(
-   'SELECT customer_key,account_number,display_name,verification_state FROM crm_master_customers '+
+   'SELECT customer_key,crm_account_id,account_number,display_name,verification_state FROM crm_master_customers '+
    'WHERE run_id=? AND customer_key=?',[active.run_id,service.master_customer_key]):[[]];
   const [sources]=await db.execute('SELECT source_type,source_id FROM crm_master_service_sources '+
    'WHERE run_id=? AND service_key=? ORDER BY source_type,source_id',
@@ -265,7 +278,7 @@ router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
    'WHERE d.service_key=? LIMIT 1',[key]);
   res.set('Cache-Control','private, no-store');
   return res.render('master-customer-service-detail',{title:'Resolve master CRM service conflict',
-   active,service,customer:customer||null,sources,resolution,
+   active,service:(await overlayRegisterServices([service],await currentRegisterAccount(customer)))[0],customer:currentAccountDisplay(customer,await currentRegisterAccount(customer))||null,sources,resolution,
    recordedDecision:recordedDecision||null,
    csrfToken:csrfFor(req),flash:text(req.query.message,250),
    error:text(req.query.error,450),

@@ -1,7 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
-const { loadReferenceData, mobileResult, upsertResult } = require('./monthly-import-matcher');
+const { loadReferenceData, matchSingleRow } = require('./monthly-import-matcher');
 
 async function loadPendingMobileSummary(connection = db) {
   const [[row]] = await connection.query(`
@@ -70,8 +70,7 @@ async function rematchPendingMobileImports() {
 
     for (const row of rows) {
       if (row.previous_action_type === 'create_mobile_record') summary.previousNewCustomerProposals += 1;
-      const result = mobileResult(row, references);
-      await upsertResult(connection, row, result);
+      const result = await matchSingleRow(connection,row,{references});
       if (String(row.previous_action_type || '') !== String(result.actionType || '')) summary.changedAction += 1;
       if (row.previous_action_type === 'create_mobile_record' && result.actionType === 'link_existing_mobile_base') {
         summary.protectedByBase += 1;

@@ -21,6 +21,8 @@ jobs:
       - run: npm run check
       - name: Validate Account Intelligence statement parsing and privacy controls
         run: node scripts/validate-account-intelligence.js && node scripts/validate-account-intelligence-presentation.js && node scripts/validate-account-intelligence-pdf.js && node --check src/routes/account-intelligence.js && node --check src/services/account-intelligence-pdf.js
+      - name: Validate management CRM identity correction
+        run: node --test scripts/validate-account-intelligence-correction.js && node --check src/services/account-intelligence-correction.js
       - name: Run Account Intelligence synthetic real-route HTTP acceptance matrix
         run: |
           set -euo pipefail
@@ -47,6 +49,10 @@ jobs:
         run: bash -n deploy.sh scripts/setup-elitehost-ssh.sh scripts/install-talk2me-uat-agent.sh scripts/talk2me-uat-agent.sh scripts/deploy-uat-artifact.sh scripts/install-talk2me-ui-uat-agent.sh scripts/talk2me-ui-uat-agent.sh scripts/deploy-ui-uat.sh scripts/tk2m-crm-live-agent.sh
       - name: Exercise isolated v2 poller transaction and recovery
         run: node scripts/qa-tk2m-poller-transaction.js
+      - name: Exercise actual paired driver in disposable Git and lock fixtures
+        run: |
+          bash -n scripts/tk2m-crm-live-driver-v2.sh
+          node scripts/qa-tk2m-real-driver-v2.js
       - name: Validate Deployment Bible V2 lock
         run: node scripts/validate-ui-uat-deployment-v2.js
 
@@ -81,7 +87,7 @@ jobs:
           npm ls --omit=dev --all --json > /dev/null
           node -e "const assert=require('node:assert/strict');const lock=require('./package-lock.json');assert.equal(require('./node_modules/pdfjs-dist/package.json').version,lock.packages['node_modules/pdfjs-dist'].version);"
           node scripts/validate-account-intelligence-pdf.js
-      - name: Prove migration 039 and backup restoration using synthetic MariaDB only
+      - name: Prove migrations 039 and 040 and backup restoration using synthetic MariaDB only
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
@@ -134,6 +140,25 @@ jobs:
           test "$(schema tk2m_deploy_qa)" = "$expected"
           test "$(fixture tk2m_deploy_qa)" = "$baseline"
           test "$(ai_fixture tk2m_deploy_qa)" = "$ai_baseline"
+          db tk2m_deploy_qa < migrations/040_account_intelligence_identity_decisions.sql
+          expected=account_intelligence_account_links,account_intelligence_communication_reviews,account_intelligence_documents,account_intelligence_email_drafts,account_intelligence_entries,account_intelligence_identity_decisions,account_intelligence_identity_history,account_intelligence_identity_import_proposals,account_intelligence_reviews
+          test "$(schema tk2m_deploy_qa)" = "$expected"
+          db tk2m_deploy_qa <<'SQL'
+          INSERT INTO account_intelligence_communication_reviews (source_account,billing_month,identity_revision,approved_by,reason,draft_saved_at) VALUES ('BQA0001','2026-11',REPEAT('d',64),1,'Synthetic communication review',NOW());
+          INSERT INTO account_intelligence_identity_decisions (decision_key,source_account,crm_account_id,source_document_id,decision,current_identity_json,supplier_identity_json,reason,decided_by) VALUES (REPEAT('a',64),'BQA0001',1,1,'rejected','{}','{}','Synthetic decision',1);
+          INSERT INTO account_intelligence_identity_history (account_id,entity_type,entity_id,source_reference,verified_by,before_json,after_json) VALUES (1,'customer_accounts',1,'BQA0001',1,'{}','{}');
+          INSERT INTO account_intelligence_identity_import_proposals (proposal_key,account_id,original_source_row_id,latest_source_row_id,source_signature,current_json,proposed_json,decision) VALUES(REPEAT('b',64),1,1,1,REPEAT('c',64),'{}','{}','pending');
+          SQL
+          identity_fixture() {
+            db "$1" -e "SELECT CONCAT(decision_key,':',decision,':',decided_by) FROM account_intelligence_identity_decisions; SELECT CONCAT(id,':',entity_type,':',verified_by) FROM account_intelligence_identity_history; SELECT CONCAT(proposal_key,':',decision) FROM account_intelligence_identity_import_proposals; SELECT CONCAT(source_account,':',billing_month,':',identity_revision,':',approved_by) FROM account_intelligence_communication_reviews;"
+          }
+          identity_baseline="$(identity_fixture tk2m_deploy_qa)"
+          test -n "$identity_baseline"
+          db tk2m_deploy_qa < migrations/040_account_intelligence_identity_decisions.sql
+          test "$(schema tk2m_deploy_qa)" = "$expected"
+          test "$(fixture tk2m_deploy_qa)" = "$baseline"
+          test "$(ai_fixture tk2m_deploy_qa)" = "$ai_baseline"
+          test "$(identity_fixture tk2m_deploy_qa)" = "$identity_baseline"
           dump tk2m_deploy_qa "$tmp/after.sql.gz"
           sha256sum "$tmp/after.sql.gz"
           db -e 'CREATE DATABASE tk2m_deploy_restore_before_qa; CREATE DATABASE tk2m_deploy_restore_after_qa;'
@@ -144,4 +169,35 @@ jobs:
           test "$(fixture tk2m_deploy_restore_after_qa)" = "$baseline"
           test "$(schema tk2m_deploy_restore_after_qa)" = "$expected"
           test "$(ai_fixture tk2m_deploy_restore_after_qa)" = "$ai_baseline"
-          echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS'
+          test "$(identity_fixture tk2m_deploy_restore_after_qa)" = "$identity_baseline"
+          echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS 039 040 identity decisions and history'
+
+  identity-correction-qa:
+    name: Isolated CRM identity correction transaction proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only-not-a-production-secret
+          MARIADB_DATABASE: tk2m_identity_correction_qa
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Run real MariaDB identity correction and rollback tests
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-account-intelligence-correction-mariadb.js

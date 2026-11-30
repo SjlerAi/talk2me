@@ -1,0 +1,403 @@
+#!/bin/bash
+# Reviewed candidate for the existing private TK2M driver endpoint.
+# Installation is separate owner-approved maintenance, never an app release.
+set -Eeuo pipefail
+umask 077
+export PATH="/opt/alt/alt-nodejs20/root/usr/bin:/usr/local/bin:/usr/bin:/bin"
+APP=/home/talk/repositories/talk2me-crm-stage
+OPS=/home/talk/crm-live/ops
+[[ "$(id -un)" == talk && -f /home/talk/crm-live/PRODUCTION_ACTIVE &&
+   ! -L /home/talk/crm-live/PRODUCTION_ACTIVE &&
+   "$(realpath "$APP")" == "$APP" && "$(realpath "$OPS")" == "$OPS" &&
+   -d "$APP/.git" && ! -L "$APP/.git" ]] || { echo 'TK2M_DRIVER_REFUSED production identity' >&2; exit 1; }
+for lock in deploy.lock review-migration.lock; do
+  [[ -f "$OPS/$lock" && ! -L "$OPS/$lock" ]] || { echo 'TK2M_DRIVER_REFUSED lock identity' >&2; exit 1; }
+done
+if [[ "${4:-}" == adopt ]]; then
+  [[ -f "$OPS/production-poller.lock" && ! -L "$OPS/production-poller.lock" ]] || exit 1
+  exec 8>>"$OPS/production-poller.lock"
+  flock -n 8 || { echo 'TK2M_DRIVER_REFUSED poller busy' >&2; exit 1; }
+fi
+exec 9>>"$OPS/deploy.lock" 10>>"$OPS/review-migration.lock"
+flock -n 9 || { echo 'TK2M_DRIVER_REFUSED deployment busy' >&2; exit 1; }
+flock -n 10 || { echo 'TK2M_DRIVER_REFUSED migration busy' >&2; exit 1; }
+# The native poller owns production-poller.lock across the entire transaction.
+# Never call the installed endpoint directly for routine activation.
+exec node - "$@" <<'TK2M_DRIVER_NODE'
+'use strict';
+const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+const {spawnSync}=require('node:child_process');
+const APP='/home/talk/repositories/talk2me-crm-stage';
+const OPS='/home/talk/crm-live/ops';
+const CONTROL='/home/talk/tk2m-crm-deploy-control';
+const RUNTIME='/home/talk/crm-migration/production-runtime.env';
+const BACKUPS='/home/talk/crm-live/backups';
+const ORIGIN='https://github.com/SjlerAi/talk2me.git';
+const RELEASE='https://crm.tk2m.co.za/api/release';
+const HEALTH='https://crm.tk2m.co.za/api/health';
+const RECEIPT=path.join(OPS,'last-verified-release');
+const META=path.join(APP,'.talk2me-release.json');
+const DEPS=path.join(APP,'node_modules');
+const RESTART=path.join(APP,'tmp/restart.txt');
+const JOURNALS=path.join(OPS,'release-journals-v2');
+const [branch,sha,request,mode]=process.argv.slice(2);
+const shaOk=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+const digestOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const branchOk=x=>typeof x==='string'&&/^release\/tk2m-[A-Za-z0-9._-]+$/.test(x)&&!x.includes('..')&&!x.endsWith('.lock');
+const requestOk=x=>typeof x==='string'&&/^tk2m-[A-Za-z0-9_-]{8,80}$/.test(x);
+const assert=(v,m)=>{if(!v)throw new Error(m)};
+const read=p=>fs.readFileSync(p,'utf8');
+const json=p=>JSON.parse(read(p));
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const uid=process.getuid();
+function regular(p,privateMode=false){
+ const s=fs.lstatSync(p);
+ assert(s.isFile()&&!s.isSymbolicLink()&&s.uid===uid,'unsafe file identity');
+ if(privateMode)assert((s.mode&511)===384,'private file mode');
+ return s;
+}
+function dir(p,privateMode=false){
+ const s=fs.lstatSync(p);
+ assert(s.isDirectory()&&!s.isSymbolicLink()&&s.uid===uid&&fs.realpathSync(p)===p,'unsafe directory identity');
+ if(privateMode)assert((s.mode&511)===448,'private directory mode');
+ return s;
+}
+function exists(p){try{fs.lstatSync(p);return true}catch(e){if(e.code==='ENOENT')return false;throw e}}
+function cmd(bin,args,opts={}){
+ const r=spawnSync(bin,args,{encoding:'utf8',maxBuffer:16*1024*1024,timeout:180000,...opts});
+ // Do not print child stderr, runtime configuration or DB errors to cPanel logs.
+ assert(!r.error&&r.status===0,'command failed: '+path.basename(bin));
+ return (r.stdout||'').trim();
+}
+const git=(...args)=>cmd('git',['-C',APP,...args]);
+const digest=p=>cmd('sha256sum',[p]).split(/\s+/)[0];
+function writeAtomic(p,value){
+ const parent=path.dirname(p),tmp=path.join(parent,'.tk2m-write-'+crypto.randomBytes(12).toString('hex'));
+ const prior=exists(p)?regular(p,true):null;
+ const fd=fs.openSync(tmp,'wx',384);
+ try{
+  if(prior&&fs.fstatSync(fd).gid!==prior.gid)fs.fchownSync(fd,uid,prior.gid);
+  fs.writeFileSync(fd,value);fs.fsyncSync(fd)
+ }finally{fs.closeSync(fd)}
+ fs.renameSync(tmp,p);
+ const dfd=fs.openSync(parent,'r');
+ try{fs.fsyncSync(dfd)}finally{fs.closeSync(dfd)}
+}
+function save(j){writeAtomic(path.join(JOURNALS,request,'journal.json'),JSON.stringify(j,null,2)+'\n')}
+function journal(){
+ if(!exists(JOURNALS))return null;
+ dir(JOURNALS,true);
+ const d=path.join(JOURNALS,request);
+ if(!exists(d))return null;
+ dir(d,true);
+ const p=path.join(d,'journal.json');
+ regular(p,true);
+ const j=json(p);
+ assert(j.request===request&&j.sha===sha&&j.branch===branch,'journal identity mismatch');
+ return j;
+}
+function createJournal(j){
+ if(!exists(JOURNALS))fs.mkdirSync(JOURNALS,{mode:448});
+ dir(JOURNALS,true);
+ const d=path.join(JOURNALS,request);
+ fs.mkdirSync(d,{mode:448});
+ save(j);
+ return d;
+}
+function noUnresolved(){
+ if(!exists(JOURNALS))return;
+ dir(JOURNALS,true);
+ for(const n of fs.readdirSync(JOURNALS)){
+  assert(requestOk(n),'unexpected journal entry');
+  const d=path.join(JOURNALS,n);dir(d,true);
+  const p=path.join(d,'journal.json');regular(p,true);
+  const j=json(p);
+  assert(['COMMITTED','ROLLED_BACK','ADOPTED'].includes(j.state),'unresolved prior release journal');
+ }
+}
+function manifest(){
+ const manifestPath=path.join(CONTROL,'deploy/tk2m-crm-live-control.json');
+ dir(CONTROL);regular(manifestPath);const m=json(manifestPath);
+ assert(m.schema===1&&m.environment==='tk2m-production'&&m.production_cutover===true&&
+  m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
+ return m;
+}
+function approval(){
+ const m=manifest();
+ assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha,'release not authorised');
+ return m;
+}
+function previous(){
+ regular(RECEIPT,true);
+ const raw=read(RECEIPT),parts=raw.trim().split(' ');
+ assert(parts.length===3&&requestOk(parts[0])&&shaOk(parts[1])&&branchOk(parts[2]),'verified baseline receipt invalid');
+ return {raw,request:parts[0],sha:parts[1],branch:parts[2]};
+}
+function proof(expected,sourceBranch,after){
+ const r=JSON.parse(cmd('curl',['-fsS','--max-time','10',RELEASE]));
+ const h=JSON.parse(cmd('curl',['-fsS','--max-time','10',HEALTH]));
+ assert(r.commit===expected&&r.workerBootCommit===expected&&r.sourceBranch===sourceBranch&&
+  Number.isFinite(Date.parse(r.workerBootTime))&&(!after||Date.parse(r.workerBootTime)>Date.parse(after))&&
+  r.productionCutover===true&&r.stagingOnly===false&&r.environment==='production'&&
+  h.environment==='production'&&h.status==='ok'&&h.database==='connected','exact hosted worker proof failed');
+ return r.workerBootTime;
+}
+function clean(){
+ assert(git('diff','--name-only')===''&&git('diff','--cached','--name-only')==='','tracked live changes');
+ const extra=git('status','--porcelain','--untracked-files=normal');
+ assert(extra===''||extra==='?? .talk2me-release.json','unexpected untracked live source');
+}
+function metadata(){
+ regular(META,true);const x=json(META);
+ assert(x.productionCutover===true&&x.stagingOnly===false,'release metadata identity');
+ return x;
+}
+function checkRoots(){
+ dir(APP);dir(OPS);dir(DEPS);regular(META,true);regular(RESTART);
+ regular(RUNTIME,true);
+ assert(!exists(path.join(APP,'.env')),'unexpected live dotenv file');
+ assert((fs.statSync(APP).mode&511)===448,'live application root mode changed');
+}
+function plan(m,prior){
+ assert(git('rev-parse','HEAD')===prior.sha&&prior.sha===m.expected_previous_sha,'baseline release drift');
+ clean();checkRoots();
+ const oldMeta=metadata();assert(oldMeta.commit===prior.sha&&oldMeta.sourceBranch===prior.branch,'baseline metadata drift');
+ const boot=proof(prior.sha,prior.branch);
+ git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
+ assert(git('rev-parse','FETCH_HEAD')===sha,'fetched release SHA differs');
+ git('merge-base','--is-ancestor',prior.sha,sha);
+ const raw=git('diff','--no-renames','--name-status',prior.sha,sha);
+ const changes=raw?raw.split('\n').map(line=>line.split('\t')):[];
+ assert(changes.length>0,'empty release diff');
+ const modes=[];
+ for(const [kind,n,...rest] of changes){
+  assert(['A','M','D'].includes(kind)&&!rest.length&&/^[A-Za-z0-9_.@/-]+$/.test(n)&&
+   !n.split('/').some(x=>!x||x==='..'||x==='.')&&!n.startsWith('/')&&
+   !['.env','.talk2me-release.json','node_modules','tmp'].includes(n.split('/')[0]),'unsupported release path change');
+  const parts=n.split('/');
+  for(let k=1;k<parts.length;k++){
+   const parent=path.join(APP,...parts.slice(0,k));
+   if(exists(parent))dir(parent);
+  }
+  if(kind!=='A'){
+   const s=regular(path.join(APP,n));
+   const old=git('ls-tree',prior.sha,'--',n).split(' ')[0];
+   assert(['100644','100755'].includes(old)&&(s.mode&511)===(old==='100644'?384:448),'existing tracked permission baseline requires review');
+   modes.push({n,kind,mode:s.mode&511,uid:s.uid,gid:s.gid});
+  }
+  if(kind!=='D'){
+   const next=git('ls-tree',sha,'--',n).split(' ')[0];
+   assert(['100644','100755'].includes(next),'unsupported candidate file type');
+   if(kind==='M')assert(next===git('ls-tree',prior.sha,'--',n).split(' ')[0],'permission-changing release requires review');
+  }
+  if(kind==='A')assert(!exists(path.join(APP,n)),'candidate would overwrite existing file');
+ }
+ const migrations=changes.filter(x=>x[1].startsWith('migrations/'));
+ let migration=null;
+ if(migrations.length){
+  assert(migrations.length===1&&migrations[0][0]==='A'&&/^migrations\/[0-9]{3}_[a-z0-9_]+\.sql$/.test(migrations[0][1]),'only one explicitly reviewed new migration; no historical replay');
+  const file=path.basename(migrations[0][1]),a=m.migration;
+  assert(a&&a.owner_approved===true&&a.file===file&&digestOk(a.sha256),'exact migration approval missing');
+  migration={file,sha256:a.sha256};
+ }else assert(!m.migration,'unexpected migration approval without source change');
+ const depChange=changes.some(x=>['package.json','package-lock.json'].includes(x[1]));
+ const dep=dir(DEPS);
+ return {prior,boot,oldMeta,modes,changes,migration,depChange,depMode:dep.mode&511,depGid:dep.gid};
+}
+function stage(d,p){
+ const candidate=path.join(d,'candidate');
+ fs.mkdirSync(candidate,{mode:448});
+ const tar=path.join(d,'candidate.tar');
+ git('archive','--format=tar','--output='+tar,sha);
+ cmd('tar',['-xf',tar,'-C',candidate]);
+ if(p.migration)assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration checksum differs');
+ cmd(process.execPath,['--check',path.join(candidate,'server.js')]);
+ if(p.depChange){
+  const lock=path.join(candidate,'package-lock.json'),before=digest(lock);
+  cmd('npm',['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:candidate});
+  assert(digest(lock)===before,'dependency lock mutated');
+  cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:candidate});
+  const newDeps=path.join(candidate,'node_modules');dir(newDeps);
+  fs.chmodSync(newDeps,p.depMode);
+  if(fs.statSync(newDeps).gid!==p.depGid)fs.chownSync(newDeps,uid,p.depGid);
+  assert(fs.statSync(newDeps).dev===fs.statSync(DEPS).dev,'dependency swap crosses filesystem');
+ }else cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:APP});
+ return candidate;
+}
+function backup(){
+ const lock=path.join(OPS,'backup.lock');regular(lock);
+ const helper=path.join(OPS,'daily-crm-backup.js');regular(helper);
+ const started=Date.now();
+ const result=cmd('flock',['-n',lock,process.execPath,helper],{cwd:'/home/talk'});
+ const matches=result.split('\n').filter(x=>/^BACKUP_READY [A-Za-z0-9_.-]+\.sql\.gz BYTES=\d+$/.test(x));
+ assert(matches.length===1,'backup helper receipt missing');
+ const [,name,size]=matches[0].match(/^BACKUP_READY ([A-Za-z0-9_.-]+\.sql\.gz) BYTES=(\d+)$/);
+ const file=path.join(BACKUPS,name),s=regular(file,true);
+ assert(s.size===Number(size)&&s.size>0&&s.mtimeMs>=started-5000&&Date.now()-s.mtimeMs<20*60*1000,'backup age/size not verified');
+ cmd('gzip',['-t',file]);
+ return {name,size:s.size,sha256:digest(file),time:new Date(s.mtimeMs).toISOString()};
+}
+function verifyModes(p,rollback=false){
+ for(const v of p.modes){
+  const f=path.join(APP,v.n);
+  if(v.kind==='D'&&!rollback){assert(!exists(f),'deleted tracked file remains');continue}
+  const s=regular(f);
+  assert((s.mode&511)===v.mode&&s.uid===v.uid&&s.gid===v.gid,'tracked file permission changed');
+ }
+ for(const [kind,n] of p.changes)if(kind==='A'){
+  const f=path.join(APP,n);
+  if(rollback)assert(!exists(f),'new file remains after rollback');
+  else{
+   const s=regular(f),gm=git('ls-tree',sha,'--',n).split(' ')[0];
+   assert((s.mode&511)===(gm==='100755'?448:384),'new tracked mode mismatch');
+  }
+ }
+ const d=dir(DEPS);assert((d.mode&511)===p.depMode&&d.gid===p.depGid,'dependency root permission changed');
+}
+function nextMeta(p){
+ const now=new Date().toISOString();
+ const x={...p.oldMeta,commit:sha,sourceBranch:branch,sourceSnapshot:git('show','-s','--format=%cI',sha),releaseTime:now,activatedAt:now,
+  deploymentMethod:'native-cpanel-guarded-v2',ownerAcceptance:false,productionCutover:true,stagingOnly:false};
+ if('branch'in x)x.branch=branch;
+ delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;
+ return x;
+}
+function migrate(candidate,p){
+ const modules=p.depChange?path.join(candidate,'node_modules'):DEPS;
+ const result=cmd(process.execPath,['-r',path.join(modules,'dotenv/config'),path.join(candidate,'scripts/migrate.js'),
+  '--only='+p.migration.file,'--sha256='+p.migration.sha256],{
+  cwd:candidate,env:{...process.env,NODE_PATH:modules,DOTENV_CONFIG_PATH:RUNTIME}
+ });
+ const marker=result.split('\n').find(x=>x.startsWith('TK2M_EXACT_MIGRATION_040 '));
+ // The current approved runner has an exact 040 result contract; future runners
+ // must publish a reviewed exact receipt (not an unrestricted migration batch).
+ const generic=result.split('\n').find(x=>x.startsWith('TK2M_EXACT_MIGRATION '));
+ assert(marker||generic,'scoped migration receipt unavailable');
+ const v=JSON.parse((marker||generic).slice((marker?'TK2M_EXACT_MIGRATION_040 ':'TK2M_EXACT_MIGRATION ').length));
+ assert(['applied','already_applied'].includes(v.status)&&v.migration===p.migration.file&&v.checksum===p.migration.sha256,'scoped migration receipt mismatch');
+ return v;
+}
+function restartMarker(){regular(RESTART);const t=new Date();fs.utimesSync(RESTART,t,t)}
+function adopt(){
+ const m=manifest(),a=m.adoption;
+ const currentControl=cmd('git',['-C',CONTROL,'rev-parse','HEAD']);
+ const remoteControl=cmd('git',['ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
+ assert(shaOk(remoteControl)&&currentControl===remoteControl,'adoption HOLD not freshly synchronized');
+ assert(m.action==='hold'&&m.owner_approved===false&&m.expected_previous_sha===sha&&
+  a&&a.owner_approved===true&&a.kind==='verified-manual-release'&&shaOk(a.previous_receipt_sha)&&
+  a.previous_receipt_sha!==sha,'explicit HOLD adoption approval required');
+ assert(!journal(),'adoption already attempted');noUnresolved();
+ const old=previous();
+ assert(old.sha===a.previous_receipt_sha,'adoption previous receipt differs');
+ checkRoots();clean();assert(git('rev-parse','HEAD')===sha,'adoption source differs');
+ git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
+ assert(git('rev-parse','FETCH_HEAD')===sha,'adoption release ref differs');
+ const live=metadata();
+ assert(live.commit===sha&&live.sourceBranch===branch&&/manual|one-time.*cpanel/i.test(live.deploymentMethod||''),'manual provenance missing');
+ const boot=proof(sha,branch);
+ cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:APP});
+ // No migrations are applied during adoption. The read-only verification
+ // script must prove 039/040 exact ledger and the nine InnoDB table identities.
+ const schemaVerifier="'use strict';\n// Non-mutating exact adoption preflight; uses only the already-configured TK2M DB.\nconst fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');\nasync function main(){\n const e=process.env;\n if(e.CRM_LIVE_MODE!=='true'||e.CRM_STAGE_MODE!=='false'||e.DB_NAME!=='talk_crm_stage'||e.DB_USER!=='talk_crmstg'||e.APP_URL!=='https://crm.tk2m.co.za')\n  throw Error('production identity guard refused');\n const root=process.argv[1];\n const db=require(path.join(root,'src/config/db'));\n const names=['039_account_intelligence.sql','040_account_intelligence_identity_decisions.sql'];\n const tables=['account_intelligence_documents','account_intelligence_entries','account_intelligence_reviews','account_intelligence_account_links','account_intelligence_email_drafts','account_intelligence_identity_decisions','account_intelligence_identity_history','account_intelligence_identity_import_proposals','account_intelligence_communication_reviews'];\n try{\n  const [[i]]=await db.query('SELECT DATABASE() db,VERSION() version');\n  if(i.db!=='talk_crm_stage'||!/MariaDB/i.test(i.version))throw Error('database identity differs');\n  const [rows]=await db.query('SELECT migration_name,checksum FROM schema_migrations WHERE migration_name IN (?,?)',names);\n  if(rows.length!==2||names.some(n=>!rows.some(r=>r.migration_name===n&&r.checksum===crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'migrations',n))).digest('hex'))))\n   throw Error('exact 039/040 ledger proof missing');\n  const [actual]=await db.query('SELECT TABLE_NAME name,ENGINE engine,TABLE_TYPE kind FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('+tables.map(()=>'?').join(',')+')',tables);\n  if(actual.length!==tables.length||actual.some(r=>r.engine!=='InnoDB'||r.kind!=='BASE TABLE'))throw Error('nine-table identity proof missing');\n  console.log('TK2M_ADOPTION_SCHEMA_READONLY_PASS');\n }finally{await db.end()}\n}\nmain().catch(()=>{console.error('TK2M_ADOPTION_SCHEMA_REFUSED');process.exitCode=1});\n";
+ const verify=cmd(process.execPath,['-r',path.join(DEPS,'dotenv/config'),'-e',schemaVerifier,APP],{
+  cwd:APP,env:{...process.env,DOTENV_CONFIG_PATH:RUNTIME}
+ });
+ assert(verify==='TK2M_ADOPTION_SCHEMA_READONLY_PASS','adoption schema proof missing');
+ const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,startedAt:new Date().toISOString()};
+ createJournal(j);j.backup=backup();save(j);
+ assert(read(RECEIPT)===old.raw&&git('rev-parse','HEAD')===sha&&proof(sha,branch)===boot,'adoption baseline moved');
+ j.state='FINALIZING';save(j);writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
+ j.state='ADOPTED';j.adoptedAt=new Date().toISOString();save(j);
+ console.log('TK2M_DRIVER_V2_ADOPTED_NO_ACTIVATION');
+}
+function main(){
+ assert(process.argv.length===6&&shaOk(sha)&&branchOk(branch)&&requestOk(request)&&
+  ['contract-v2','status','dry-run','run','finalize','rollback','adopt'].includes(mode),'invalid driver request');
+ if(mode==='contract-v2'){console.log('TK2M_DRIVER_V2_ACTIVATION_JOURNAL_AND_RECEIPT');return}
+ if(mode==='status'){console.log('TK2M_DRIVER_V2_'+(journal()?.state||'NEW'));return}
+ if(mode==='adopt')return adopt();
+ const d=path.join(JOURNALS,request);
+ if(mode==='dry-run'){
+  assert(!journal(),'request already attempted');noUnresolved();
+  const p=plan(approval(),previous());
+  const temp=fs.mkdtempSync(path.join(OPS,'driver-preflight.'));
+  try{dir(temp,true);stage(temp,p)}finally{fs.rmSync(temp,{recursive:true,force:true})}
+  console.log('TK2M_DRIVER_V2_DRY_RUN_PASS');return
+ }
+ if(mode==='run'){
+  assert(!journal(),'request already attempted');noUnresolved();
+  const p=plan(approval(),previous());
+  const j={request,sha,branch,state:'PREPARING',kind:'release',plan:p,startedAt:new Date().toISOString()};
+  createJournal(j);
+  fs.copyFileSync(META,path.join(d,'previous-release.json'),fs.constants.COPYFILE_EXCL);
+  const sourceArchive=path.join(d,'previous-tracked.tar.gz');
+  git('archive','--format=tar.gz','--output='+sourceArchive,p.prior.sha);
+  cmd('gzip',['-t',sourceArchive]);j.sourceBackupSha256=digest(sourceArchive);save(j);
+  const candidate=stage(d,p);
+  j.backup=backup();save(j);
+  assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
+  clean();approval();
+  if(p.migration){
+   j.migrationStarted=true;save(j);
+   j.migrationReceipt=migrate(candidate,p);j.migrationVerified=true;save(j);
+  }
+  j.sourceStarted=true;save(j);
+  git('checkout','--detach',sha);
+  if(p.depChange){
+   fs.renameSync(DEPS,path.join(d,'previous-node_modules'));
+   fs.renameSync(path.join(candidate,'node_modules'),DEPS);
+  }
+  verifyModes(p);
+  clean();assert(git('rev-parse','HEAD')===sha,'candidate checkout differs');
+  writeAtomic(META,JSON.stringify(nextMeta(p),null,2)+'\n');
+  restartMarker();
+  j.state='ACTIVATED';save(j);
+  console.log('TK2M_DRIVER_V2_ACTIVATED');return
+ }
+ const j=journal();
+ assert(j&&j.kind==='release','release journal missing');
+ const p=j.plan;
+ if(mode==='finalize'){
+  approval();
+  assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
+  clean();verifyModes(p);assert(metadata().commit===sha,'final metadata differs');
+  j.verifiedBoot=proof(sha,branch,p.boot);
+  j.state='FINALIZING';save(j);
+  writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
+  j.state='COMMITTED';j.finalizedAt=new Date().toISOString();save(j);
+  console.log('TK2M_DRIVER_V2_COMMITTED');return
+ }
+ if(mode==='rollback'){
+  assert(['PREPARING','ACTIVATED','ROLLED_BACK'].includes(j.state),'unresolved finalization; no automatic rollback');
+  if(j.state==='ROLLED_BACK'){console.log('TK2M_DRIVER_V2_ROLLED_BACK');return}
+  assert(read(RECEIPT)===p.prior.raw,'receipt changed; reconcile');
+  assert(!j.migrationStarted||j.migrationVerified,'migration may be partially committed; manual recovery required');
+  const current=git('rev-parse','HEAD');
+  assert(current===p.prior.sha||current===sha,'rollback checkout moved');
+  clean();
+  if(!j.sourceStarted){
+   assert(current===p.prior.sha&&metadata().commit===p.prior.sha,'pre-activation baseline moved');
+   j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
+   console.log('TK2M_DRIVER_V2_ROLLED_BACK (source unchanged)');return
+  }
+  if(current===sha)git('checkout','--detach',p.prior.sha);
+  const oldDeps=path.join(d,'previous-node_modules');
+  if(exists(oldDeps)){
+   dir(oldDeps);
+   if(exists(DEPS)){dir(DEPS);fs.renameSync(DEPS,path.join(d,'failed-node_modules'))}
+   fs.renameSync(oldDeps,DEPS);
+  }
+  verifyModes(p,true);
+  writeAtomic(META,read(path.join(d,'previous-release.json')));
+  if(j.sourceStarted)restartMarker();
+  clean();assert(git('rev-parse','HEAD')===p.prior.sha,'rollback SHA differs');
+  j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
+  console.log('TK2M_DRIVER_V2_ROLLED_BACK (verified additive migrations retained)');return
+ }
+}
+try{main()}catch(e){
+ // Do not disclose child output, private receipt content or filesystem details.
+ console.error('TK2M_DRIVER_REFUSED '+(e instanceof Error?e.message:'unknown failure'));
+ process.exitCode=1;
+}
+TK2M_DRIVER_NODE
