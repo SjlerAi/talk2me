@@ -4,6 +4,7 @@
 const crypto=require('node:crypto');
 const {normaliseOfficialAccountNumber}=require('./provisional-account-approval');
 const identityReview=require('./account-intelligence-identity-review');
+const importReview=require('./crm-import-identity-review');
 const {normaliseSouthAfricanMobile}=require('./sa-phone-normalisation');
 const MAX_ROWS=250;
 const CLIENT_FIELDS={
@@ -70,14 +71,17 @@ async function searchAccounts(conn,query){
   'ORDER BY ca.display_name,ca.id LIMIT 30',{like});
  return rows;
 }
-async function readCorrection(conn,{source,id,contact='none',lock=false}){
- source=sourceKey(source);
+async function readCorrection(conn,{source,id,contact='none',lock=false,canonicalOnly=false}){
  const suffix=lock?' FOR UPDATE':'';
- const [[doc]]=await conn.execute(
-  'SELECT id FROM account_intelligence_documents WHERE account_number=:source ORDER BY id LIMIT 1'+suffix,{source});
- if(!doc)fail('Statement account not found.',404);
- const [[link]]=await conn.execute(
-  'SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1'+suffix,{num:source});
+ let link=null;
+ if(!canonicalOnly){
+  source=sourceKey(source);
+  const [[doc]]=await conn.execute(
+   'SELECT id FROM account_intelligence_documents WHERE account_number=:source ORDER BY id LIMIT 1'+suffix,{source});
+  if(!doc)fail('Statement account not found.',404);
+  [[link]]=await conn.execute(
+   'SELECT crm_account_id,confirmed_by,confirmed_at FROM account_intelligence_account_links WHERE account_number=:num LIMIT 1'+suffix,{num:source});
+ }else source=null;
  const chosen=contactKey(contact);
  if(!id)return {source,link:link||null,account:null,clients:[],fixed:[],row:null,chosen,token:null};
  const accountId=positive(id);if(!accountId)fail('Invalid CRM account.',400);
@@ -175,24 +179,37 @@ async function recordAudit(conn,actor,{action,type,id,before,after,reason,mode,s
   ip:value(actor.ip).slice(0,64),ua:value(actor.ua).slice(0,255)
  });
 }
-async function saveCorrection(db,body,actor){
+async function saveCorrection(db,body,actor,{importKey=null}={}){
  if(!positive(actor?.id)||!['owner','manager'].includes(actor.role))fail('Owner or manager access required.',403);
  if(body.confirm_change!=='1')fail('Confirm that the current owner and selected records have been verified.');
- const source=sourceKey(body.account),id=positive(body.crm_account_id);
- if(!id||!/^[a-f0-9]{64}$/.test(value(body.snapshot)))fail('Invalid correction form. Reload the review.',400);
+ let source=importKey?null:sourceKey(body.account),id=importKey?null:positive(body.crm_account_id);
+ if(!importKey&&(!id||!/^[a-f0-9]{64}$/.test(value(body.snapshot))))fail('Invalid correction form. Reload the review.',400);
  const reason=field(body.reason,400,'correction reason',true);
  if(reason.length<12)fail('Enter at least 12 characters of verification evidence.');
  const mode=field(body.mode,30,'correction type',true);
  if(!['import_error','ownership_transfer','wrong_match','detail_update'].includes(mode))fail('Choose the correction type.');
- const name=field(body.display_name,180,'customer name',true),number=numberField(body.account_number);
  const conn=await db.getConnection();
  try{
   await conn.beginTransaction();
-  const form=await readCorrection(conn,{source,id,contact:body.contact,lock:true});
-  if(form.token!==body.snapshot)fail('The account or contact changed while this form was open. Reload and review the current details.',409);
+  const canonicalOnly=Boolean(importKey);
+  let imported=null,form;
+  if(canonicalOnly){
+   imported=await importReview.loadPending(conn,importKey);
+   id=positive(imported.account_id);
+   if(!id)fail('Invalid proposed CRM identity.',409);
+   const contact=imported.client_id?'client:'+imported.client_id:'none';
+   form=await readCorrection(conn,{source,id,contact,lock:true,canonicalOnly:true});
+   importReview.assertCurrent(imported,form);
+   body=importReview.correctionBody(imported,form,body);
+  }else{
+   form=await readCorrection(conn,{source,id,contact:body.contact,lock:true});
+   if(form.token!==body.snapshot)fail('The account or contact changed while this form was open. Reload and review the current details.',409);
+  }
+  const name=field(body.display_name,180,'customer name',true),number=numberField(body.account_number);
+  const auditSource=canonicalOnly?'monthly-import:'+imported.latest_source_row_id:source;
   const account=form.account,old=account.account_number_normalised;
   let proposal=null;
-  if(body.proposal_token){
+  if(!canonicalOnly&&body.proposal_token){
    try{
     proposal=identityReview.requirePending(await identityReview.loadProposal(conn,{source,account,link:form.link,lock:true}),body.proposal_token);
    }catch(e){if(e.status)fail(e.message,e.status);throw e;}
@@ -203,7 +220,7 @@ async function saveCorrection(db,body,actor){
   if(!['active','unknown'].includes(account.account_status))fail('The selected account is inactive or cancelled. Review it in Customer Administration first.',409);
   if(norm(account.account_number)!==old)fail('The existing canonical account number is inconsistent. Review it before editing.',409);
   const renumber=number!==old,renamed=!same(account.display_name,name);
-  const linkChanged=Number(form.link?.crm_account_id)!==id;
+  const linkChanged=!canonicalOnly&&Number(form.link?.crm_account_id)!==id;
   let changes=form.row?editsFor(form.row,form.chosen.kind,body):{};
   const attach=Boolean(form.row&&form.row.account_id==null);
   if(attach&&body.attach_contact!=='1')fail('Explicitly confirm this previously unlinked record belongs to the selected account.');
@@ -242,10 +259,10 @@ async function saveCorrection(db,body,actor){
    const values={...changes,target:form.row.id};
    await conn.execute('UPDATE '+table+' SET '+Object.keys(changes).map(k=>k+'=:'+k).join(',')+',updated_at=NOW() WHERE id=:target',values);
   }
-  await conn.execute('INSERT INTO account_intelligence_account_links (account_number,crm_account_id,confirmed_by) VALUES (:source,:id,:staff) '+
+  if(!canonicalOnly)await conn.execute('INSERT INTO account_intelligence_account_links (account_number,crm_account_id,confirmed_by) VALUES (:source,:id,:staff) '+
    'ON DUPLICATE KEY UPDATE crm_account_id=VALUES(crm_account_id),confirmed_by=VALUES(confirmed_by),confirmed_at=NOW()',{source,id,staff:actor.id});
-  const saved=await readCorrection(conn,{source,id,contact:body.contact,lock:true});
-  if(Number(saved.link?.crm_account_id)!==id||saved.account.display_name!==name||saved.account.account_number!==p.accountNumber||saved.account.account_number_normalised!==number||
+  const saved=await readCorrection(conn,{source,id,contact:body.contact,lock:true,canonicalOnly});
+  if((!canonicalOnly&&Number(saved.link?.crm_account_id)!==id)||saved.account.display_name!==name||saved.account.account_number!==p.accountNumber||saved.account.account_number_normalised!==number||
      Number(saved.account.assigned_staff_id||0)!==Number(account.assigned_staff_id||0))throw new Error('CRM correction readback failed.');
   if(form.row)for(const [k,v] of Object.entries(changes)){
    if(!same(saved.row?.[k],v))throw new Error('Contact correction readback failed.');
@@ -260,11 +277,12 @@ async function saveCorrection(db,body,actor){
   }
   const before={account,link:form.link,numberReferences:renumber?{clients:form.clients.map(r=>pickRow(r,['id','account_id','account_number'])),fixed:form.fixed.map(r=>pickRow(r,['id','account_id','account_number','linked_mobile_account_number'])),assignments}:null};
   const after={account:saved.account,link:saved.link,renumber,renamed,linkChanged,contactKind:form.chosen.kind,contactId:form.chosen.id};
-  await recordAudit(conn,actor,{action:'account_intelligence_master_corrected',type:'customer_accounts',id,before,after,reason,mode,source,accountId:id});
-  if(form.row&&Object.keys(changes).length)await recordAudit(conn,actor,{action:'account_intelligence_contact_corrected',type:form.chosen.kind==='client'?'clients':'fixed_accounts',id:form.chosen.id,before:form.row,after:saved.row,reason,mode,source,accountId:id});
+  await recordAudit(conn,actor,{action:'account_intelligence_master_corrected',type:'customer_accounts',id,before,after,reason,mode,source:auditSource,accountId:id});
+  if(form.row&&Object.keys(changes).length)await recordAudit(conn,actor,{action:'account_intelligence_contact_corrected',type:form.chosen.kind==='client'?'clients':'fixed_accounts',id:form.chosen.id,before:form.row,after:saved.row,reason,mode,source:auditSource,accountId:id});
   if(proposal)await identityReview.recordDecision(conn,proposal,{decision:'accepted',reason,actor,result:{id:saved.account.id,name:saved.account.display_name,number:saved.account.account_number,contactKind:form.chosen.kind,contactId:form.chosen.id}});
+  if(imported)await importReview.recordDecision(conn,imported,{decision:'accepted',reason,actor,result:{id:saved.account.id,name:saved.account.display_name,number:saved.account.account_number,contactId:saved.row?.id||null,changedFields:Object.keys(imported.proposed)}});
   await conn.commit();
-  return {source,id,renumber,renamed,linkChanged,proposalAccepted:Boolean(proposal)};
+  return {source,id,renumber,renamed,linkChanged,proposalAccepted:Boolean(proposal||imported)};
  }catch(e){try{await conn.rollback();}catch(_){}throw e;}
  finally{conn.release();}
 }
@@ -283,4 +301,21 @@ async function rejectProposal(db,body,actor){
  }catch(e){try{await conn.rollback();}catch(_){}throw e;}
  finally{conn.release();}
 }
-module.exports={CorrectionError,searchAccounts,readCorrection,saveCorrection,rejectProposal,contactKey,editsFor,phone};
+async function decideImportProposal(db,body,actor){
+ const reason=identityReview.validateDecision(actor,body.reason);
+ if(!/^[a-f0-9]{64}$/.test(value(body.proposal_key)))fail('Invalid identity review.',400);
+ if(body.decision==='yes')return saveCorrection(db,body,actor,{importKey:body.proposal_key});
+ if(body.decision!=='no')fail('Choose YES or NO.',400);
+ const conn=await db.getConnection();
+ try{
+  await conn.beginTransaction();
+  const p=await importReview.loadPending(conn,body.proposal_key);
+  const form=await readCorrection(conn,{source:null,id:p.account_id,contact:p.client_id?'client:'+p.client_id:'none',lock:true,canonicalOnly:true});
+  importReview.assertCurrent(p,form);
+  await importReview.recordDecision(conn,p,{decision:'rejected',reason,actor});
+  await conn.commit();
+  return {id:Number(p.account_id),proposalAccepted:false};
+ }catch(e){try{await conn.rollback();}catch(_){}throw e;}
+ finally{conn.release();}
+}
+module.exports={CorrectionError,searchAccounts,readCorrection,saveCorrection,rejectProposal,decideImportProposal,contactKey,editsFor,phone};

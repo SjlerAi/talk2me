@@ -147,13 +147,13 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
       let existing = null;
 
       if (clientId) {
-        [[existing]] = await connection.execute('SELECT id FROM clients WHERE id=:id LIMIT 1 FOR UPDATE', { id: clientId });
+        [[existing]] = await connection.execute('SELECT id,account_id,account_number,cell_number,cell_number_normalised FROM clients WHERE id=:id LIMIT 1 FOR UPDATE', { id: clientId });
         if (!existing) clientId = null;
       }
 
       if (!clientId) {
         [[existing]] = await connection.execute(
-          `SELECT id FROM clients
+          `SELECT id,account_id,account_number,cell_number,cell_number_normalised FROM clients
            WHERE cell_number_normalised=:phone
            ORDER BY is_active DESC,id ASC LIMIT 1 FOR UPDATE`,
           { phone: values.phone }
@@ -164,7 +164,9 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
         }
       }
 
-      const verifiedAccount=await guard.loadVerifiedAccount(connection,values.accountId);
+      const verifiedParent=await guard.loadVerifiedAccount(connection,existing?.account_id);
+      const verifiedAccount=verifiedParent||await guard.loadVerifiedAccount(connection,values.accountId);
+      if(verifiedParent)guard.verifySourceIdentity(existing,values);
       if(verifiedAccount)guard.verifyAccountNumber(verifiedAccount,values.accountNumber);
       if (clientId) {
         const verified = await guard.loadVerifiedClient(connection, clientId);
@@ -173,7 +175,7 @@ async function materializeBaseAccount({ baseId, userId = null } = {}) {
       } else {
         await guard.rejectRetiredPhone(connection, values.phone);
         if(verifiedAccount){
-          guard.verifyNewServiceHolder(verifiedAccount,values.companyName);
+          await guard.verifyNewServiceHolder(connection,verifiedAccount,values.companyName);
           values.clientName=verifiedAccount.display_name||values.clientName;
           values.companyName=verifiedAccount.display_name||values.companyName;
           values.accountNumber=verifiedAccount.account_number;

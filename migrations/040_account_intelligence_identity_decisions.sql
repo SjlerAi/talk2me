@@ -35,3 +35,25 @@ CREATE TABLE IF NOT EXISTS account_intelligence_identity_history (
  KEY idx_ai_history_source (source_reference,id),
  KEY idx_ai_history_old_phone (old_phone,entity_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Reviewable supplier discrepancies from confirmed spreadsheet rows.
+-- Same material discrepancy is one durable proposal, not one per upload.
+CREATE TABLE IF NOT EXISTS account_intelligence_identity_import_proposals (
+ proposal_key CHAR(64) NOT NULL PRIMARY KEY,
+ account_id BIGINT UNSIGNED NOT NULL,
+ client_id BIGINT UNSIGNED NULL,
+ original_source_row_id BIGINT UNSIGNED NOT NULL,
+ latest_source_row_id BIGINT UNSIGNED NOT NULL,
+ source_signature CHAR(64) NOT NULL,
+ current_json JSON NOT NULL,
+ proposed_json JSON NOT NULL,
+ decision ENUM('pending','accepted','rejected') NOT NULL DEFAULT 'pending',
+ reason VARCHAR(400) NULL,
+ decided_by BIGINT UNSIGNED NULL,
+ decided_at DATETIME NULL,
+ result_json JSON NULL,
+ first_seen DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ last_seen DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_ai_import_review_queue (decision,last_seen),
+ KEY idx_ai_import_review_account (account_id,decision)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

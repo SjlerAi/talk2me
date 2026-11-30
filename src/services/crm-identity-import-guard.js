@@ -63,8 +63,19 @@ function verifyAccountNumber(record,number){
  const sourceCore=normaliseAccountCore(number),currentCore=normaliseAccountCore(record.account_number_normalised||record.account_number);
  if(sourceCore&&currentCore!==sourceCore)throw new Error('Imported account differs from the management-verified CRM account. Review the identity before applying this source.');
 }
-function verifyNewServiceHolder(record,supplierName){
- if(nameKey(supplierName)&&nameKey(supplierName)!==nameKey(record.display_name))
-  throw new Error('Imported holder differs from the management-verified CRM customer. Review the identity before creating a service.');
+async function verifyNewServiceHolder(connection,record,supplierName){
+ if(!nameKey(supplierName)||nameKey(supplierName)===nameKey(record.display_name))return;
+ // A NO on the same account-only holder proposal permits separately reviewed
+ // new service creation against the verified account, using the CRM name.
+ // Never waive an account/telephone conflict or a different proposed name.
+ const [rows]=await connection.execute("SELECT current_json,proposed_json FROM account_intelligence_identity_import_proposals WHERE account_id=:id AND client_id IS NULL AND decision='rejected'",{id:record.id});
+ const rejected=rows.some(r=>{
+  const current=parse(r.current_json),proposed=parse(r.proposed_json);
+  return Object.keys(proposed).length===1&&Object.hasOwn(proposed,'display_name')&&
+   nameKey(current.display_name)===nameKey(record.display_name)&&
+   normaliseAccountCore(current.account_number)===normaliseAccountCore(record.account_number)&&
+   nameKey(proposed.display_name)===nameKey(supplierName);
+ });
+ if(!rejected)throw new Error('Imported holder differs from the management-verified CRM customer. Review the identity before creating a service.');
 }
 module.exports={retiredAccountCores,loadRetiredAccountCores,loadVerifiedClient,loadVerifiedAccount,loadVerifiedFixedAccount,rejectRetiredPhone,rejectRetiredAccount,verifySourceIdentity,verifyAccountNumber,verifyNewServiceHolder};

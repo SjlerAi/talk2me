@@ -437,7 +437,7 @@ async function createFixedService(connection, action, row, context) {
   const verifiedAccount=await identityGuard.loadVerifiedAccount(connection,accountId);
   if(verifiedAccount){
     identityGuard.verifyAccountNumber(verifiedAccount,row.account_number);
-    identityGuard.verifyNewServiceHolder(verifiedAccount,row.customer_name);
+    await identityGuard.verifyNewServiceHolder(connection,verifiedAccount,row.customer_name);
   }
   const collisions = await findExistingFixedService(connection, row);
   if (collisions.length) {

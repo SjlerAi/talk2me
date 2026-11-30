@@ -13,6 +13,7 @@ const {extractPdfText}=require('../services/account-intelligence-pdf');
 const presentation=require('../services/account-intelligence-presentation');
 const identityCorrection=require('../services/account-intelligence-correction');
 const identityReview=require('../services/account-intelligence-identity-review');
+const importIdentityReview=require('../services/crm-import-identity-review');
 
 const router=express.Router();
 const URL='/backoffice/account-intelligence';
@@ -389,6 +390,29 @@ router.post(URL+'/confirm-account',requireOwner,async(req,res,next)=>{
    res.redirect(303,URL+'?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(period(req.body.month)||new Date().toISOString().slice(0,7)));
  }catch(e){if(conn)try{await conn.rollback();}catch(_){}next(e);}
  finally{if(conn)conn.release();}
+});
+router.get(URL+'/identity-reviews',requireOwner,async(req,res,next)=>{
+ try{
+   const status=['pending','accepted','rejected'].includes(req.query.status)?req.query.status:'pending';
+   const proposals=await importIdentityReview.listProposals(db,status);
+   const message=req.session.accountIntelNotice||null;delete req.session.accountIntelNotice;
+   res.set('Cache-Control','private,no-store');
+   res.render('account-intelligence-import-reviews',{title:'Management identity reviews',csrf:csrf(req),status,proposals,message});
+ }catch(e){next(e);}
+});
+router.post(URL+'/identity-reviews/decision',requireOwner,async(req,res,next)=>{
+ try{
+   if(!csrfValid(req))return res.sendStatus(403);
+   if(!/^[a-f0-9]{64}$/.test(String(req.body.proposal_key||'')))return res.sendStatus(400);
+   const result=await identityCorrection.decideImportProposal(db,req.body,{
+     id:req.session.user.id,role:req.session.user.role,ip:req.ip,ua:req.get('user-agent')
+   });
+   setNotice(req,result.proposalAccepted?'YES recorded. Verified supplier changes were saved to the selected master CRM record.':'NO recorded. The current CRM identity was retained.');
+   res.redirect(303,URL+'/identity-reviews');
+ }catch(e){
+   if(e instanceof identityCorrection.CorrectionError||[400,403,404,409,422].includes(e.status))return res.status(e.status).render('error',{title:'Identity decision not saved',message:e.message});
+   next(e);
+ }
 });
 router.post(URL+'/reject-identity-proposal',requireOwner,async(req,res,next)=>{
  try{

@@ -7,6 +7,7 @@ const ejs=require('ejs');
 const correction=require('../src/services/account-intelligence-correction');
 const guard=require('../src/services/crm-identity-import-guard');
 const identityReview=require('../src/services/account-intelligence-identity-review');
+const importReview=require('../src/services/crm-import-identity-review');
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  const port=Number(process.env.QA_DB_PORT);
@@ -21,6 +22,9 @@ async function main(){
   assert.match(info.version,/MariaDB/i);
   assert.equal((await q('SHOW TABLES')).length,0,'Disposable database must be empty');
   await q(`
+   CREATE TABLE monthly_import_batches(id BIGINT UNSIGNED PRIMARY KEY,import_type VARCHAR(40),status VARCHAR(20)) ENGINE=InnoDB;
+   CREATE TABLE monthly_import_rows(id BIGINT UNSIGNED PRIMARY KEY,batch_id BIGINT UNSIGNED,import_status VARCHAR(20),account_number VARCHAR(120),phone_original VARCHAR(50),phone_normalised VARCHAR(30),customer_name VARCHAR(255),raw_data_json JSON) ENGINE=InnoDB;
+   INSERT INTO monthly_import_batches VALUES(1,'upgrade','confirmed'),(2,'fixed_base','confirmed'),(3,'base_details','confirmed');
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(120) NOT NULL,account_number_normalised VARCHAR(120) UNIQUE,display_name VARCHAR(180),account_status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED) ENGINE=InnoDB;
    CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(120),client_name VARCHAR(255),first_name VARCHAR(120),surname VARCHAR(120),company_name VARCHAR(255),cell_number VARCHAR(50),cell_number_normalised VARCHAR(30),alt_number VARCHAR(50),main_contact_name VARCHAR(255),main_contact_number VARCHAR(50),main_contact_number_normalised VARCHAR(30),email VARCHAR(255),city_town VARCHAR(150),id_number VARCHAR(30),birthday DATE,upgrade_date DATE,package_name VARCHAR(120),updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,INDEX(account_id),INDEX(cell_number_normalised)) ENGINE=InnoDB;
    CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(120),account_number_normalised VARCHAR(120) UNIQUE,customer_name VARCHAR(180),contact_name VARCHAR(160),contact_number VARCHAR(30),contact_number_normalised VARCHAR(30),email VARCHAR(190),authorised_contact_name VARCHAR(160),authorised_contact_number VARCHAR(30),authority_status VARCHAR(20),linked_mobile_account_number VARCHAR(120),assigned_staff_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,INDEX(account_id)) ENGINE=InnoDB;
@@ -95,6 +99,61 @@ async function main(){
   assert.equal(await identityReview.loadProposal(db,{source:saved.source,account:(await read()).account,link:(await read()).link}),null);
   assert.deepEqual(await one('SELECT * FROM clients WHERE id=1002'),unaffected);
   assert.deepEqual(await one('SELECT * FROM clients WHERE id=2001'),unrelated);
+  // Imported spreadsheet decisions target the canonical account/line without
+  // rewriting statement links. Same rejected values in a new row are deduped.
+  const insertSource=async(row)=>q('INSERT INTO monthly_import_rows(id,batch_id,import_status,account_number,phone_original,phone_normalised,customer_name,raw_data_json) VALUES(:id,:batch,"confirmed",:account,:phone,:normalized,:name,:raw)',{id:row.id,batch:row.batch_id,account:row.account_number,phone:row.phone_original||null,normalized:row.phone_normalised||null,name:row.customer_name||null,raw:row.raw_data_json||'{}'});
+  let refs=await importReview.loadReviewReferences(db);
+  const importRow={id:501,batch_id:1,import_type:'upgrade',account_number:'BQA0001',phone_original:'0710000001',phone_normalised:'27710000001',customer_name:'Synthetic former line holder',raw_data_json:'{}'};
+  const newMatch={classification:'new_record',candidates:{clients:[]}};
+  await insertSource(importRow);
+  const oldImport=importReview.detectProposal(importRow,newMatch,refs);
+  assert.equal(oldImport.clientId,1001);assert.equal(oldImport.proposed.detail_cell_number,'27710000001');
+  assert.equal((await importReview.saveProposal(db,oldImport)).decision,'pending');
+  const reviewBody={proposal_key:oldImport.fingerprint,decision:'no',reason:'Synthetic obsolete imported identity'};
+  await assert.rejects(correction.decideImportProposal(db,reviewBody,{id:3,role:'staff'}),{status:403});
+  const beforeImport=await read(101,'client:1001');
+  await correction.decideImportProposal(db,reviewBody,actor);
+  assert.deepEqual(await read(101,'client:1001'),beforeImport);
+  const repeated={...importRow,id:502,customer_name:'  SYNTHETIC FORMER LINE HOLDER  '};
+  await insertSource(repeated);
+  const oldAgain=importReview.detectProposal(repeated,newMatch,refs);
+  assert.equal(oldAgain.fingerprint,oldImport.fingerprint);
+  assert.equal((await importReview.saveProposal(db,oldAgain)).decision,'rejected');
+  const newer={...importRow,id:503,phone_original:'0710000004',phone_normalised:'27710000004',customer_name:'Synthetic imported new line name'};
+  await insertSource(newer);
+  const newImport=importReview.detectProposal(newer,{classification:'exact_match',proposedClientId:1001,proposedAccountId:101,candidates:{clients:[{id:1001}]}},refs);
+  assert.equal(newImport.proposed.detail_client_name,newer.customer_name);
+  await importReview.saveProposal(db,newImport);
+  const yes={proposal_key:newImport.fingerprint,decision:'yes',reason:'Synthetic verified spreadsheet change',mode:'detail_update',confirm_change:'1'};
+  await assert.rejects(correction.decideImportProposal(db,{...yes,confirm_change:''},actor),/Confirm/);
+  await q("CREATE TRIGGER qa_import_decision_failure BEFORE INSERT ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic import audit failure'");
+  await assert.rejects(correction.decideImportProposal(db,yes,actor),/Synthetic import audit failure/);
+  await q('DROP TRIGGER qa_import_decision_failure');
+  assert.equal((await one('SELECT decision FROM account_intelligence_identity_import_proposals WHERE proposal_key=:key',{key:newImport.fingerprint})).decision,'pending');
+  assert.deepEqual(await read(101,'client:1001'),beforeImport);
+  await correction.decideImportProposal(db,yes,actor);
+  assert.equal((await read(101,'client:1001')).row.client_name,newer.customer_name);
+  assert.deepEqual((await read()).link,beforeImport.link);
+  assert.equal((await one('SELECT decision FROM account_intelligence_identity_import_proposals WHERE proposal_key=:key',{key:newImport.fingerprint})).decision,'accepted');
+  assert.deepEqual(await one('SELECT * FROM clients WHERE id=1002'),unaffected);
+  assert.deepEqual(await one('SELECT * FROM clients WHERE id=2001'),unrelated);
+  // A name-only rejected holder proposal allows separately reviewed new service
+  // creation using current CRM identity, without accepting an old holder.
+  refs=await importReview.loadReviewReferences(db);
+  const fixedRow={id:504,batch_id:2,import_type:'fixed_base',account_number:'BQA0001',customer_name:'Synthetic historical fixed holder',raw_data_json:'{}'};
+  await insertSource(fixedRow);
+  const fixedProposal=importReview.detectProposal(fixedRow,{proposedAccountId:101,classification:'exact_match',candidates:{accounts:[{id:101}]}},refs);
+  assert.deepEqual(Object.keys(fixedProposal.proposed),['display_name']);
+  await importReview.saveProposal(db,fixedProposal);
+  const verifiedAccount=await guard.loadVerifiedAccount(db,101);
+  await assert.rejects(guard.verifyNewServiceHolder(db,verifiedAccount,fixedRow.customer_name),/differs/);
+  await correction.decideImportProposal(db,{proposal_key:fixedProposal.fingerprint,decision:'no',reason:'Synthetic holder is out of date'},actor);
+  await guard.verifyNewServiceHolder(db,verifiedAccount,fixedRow.customer_name);
+  await assert.rejects(guard.verifyNewServiceHolder(db,verifiedAccount,'Materially different name'),/differs/);
+  const queue=await importReview.listProposals(db,'rejected');
+  assert.ok(queue.some(p=>p.proposal_key===oldImport.fingerprint));
+  const queueHtml=await ejs.renderFile('views/account-intelligence-import-reviews.ejs',{basePath:'',csrf:'synthetic-token',status:'rejected',proposals:queue,message:null});
+  assert.match(queueHtml,/NO — rejected/);assert.match(queueHtml,/Repeated materially identical/);
   const fixed=await read(101,'fixed:5001');
   await save(fixed,{detail_customer_name:'Synthetic current holder',detail_contact_number:'0210000001'});
   assert.equal((await read(101,'fixed:5001')).row.contact_number_normalised,'27210000001');
@@ -120,7 +179,7 @@ async function main(){
   await assert.rejects(guard.rejectRetiredAccount(db,'BQA0001'),/previously corrected/);
   assert.equal((await guard.loadVerifiedAccount(db,101)).display_name,'Synthetic verified replacement');
   assert.equal(await guard.loadVerifiedAccount(db,202),null);
-  assert.throws(()=>guard.verifyNewServiceHolder({display_name:'Synthetic verified replacement'},'Synthetic old holder'),/differs/);
+  await assert.rejects(guard.verifyNewServiceHolder(db,{id:101,display_name:'Synthetic verified replacement',account_number:'BQA0009'},'Synthetic old holder'),/differs/);
   // Ordinary audit archival must not remove the dedicated authority evidence.
   await q("DELETE FROM audit_log WHERE action_type='account_intelligence_contact_corrected'");
   assert.equal((await guard.loadVerifiedClient(db,1001)).id,1001);
@@ -141,7 +200,7 @@ async function main(){
   assert.deepEqual(await one('SELECT * FROM account_intelligence_documents WHERE id=1'),originalDoc);
   assert.deepEqual(await one('SELECT * FROM account_intelligence_reviews'),originalReview);
   assert.deepEqual(await one('SELECT * FROM fixed_services'),fixedService);
-  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial, durable import protection, rollback of verification history');
+  console.log('TK2M_IDENTITY_CORRECTION_MARIADB_PASS: master, selected contact, staff, other lines, search, rekey, relink, stale form, collision, rollback, original evidence, YES/NO, repeated rejection, changed proposal, staff denial, durable import protection, rollback of verification history, spreadsheet YES/NO, duplicate source decisions, protected service creation');
  }finally{await db.end();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

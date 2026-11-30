@@ -59,3 +59,17 @@ test('explicitly restored account core is no longer retired for that account',()
  assert.deepEqual([...retiredAccountCores([event(1,'BQA1','BQA2'),event(1,'BQA2','BQA1')])],['BQA2']);
  assert.deepEqual([...retiredAccountCores([event(1,'BQA1','BQA2'),event(1,'BQA2','BQA1'),event(2,'BQA1','BQA3')])],['BQA2','BQA1']);
 });
+
+test('spreadsheet proposals require an unambiguous verified target and do not infer new phone from a name',()=>{
+ const {buildReferences,detectProposal}=require('../src/services/crm-import-identity-review');
+ const a={id:101,display_name:'Synthetic current',account_number:'BQA001',account_number_normalised:'BQA001'};
+ const c={id:201,account_id:101,account_number:'BQA001',client_name:'Synthetic current line',cell_number:'0710000001',cell_number_normalised:'27710000001'};
+ const refs=buildReferences([{entity_type:'clients',entity_id:201,old_phone:'2771000002',new_phone:'27710000001'}],[a],[c]);
+ const row={id:1,import_type:'upgrade',customer_name:'Synthetic prior',phone_original:'0710000009',account_number:'BQA001',raw_data_json:'{}'};
+ assert.equal(detectProposal(row,{classification:'new_record',candidates:{clients:[]}},refs),null);
+ const other={...row,phone_original:'0710000001'};
+ assert.equal(detectProposal(other,{classification:'conflict',proposedClientId:201,candidates:{clients:[{id:201},{id:999}]}},refs),null);
+ const exact=detectProposal(other,{classification:'exact_match',proposedClientId:201,proposedAccountId:101,candidates:{clients:[{id:201}]}},refs);
+ assert.equal(exact.proposed.detail_client_name,'Synthetic prior');
+ assert.equal(Object.hasOwn(exact.proposed,'detail_cell_number'),false);
+});

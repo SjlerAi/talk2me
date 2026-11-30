@@ -50,7 +50,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed;
 %>
 <main class="mim-shell">
   <header class="mim-hero">
-    <div><span class="eyebrow">Owner operations</span><h1>Monthly Import Management</h1><p>See each imported customer, the result, and the next management step.</p></div>
+    <div><span class="eyebrow">Owner operations</span><h1>Monthly Import Management</h1><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p><p>See each imported customer, the result, and the next management step.</p></div>
     <nav>
       <a class="btn" href="<%= basePath %>/backoffice<%= panelMode?'?panel=1':'' %>">Back to Administration</a>
       <a class="btn" href="<%= basePath %>/backoffice/data-import<%= panelMode?'?panel=1':'' %>">Open Monthly Import</a>
