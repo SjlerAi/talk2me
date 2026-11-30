@@ -318,6 +318,41 @@ function backup(){
  cmd('gzip',['-t',file]);
  return {name,size:s.size,sha256:digest(file),time:new Date(s.mtimeMs).toISOString()};
 }
+// Fixed reviewed recovery-only dependency, not an alternate deployment route.
+// The helper cannot create users/databases or use the application credentials.
+// Pin its exact reviewed Git blob; a changed helper requires paired review.
+const RECOVERY_HELPER_BLOB='8b190c2b0d3ae013b5bd2dfd03d0e976e2d4c656';
+function recoveryCapability(){
+ const helper=path.join(OPS,'tk2m-recovery-rehearsal-v2.py');
+ assert(exists(helper)&&exists(path.join(OPS,'recovery-db.cnf')),'commissioned recovery capability missing');
+ const s=regular(helper);
+ assert((s.mode&511)===448&&fs.realpathSync(helper)===helper,'recovery helper identity');
+ regular(path.join(OPS,'recovery-db.cnf'),true);
+ assert(cmd('git',['hash-object','--no-filters',helper])===RECOVERY_HELPER_BLOB,'recovery helper not pinned to reviewed content');
+ return helper;
+}
+function checkRecoveryReceipt(b,m,v){
+ assert(v&&v.request===request&&v.release===sha&&v.backup===b.name&&v.sha256===b.sha256&&v.size===b.size&&
+  v.source==='talk_crm_stage'&&v.recovery==='talk_crm_recovery'&&Number.isSafeInteger(v.tableCount)&&
+  v.tableCount>0&&v.tableCount<=1000&&v.rowCountsVerified===true&&v.cleaned===true,
+  'exact isolated recovery receipt mismatch');
+ if(m)assert(v.migration&&v.migration.file===m.file&&v.migration.sha256===m.sha256&&
+  ['applied','already_applied'].includes(v.migration.status),'exact isolated migration rehearsal missing');
+ else assert(v.migration===null,'unexpected migration rehearsal');
+}
+function rehearseBackup(b,m,candidate){
+ const helper=recoveryCapability();
+ const args=[helper,'--request',request,'--release',sha,'--backup',b.name,'--backup-sha256',b.sha256,'--size',String(b.size)];
+ if(m)args.push('--migration-file',path.join(candidate,'migrations',m.file),'--migration-sha',m.sha256);
+ const raw=cmd('python3',args,{timeout:900000});
+ const prefix='TK2M_RECOVERY_REHEARSAL_PASS ';
+ assert(raw.startsWith(prefix)&&!raw.includes('\n'),'isolated recovery receipt missing');
+ const v=JSON.parse(raw.slice(prefix.length));
+ checkRecoveryReceipt(b,m,v);
+ const file=path.join(BACKUPS,b.name);
+ assert(regular(file,true).size===b.size&&digest(file)===b.sha256,'backup changed after isolated rehearsal');
+ return v;
+}
 function verifyModes(p,rollback=false){
  for(const v of p.modes){
   const f=path.join(APP,v.n);
@@ -370,6 +405,7 @@ function adopt(){
  assert(old.sha===a.previous_receipt_sha,'adoption previous receipt differs');
  checkRoots();clean();assert(git('rev-parse','HEAD')===sha,'adoption source differs');
  const permissionBaseline={trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
+ recoveryCapability();
  git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
  assert(git('rev-parse','FETCH_HEAD')===sha,'adoption release ref differs');
  const live=metadata();
@@ -385,8 +421,9 @@ function adopt(){
  assert(verify==='TK2M_ADOPTION_SCHEMA_READONLY_PASS','adoption schema proof missing');
  const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,permissionBaseline,startedAt:new Date().toISOString()};
  createJournal(j);j.backup=backup();save(j);
+ freshControl();j.recovery=rehearseBackup(j.backup,null,null);save(j);
  assert(read(RECEIPT)===old.raw&&git('rev-parse','HEAD')===sha&&proof(sha,branch)===boot,'adoption baseline moved');
- verifyBaselinePermissions(permissionBaseline);freshControl();
+ verifyBaselinePermissions(permissionBaseline);checkRecoveryReceipt(j.backup,null,j.recovery);freshControl();
  j.state='FINALIZING';save(j);writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
  j.state='ADOPTED';j.adoptedAt=new Date().toISOString();save(j);
  console.log('TK2M_DRIVER_V2_ADOPTED_NO_ACTIVATION');
@@ -401,6 +438,7 @@ function main(){
  if(mode==='dry-run'){
   assert(!journal(),'request already attempted');noUnresolved();
   const p=plan(approval(),previous());
+  recoveryCapability();
   const temp=fs.mkdtempSync(path.join(OPS,'driver-preflight.'));
   try{dir(temp,true);stage(temp,p)}finally{fs.rmSync(temp,{recursive:true,force:true})}
   console.log('TK2M_DRIVER_V2_DRY_RUN_PASS');return
@@ -408,6 +446,7 @@ function main(){
  if(mode==='run'){
   assert(!journal(),'request already attempted');noUnresolved();
   const p=plan(approval(),previous());
+  recoveryCapability();
   const j={request,sha,branch,state:'PREPARING',kind:'release',plan:p,startedAt:new Date().toISOString()};
   createJournal(j);
   fs.copyFileSync(META,path.join(d,'previous-release.json'),fs.constants.COPYFILE_EXCL);
@@ -416,6 +455,8 @@ function main(){
   cmd('gzip',['-t',sourceArchive]);j.sourceBackupSha256=digest(sourceArchive);save(j);
   const candidate=stage(d,p);
   j.backup=backup();save(j);
+  approval();
+  j.recovery=rehearseBackup(j.backup,p.migration,candidate);save(j);
   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
   clean();verifyBaselinePermissions(p);approval();
   if(p.migration){
@@ -443,6 +484,7 @@ function main(){
  if(mode==='finalize'){
   approval();
   assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
+  checkRecoveryReceipt(j.backup,p.migration,j.recovery);
   clean();verifyModes(p);verifyActivatedPermissions(p);assert(metadata().commit===sha,'final metadata differs');
   j.verifiedBoot=proof(sha,branch,p.boot);
   j.state='FINALIZING';save(j);

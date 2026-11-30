@@ -171,6 +171,11 @@ jobs:
           test "$(ai_fixture tk2m_deploy_restore_after_qa)" = "$ai_baseline"
           test "$(identity_fixture tk2m_deploy_restore_after_qa)" = "$identity_baseline"
           echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS 039 040 identity decisions and history'
+      - name: Exercise exact restricted recovery helper against disposable MariaDB
+        env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: python3 scripts/qa-tk2m-recovery-rehearsal-v2.py
 
   identity-correction-qa:
     name: Isolated CRM identity correction transaction proof

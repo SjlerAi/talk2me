@@ -119,6 +119,29 @@ function exercise(options,body){
   "if(process.argv[2]==='ci'){fs.mkdirSync(p+'/dotenv',{recursive:true});fs.copyFileSync(process.env.QA_ROOT+'/dotenv-fixture.js',p+'/dotenv/config.js');fs.writeFileSync(p+'/dependency-marker','new');}",
   "else if(process.argv[2]==='ls'){if(!fs.existsSync(p+'/dependency-marker'))process.exit(1);console.log('{}');}else process.exit(2);"
  ].join('\n'),0o700);
+ // The driver integration test substitutes a synthetic recovery adapter. The
+ // actual pinned helper is independently exercised against the CI MariaDB.
+ const recoveryHelper=ops+'/tk2m-recovery-rehearsal-v2.py';
+ write(ops+'/recovery-db.cnf','# synthetic only\n');
+ write(recoveryHelper,[
+  'import argparse,json,os,sys,hashlib',
+  'p=argparse.ArgumentParser()',
+  'for n in ("request","release","backup","backup-sha256","size","migration-file","migration-sha"): p.add_argument("--"+n)',
+  'a=p.parse_args(); s=json.load(open(os.environ["QA_STATE"]))',
+  'if s.get("recoveryFails"): sys.exit(1)',
+  'm=None if not a.migration_file else {"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied"}',
+  'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery","tableCount":5,"rowCountsVerified":True,"cleaned":True,"migration":m}',
+  'fault=s.get("recoveryFault")',
+  'if fault=="digest": v["sha256"]="f"*64',
+  'if fault=="unclean": v["cleaned"]=False',
+  'if fault=="migration": v["migration"]=None',
+  'if fault=="target": v["recovery"]="talk_crm_stage"',
+  'if fault=="changed-backup": open(os.path.join(os.environ["QA_ROOT"],"crm-live","backups",a.backup),"ab").write(b"synthetic")',
+  'print("TK2M_RECOVERY_REHEARSAL_PASS "+json.dumps(v))'
+ ].join('\n'),0o700);
+ const helperHash=exec('git',['hash-object','--no-filters',recoveryHelper]);
+ if(options.noRecoveryHelper)fs.unlinkSync(recoveryHelper);
+ if(options.changedRecoveryHelper)fs.appendFileSync(recoveryHelper,'\n# unreviewed change\n');
  let driver=source.replace('export PATH="/opt/alt/alt-nodejs20/root/usr/bin:/usr/local/bin:/usr/bin:/bin"','export PATH="'+bin+':'+path.dirname(process.execPath)+':/usr/local/bin:/usr/bin:/bin"')
   .replaceAll('/home/talk/repositories/talk2me-crm-stage',app)
   .replaceAll('/home/talk/crm-live/ops',ops)
@@ -128,7 +151,8 @@ function exercise(options,body){
   .replaceAll('/home/talk/crm-migration/production-runtime.env',runtime)
   .replaceAll("cwd:'/home/talk'","cwd:'"+root+"'")
   .replaceAll('https://github.com/SjlerAi/talk2me.git',src)
-  .replaceAll('https://crm.tk2m.co.za/api/','https://tk2m-driver-fixture.invalid/api/');
+  .replaceAll('https://crm.tk2m.co.za/api/','https://tk2m-driver-fixture.invalid/api/')
+  .replace(/const RECOVERY_HELPER_BLOB='[a-f0-9]{40}';/,"const RECOVERY_HELPER_BLOB='"+helperHash+"';");
  assert.doesNotMatch(driver,/\/home\/talk|https:\/\/github\.com|https:\/\/crm\.tk2m\.co\.za\/api\//);
  const driverPath=ops+'/deploy-tk2m-live';write(driverPath,driver,0o700);
  // Exercise actual poller + actual driver together. Simulated Passenger
@@ -185,6 +209,7 @@ try{
   assert.match(f.ok('dry-run'),/DRY_RUN_PASS/);assert.equal(f.head(),f.old);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(fs.readdirSync(f.backups).length,0);
   f.ok('run');assert.equal(f.head(),f.next);assert.equal(f.meta().commit,f.next);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_ACTIVATED');
   assert.equal(f.journal().backup.sha256.length,64);assert.equal(f.journal().sourceBackupSha256.length,64);
+  assert.equal(f.journal().recovery.sha256,f.journal().backup.sha256);assert.equal(f.journal().recovery.cleaned,true);
   assert.deepEqual(f.modes(),[0o600,0o775]);assert.match(f.no('finalize'),/worker proof/);
   f.activateWorker();f.ok('finalize');assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.receipt(),f.request+' '+f.next+' '+newBranch);f.no('run');f.no('rollback');
  });
@@ -249,5 +274,17 @@ try{
   assert.equal(f.receipt(),f.priorReceipt);assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');
   const again=f.runPoller();assert.equal(again.status,0,again.output);assert.match(again.output,/HOLD_ACK/);
  });
- console.log('TK2M_ACTUAL_DRIVER_ISOLATED_TRANSACTION_PASS '+count+' scenarios (real Git/locks/files, fixture DB/npm/network)');
+ for(const opts of [{noRecoveryHelper:true},{changedRecoveryHelper:true}])scenario('missing or changed recovery capability refuses before attempt',opts,f=>{
+  f.no('dry-run');assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.getState().migrationCalls,0);
+ });
+ for(const recoveryFault of ['digest','unclean','target','migration','changed-backup'])scenario('invalid isolated recovery receipt prevents mutation: '+recoveryFault,{migration:true},f=>{
+  f.setState({...f.getState(),recoveryFault});f.ok('dry-run');f.no('run');
+  assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt);
+  assert.equal(f.journal().sourceStarted,undefined);f.ok('rollback');
+ });
+ scenario('failed recovery rehearsal prevents adoption receipt replacement',{adopt:true},f=>{
+  f.setState({...f.getState(),recoveryFails:true});const marker=fs.statSync(f.app+'/tmp/restart.txt').mtimeMs;
+  f.no('adopt');assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.head(),f.old);assert.equal(fs.statSync(f.app+'/tmp/restart.txt').mtimeMs,marker);
+ });
+ console.log('TK2M_ACTUAL_DRIVER_ISOLATED_TRANSACTION_PASS '+count+' scenarios (real Git/locks/files, fixture DB/npm/network/recovery adapter)');
 }finally{process.umask(previousUmask)}
