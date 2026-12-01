@@ -1,0 +1,8 @@
+# TK2M Phase One: isolated Kloka database technology transfer
+
+Reference: accepted Kloka PR28, exact merge 067ab6bf04172547b9db4fcaf343abb697d0d7ea; hosted native proof on issue 21 comment 7301994173.
+This branch is based on actual TK2M native release 18a7017e88508f3a0ae551b7092cf858a39b9fb6, not production driver PR353. The Python source is the actual Kloka UAPI/MariaDB proof, ported to the talk account, with fixed new synthetic-only source and restore identities and expanded column-definition/type checks. The existing Kloka adapter tests run the port itself with disposable MariaDB, not a rewritten approximation.
+
+**Draft only; no deployment or production commissioning.** Existing .cpanel.yml, agent, application, production control and database credentials unchanged. No production recovery target (talk_crm_recovery / talk_crm_recover) is involved. The previously denied provisioning operation is not retried. Native driver integration and execution require verified current V3 authority, actual inventory digest, host support, reviewed existing native invocation/approval and no unresolved execution restriction. The digest deliberately refuses unapproved hosted inventory. This file does not offer a standalone runnable provisioning command. Synthetic fixtures are retained on failure or success; no automatic deletion or retry. No existing database contents accessed.
+
+The native entry point must use the existing driver and lock, validate the exact fixed request/ref and unchanged production HOLD and current worker before and after the test, then invoke the proof in an exclusive private test request directory. No release activation/restart. CI is preliminary only.
