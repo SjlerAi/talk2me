@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -136,6 +138,42 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     helper = ops / "tk2m-recovery-rehearsal-v2.py"
     helper.write_text(text)
     helper.chmod(0o700)
+
+    # Pure local fault tests of the exact adapted helper, not production SQL
+    # or host timing proof. The fixture subprocesses have no DB access.
+    module = runpy.run_path(str(helper))
+    runner = module["bounded_client"]
+    state = runner.__globals__
+    refusal = module["Refused"]
+    original_client = state["client"]
+    try:
+        with tempfile.TemporaryFile() as input_file:
+            state["PHASE_DEADLINE"] = time.monotonic() - 1
+            state["client"] = lambda: (_ for _ in ()).throw(AssertionError("expired phase spawned child"))
+            try:
+                runner(input_file, 10, True, "fixture refusal")
+                raise AssertionError("expired phase accepted")
+            except refusal as exc:
+                assert "phase deadline exhausted" in str(exc)
+            state["PHASE_DEADLINE"] = time.monotonic() + 30
+            state["client"] = lambda: [sys.executable, "-c", "import time; time.sleep(30)"]
+            started = time.monotonic()
+            try:
+                runner(input_file, 0.3, False, "fixture refusal")
+                raise AssertionError("timeout accepted")
+            except refusal as exc:
+                assert "command deadline exceeded" in str(exc), str(exc)
+            assert time.monotonic() - started < 5
+            state["client"] = lambda: [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 3000000); sys.stdout.flush()"]
+            try:
+                runner(input_file, 5, True, "fixture refusal")
+                raise AssertionError("oversized output accepted")
+            except refusal as exc:
+                assert "output exceeded bound" in str(exc), str(exc)
+    finally:
+        state["client"] = original_client
+        state["PHASE_DEADLINE"] = None
+    print("PASS Kloka bounded runner transfer: expired phase, timeout/reap, output cap", flush=True)
 
     def backup(name, content):
         p = backups / (name + ".sql.gz")

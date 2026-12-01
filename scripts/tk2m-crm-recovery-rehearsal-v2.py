@@ -18,6 +18,8 @@ import hashlib
 import json
 import os
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import sys
@@ -51,6 +53,12 @@ MAX_EXPANDED = 2 * 1024 * 1024 * 1024
 MAX_LINE = 32 * 1024 * 1024
 MAX_TABLES = 1000
 BASE_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
+# Within the existing driver's 900-second helper timeout, not a measured
+# provider/native-deployment budget. Keep 10 seconds for local termination and
+# private evidence; no timeout extension and no automatic retry on ambiguity.
+HELPER_PHASE_SECONDS = 890
+PHASE_DEADLINE = None
+MAX_QUERY_OUTPUT = 2 * 1024 * 1024
 
 
 class Refused(Exception):
@@ -60,6 +68,18 @@ class Refused(Exception):
 def require(ok, label):
     if not ok:
         raise Refused(label)
+
+
+def phase_timeout(seconds):
+    if PHASE_DEADLINE is None:
+        return seconds
+    left = PHASE_DEADLINE - time.monotonic()
+    require(left >= 1, "recovery phase deadline exhausted")
+    return min(seconds, left)
+
+
+def phase_check():
+    phase_timeout(1)
 
 
 def q(name):
@@ -80,6 +100,7 @@ def sha256(p):
     h = hashlib.sha256()
     with p.open("rb") as f:
         for block in iter(lambda: f.read(1024 * 1024), b""):
+            phase_check()
             h.update(block)
     return h.hexdigest()
 
@@ -109,12 +130,63 @@ def client():
             "--local-infile=0", "--skip-reconnect"]
 
 
+def bounded_client(input_file, timeout, capture, refusal):
+    # Adapt the accepted Kloka bounded database runner to a private input
+    # descriptor (the verified CRM dump can exceed the synthetic probe size).
+    # Never log command arguments, client output on failure, or SQL.
+    end = time.monotonic() + phase_timeout(timeout)
+    proc = None
+    data = bytearray()
+    try:
+        proc = subprocess.Popen(client(), stdin=input_file,
+                                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=BASE_ENV,
+                                start_new_session=True)
+        if capture:
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                while sel.get_map():
+                    left = end - time.monotonic()
+                    require(left > 0, "recovery database command deadline exceeded")
+                    for key, _ in sel.select(left):
+                        chunk = os.read(key.fd, 16384)
+                        if not chunk:
+                            sel.unregister(key.fileobj)
+                        else:
+                            data.extend(chunk)
+                            require(len(data) < MAX_QUERY_OUTPUT, "recovery database output exceeded bound")
+        left = end - time.monotonic()
+        require(left > 0, "recovery database command deadline exceeded")
+        require(proc.wait(timeout=left) == 0, refusal)
+        phase_check()
+        return bytes(data)
+    except BaseException as exc:
+        if proc is not None:
+            # The command's private process group is scoped to this attempt.
+            # Client termination is NOT proof that server SQL has stopped;
+            # the existing active marker keeps ambiguous imports quarantined.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                raise Refused("recovery client reap unverified; quarantine") from None
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise Refused("recovery database command deadline exceeded") from None
+        raise
+    finally:
+        if proc is not None and proc.stdout is not None:
+            proc.stdout.close()
+
+
 def query(sql, timeout=90):
-    result = subprocess.run(client(), input=sql.encode("utf-8"), stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=BASE_ENV, timeout=timeout)
-    require(result.returncode == 0 and len(result.stdout) < 2 * 1024 * 1024,
-            "recovery database query refused")
-    return result.stdout.decode("utf-8", errors="strict").strip()
+    with tempfile.TemporaryFile(dir=str(OPS)) as input_file:
+        input_file.write(sql.encode("utf-8"))
+        input_file.seek(0)
+        result = bounded_client(input_file, timeout, True, "recovery database query refused")
+    return result.decode("utf-8", errors="strict").strip()
 
 
 def isolation():
@@ -218,6 +290,8 @@ def tuples(data):
     def whitespace(offset):
         return SPACE.match(data, offset).end()
     while True:
+        if count % 1024 == 0:
+            phase_check()
         i = whitespace(i)
         require(data[i:i+1] == b"(", "unsupported INSERT tuple structure")
         i += 1
@@ -297,6 +371,7 @@ def inspect_dump(p, verified):
     p.seek(0)
     with gzip.GzipFile(fileobj=p, mode="rb") as f:
         while True:
+            phase_check()
             line = f.readline(MAX_LINE + 1)
             if not line:
                 break
@@ -399,6 +474,7 @@ def snapshot_backup(p, before, args, snapshot):
         h = hashlib.sha256()
         count = 0
         while True:
+            phase_check()
             chunk = source.read(1024 * 1024)
             if not chunk:
                 break
@@ -418,9 +494,7 @@ def import_dump(verified):
     # Execute only the exact validated statements in the private anonymous
     # descriptor, never the original unfiltered backup stream. No dump DROP.
     verified.seek(0)
-    result = subprocess.run(client(), stdin=verified, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=600, env=BASE_ENV)
-    require(result.returncode == 0, "isolated dump import failed")
+    bounded_client(verified, 600, False, "isolated dump import failed")
 
 
 def verify_definitions(definitions):
@@ -581,6 +655,8 @@ def rehearse040(data, baseline):
 
 
 def main():
+    global PHASE_DEADLINE
+    PHASE_DEADLINE = time.monotonic() + HELPER_PHASE_SECONDS
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", required=True)
     parser.add_argument("--release", required=True)
@@ -615,6 +691,7 @@ def main():
             # Durable mutation boundary. Failed, timed out or interrupted SQL
             # is NOT proof of ownership or completion. Keep the marker and
             # all remaining objects, never automatically DROP after failure.
+            phase_check()
             marker = OPS / "recovery-rehearsal.active"
             with marker.open("x", encoding="utf-8") as journal:
                 sync_ops()
@@ -640,6 +717,7 @@ def main():
                 objects = inventory()
                 wanted = set(expected) | (ADDED if mig is not None else set())
                 require(objects == wanted, "unexpected recovery objects; quarantine")
+                phase_check()
                 record_phase(journal, "cleanup_intent", a)
                 # Only after completely acknowledged import/rehearsal and
                 # exact inventory, under the same exclusive lock.
@@ -654,6 +732,7 @@ def main():
             # Preserve the immutable completed attempt evidence. A repeated
             # exact request is already guarded by the driver journal; the
             # helper's unique receipt also refuses exact standalone replay.
+            phase_check()
             receipt = OPS / ("recovery-rehearsal-" + a.request + ".jsonl")
             os.link(str(marker), str(receipt))
             marker.unlink()
