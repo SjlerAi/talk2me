@@ -171,6 +171,7 @@ function exercise(options,body){
   .replaceAll('/home/talk/crm-live',root+'/crm-live')
   .replaceAll('/home/talk/repositories/talk2me-crm-stage',app)
   .replaceAll('/home/talk/tk2m-crm-deploy-control',control)
+  .replaceAll('https://github.com/SjlerAi/talk2me.git',src)
   .replaceAll('/usr/sbin/cloudlinux-selector',bin+'/cloudlinux-selector')
   .replaceAll('https://crm.tk2m.co.za/api/','https://tk2m-driver-fixture.invalid/api/')
   .replace('kill -TERM "$current_pid"','exit 97 # real process signals forbidden in fixture');
@@ -291,6 +292,13 @@ try{
   assert.match(f.no('dry-run'),/dirty release control/);
   const r=f.runPoller();assert.notEqual(r.status,0,r.output);
   assert.match(r.output,/dirty release control/);assert.equal(f.head(),f.old);
+ });
+ scenario('foreign control origin refuses poller and driver before activation',{},f=>{
+  exec('git',['-C',f.control,'remote','set-url','origin',f.control+'/foreign-origin']);
+  assert.match(f.no('dry-run'),/unexpected control origin/);
+  const r=f.runPoller();assert.notEqual(r.status,0,r.output);assert.match(r.output,/unexpected control origin/);
+  assert.doesNotMatch(r.output,/HOLD_ACK|DEPLOY_PROVEN/);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');
+  assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.getState().migrationCalls,0);
  });
  scenario('source rollback remains unresolved until old worker verified',{},f=>{
   f.ok('run');f.activateWorker();

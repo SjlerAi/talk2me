@@ -123,8 +123,9 @@ function noUnresolved(){
  }
 }
 function freshControl(){
+ assert(cmd('git',['-C',CONTROL,'remote','get-url','--all','origin'])===ORIGIN,'unexpected control origin');
  const local=cmd('git',['-C',CONTROL,'rev-parse','HEAD']);
- const remote=cmd('git',['ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
+ const remote=cmd('git',['-C',CONTROL,'ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
  assert(shaOk(remote)&&local===remote,'release control changed; do not proceed from stale approval');
  assert(cmd('git',['-C',CONTROL,'status','--porcelain','--untracked-files=all'])==='','dirty release control checkout');
  return local;

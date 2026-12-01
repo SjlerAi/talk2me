@@ -24,7 +24,8 @@ const fixtureProgram=[
 "const refuse=()=>{save();process.exit(1)};",
 "if(cmd==='git'){if(a[0]!=='-C'||!a[1].startsWith(root+'/'))refuse();",
 " const committed=fs.readFileSync(root+'/committed-manifest.json'),blob=b=>crypto.createHash('sha1').update('blob '+b.length+'\\0').update(b).digest('hex');",
-" if(a[2]==='ls-remote'&&a[1]===root+'/control') output(s.control+'\\trefs/heads/deploy/tk2m-crm-control');",
+" if(a[2]==='remote'&&a[1]===root+'/control'&&a.slice(3).join(' ')==='get-url --all origin')output(s.origin);",
+ " else if(a[2]==='ls-remote'&&a[1]===root+'/control'&&a[3]===root+'/origin'&&a[4]==='refs/heads/deploy/tk2m-crm-control') output(s.control+'\\trefs/heads/deploy/tk2m-crm-control');",
 " else if(a[2]==='status') {if(!committed.equals(fs.readFileSync(root+'/control/deploy/tk2m-crm-live-control.json')))output(' M deploy/tk2m-crm-live-control.json');}",
 " else if(a[2]==='rev-parse'&&a[3]===s.control+':deploy/tk2m-crm-live-control.json')output(blob(committed));",
 " else if(a[2]==='hash-object')output(blob(fs.readFileSync(a.at(-1))));",
@@ -55,7 +56,7 @@ function exercise(scenario,options={}){
   const manifest={schema:1,action:options.hold?'hold':'deploy',environment:'tk2m-production',request_id:req,release_branch:branch,release_sha:next,expected_previous_sha:options.wrongBaseline?'d'.repeat(40):old,production_cutover:true,owner_approved:!options.unapproved};
   fs.writeFileSync(root+'/control/deploy/tk2m-crm-live-control.json',JSON.stringify(manifest));
   fs.writeFileSync(root+'/committed-manifest.json',JSON.stringify(manifest));
-  const initial={scenario,old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
+  const initial={scenario,origin:options.foreignOrigin?root+'/foreign-origin':root+'/origin',old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
   fs.writeFileSync(state,JSON.stringify(initial));
   fs.writeFileSync(ops+'/production-poller.lock','',{mode:0o600});
   fs.writeFileSync(ops+'/last-verified-release',(options.drift?oldReq+' '+'d'.repeat(40)+' '+oldBranch:oldReceipt)+'\n',{mode:0o600});
@@ -67,6 +68,7 @@ function exercise(scenario,options={}){
     .replaceAll('/home/talk/crm-live',root+'/crm-live')
     .replaceAll('/home/talk/repositories/talk2me-crm-stage',root+'/app')
     .replaceAll('/home/talk/tk2m-crm-deploy-control',root+'/control')
+    .replaceAll('https://github.com/SjlerAi/talk2me.git',root+'/origin')
     .replaceAll('/usr/sbin/cloudlinux-selector',bin+'/cloudlinux-selector')
     .replaceAll('https://crm.tk2m.co.za/','https://tk2m-fixture.invalid/')
     .replace('kill -TERM "$current_pid"','exit 97 # real process operation forbidden in QA');
@@ -88,6 +90,9 @@ let r=exercise('success',{replay:true});success(r);assert.equal(r.replay.status,
 r=exercise('restart-success');success(r);assert.ok(r.state.trace.includes('scoped-restart'));
 r=exercise('success',{hold:true,unapproved:true});assert.equal(r.status,0);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
 assert.equal(r.output.trim(),'TK2M_PRODUCTION_HOLD_ACK control='+control+' request='+req);
+ for(const o of [{foreignOrigin:true},{foreignOrigin:true,hold:true,unapproved:true}]){
+  const refused=exercise('success',o);noActivation(refused);assert.match(refused.output,/unexpected control origin/);assert.doesNotMatch(refused.output,/HOLD_ACK/);assert.deepEqual(refused.state.trace,[]);assert.equal(refused.receipt,oldReceipt);
+ }
 r=exercise('success',{hold:true,busy:true});assert.equal(r.status,0);assert.equal(r.output.trim(),'TK2M_PRODUCTION_POLLER_BUSY');assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);assert.doesNotMatch(r.output,/HOLD_ACK/);
 r=exercise('success',{busy:true});assert.equal(r.status,0);assert.equal(r.output.trim(),'TK2M_PRODUCTION_POLLER_BUSY');assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
 for(const c of ['legacy-driver','preflight-failure'])noActivation(exercise(c));

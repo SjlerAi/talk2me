@@ -12,6 +12,7 @@ DRIVER=/home/talk/crm-live/ops/deploy-tk2m-live
 APP=/home/talk/repositories/talk2me-crm-stage
 MANIFEST="$CONTROL/deploy/tk2m-crm-live-control.json"
 CONTROL_REF=refs/heads/deploy/tk2m-crm-control
+CONTROL_ORIGIN=https://github.com/SjlerAi/talk2me.git
 RELEASE_URL=https://crm.tk2m.co.za/api/release
 HEALTH_URL=https://crm.tk2m.co.za/api/health
 
@@ -25,11 +26,12 @@ if ! flock -n 8; then
   exit 0
 fi
 
+[[ "$(git -C "$CONTROL" remote get-url --all origin)" == "$CONTROL_ORIGIN" ]] || fail "unexpected control origin"
 [[ "$(git -C "$CONTROL" status --porcelain --untracked-files=all)" == "" ]] || fail "dirty release control checkout"
-head="$(timeout -k 5s 30s git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)"
+head="$(timeout -k 5s 30s git -C "$CONTROL" ls-remote "$CONTROL_ORIGIN" "$CONTROL_REF" | cut -f1)"
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || fail "GitHub control ref unavailable"
 if [[ "$(git -C "$CONTROL" rev-parse HEAD)" != "$head" ]]; then
-  timeout -k 5s 30s git -C "$CONTROL" fetch --quiet --no-tags origin "$CONTROL_REF"
+  timeout -k 5s 30s git -C "$CONTROL" fetch --quiet --no-tags "$CONTROL_ORIGIN" "$CONTROL_REF"
   [[ "$(git -C "$CONTROL" rev-parse FETCH_HEAD)" == "$head" ]] || fail "control SHA mismatch"
   git -C "$CONTROL" checkout --quiet --detach "$head"
 fi
@@ -66,7 +68,8 @@ console.log([m.action,m.release_branch,m.release_sha,m.request_id,
 JS
 )"
 read -r action branch sha request expected_previous <<< "$parsed"
-[[ "$(timeout -k 5s 30s git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)" == "$head" ]] || fail "release control changed during approval read"
+[[ "$(git -C "$CONTROL" remote get-url --all origin)" == "$CONTROL_ORIGIN" ]] || fail "unexpected control origin"
+[[ "$(timeout -k 5s 30s git -C "$CONTROL" ls-remote "$CONTROL_ORIGIN" "$CONTROL_REF" | cut -f1)" == "$head" ]] || fail "release control changed during approval read"
 if [[ "$action" == hold ]]; then
   # Explicitly distinguish a validated current HOLD from a busy/no-op.
   # This receipt confirms control acknowledgement, not hosted release proof.
