@@ -294,3 +294,113 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     assert db("SELECT id,label FROM customer_accounts ORDER BY id; SELECT * FROM clients ORDER BY id;", SOURCE) == before
     assert db("SELECT id FROM sentinel;", OTHER) == "77"
     print("TK2M_REAL_RESTRICTED_RECOVERY_REHEARSAL_PASS 11 scenarios synthetic MariaDB only", flush=True)
+
+
+# Kloka PR28 (067ab6bf) database lifecycle, transferred as a TEST ONLY.
+# This runs against the same disposable GitHub Actions MariaDB service.
+# No cPanel/UAPI/host connection or production deployment is exercised.
+def kloka_database_lifecycle_fixture():
+    source = "tk2m_kloka_source_qa"
+    recovery = "tk2m_kloka_restore_qa"
+    source_user = "tk2m_kloka_src_qa"
+    recovery_user = "tk2m_kloka_rec_qa"
+    pairs = ((source, source_user, "synthetic-kloka-source-fixture-only"),
+             (recovery, recovery_user, "synthetic-kloka-recovery-fixture-only"))
+    old_schemas = set(db("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA;").splitlines())
+    old_users = set(db("SELECT CONCAT(User,'@',Host) FROM mysql.user;").splitlines())
+    old_grants = db("SELECT * FROM mysql.db ORDER BY Host,Db,User;")
+    assert all(s not in old_schemas and u + "@localhost" not in old_users for s, u, _ in pairs)
+    assert db("SELECT id FROM sentinel;", OTHER) == "77"
+
+    def command(program, schema, user, password, options=()):
+        args = ["docker", "exec", "-i", "-e", "MYSQL_PWD=" + password, CID,
+                program, "--no-defaults", "-u" + user]
+        if program == "mariadb":
+            args += ["--batch", "--skip-column-names", "--raw", "--database=" + schema]
+        return args + list(options)
+
+    def query(pair, sql):
+        schema, user, password = pair
+        return run(command("mariadb", schema, user, password), sql.encode())
+
+    for schema, user, password in pairs:
+        db("CREATE DATABASE " + qi(schema) + ";")
+        db("CREATE USER '" + user + "'@'localhost' IDENTIFIED BY '" + password + "';")
+        db("GRANT SELECT, INSERT, UPDATE, CREATE, ALTER, INDEX, REFERENCES ON "
+           + scope(schema) + " TO '" + user + "'@'localhost';")
+        assert query((schema, user, password), "SELECT DATABASE(),CURRENT_USER();") == (
+            schema + "\t" + user + "@localhost\n").encode()
+        grants = query((schema, user, password), "SHOW GRANTS;").decode().splitlines()
+        assert len(grants) == 2 and any("GRANT USAGE ON *.*" in line for line in grants)
+        assert any("ON " + scope(schema) + " TO " in line for line in grants), grants
+        # Test effective isolation with a real read of the unrelated fixture.
+        denied = subprocess.run(command("mariadb", schema, user, password),
+                                input=("SELECT id FROM " + qi(OTHER) + ".sentinel;").encode(),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        assert denied.returncode != 0 and re.search(rb"ERROR (1044|1142)", denied.stderr)
+    print("PASS Kloka fixture: create two schemas, restricted identities, scoped grants and isolation", flush=True)
+
+    # Same table/row contract and additive correction as the accepted Kloka proof.
+    seed = (
+        "CREATE TABLE probe_customer(id INT PRIMARY KEY,label VARCHAR(32) NOT NULL) "
+        "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;"
+        "CREATE TABLE probe_line(id INT PRIMARY KEY,customer_id INT NOT NULL,KEY idx_customer(customer_id),"
+        "CONSTRAINT fk_probe_customer FOREIGN KEY(customer_id) REFERENCES probe_customer(id)) "
+        "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;"
+        "INSERT INTO probe_customer VALUES (1,'synthetic-a'),(2,'synthetic-b');"
+        "INSERT INTO probe_line VALUES (10,1),(20,2);")
+    read = ("SELECT id,label FROM probe_customer ORDER BY id;"
+            "SELECT id,customer_id FROM probe_line ORDER BY id;")
+    baseline = b"1\tsynthetic-a\n2\tsynthetic-b\n10\t1\n20\t2\n"
+    query(pairs[0], seed)
+    assert query(pairs[0], read) == baseline
+    assert query(pairs[1], "SHOW TABLES;") == b""
+
+    dump_bytes = run(command("mariadb-dump", *pairs[0], options=(
+        "--single-transaction", "--quick", "--compact", "--skip-extended-insert",
+        "--skip-set-charset", "--skip-tz-utc", "--skip-add-drop-table",
+        "--skip-triggers", "--skip-lock-tables", "--skip-add-locks",
+        "--skip-disable-keys", source)))
+    assert 0 < len(dump_bytes) <= 65536
+    assert not re.search(rb"(?im)^\s*(?:USE|CREATE DATABASE|DROP)\b", dump_bytes)
+    with tempfile.TemporaryDirectory(prefix="tk2m-kloka-proof-") as tmp:
+        backup_file = Path(tmp) / "mariadb-probe.sql"
+        with os.fdopen(os.open(backup_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            out.write(dump_bytes)
+            out.flush()
+            os.fsync(out.fileno())
+        persisted = backup_file.read_bytes()
+        assert backup_file.stat().st_mode & 0o777 == 0o600
+        assert persisted == dump_bytes
+        assert hashlib.sha256(persisted).digest() == hashlib.sha256(dump_bytes).digest()
+        run(command("mariadb", *pairs[1]), persisted)
+        assert query(pairs[1], read) == baseline and query(pairs[0], read) == baseline
+        print("PASS Kloka fixture: restricted backup, verified persisted bytes and isolated restoration", flush=True)
+
+        correction = ("ALTER TABLE probe_customer ADD COLUMN verified TINYINT NOT NULL DEFAULT 0;"
+                      "UPDATE probe_customer SET verified=1 WHERE id=1;")
+        checked = "SELECT id,label,verified FROM probe_customer ORDER BY id;"
+        result = b"1\tsynthetic-a\t1\n2\tsynthetic-b\t0\n"
+        query(pairs[1], correction)
+        assert query(pairs[1], checked) == result and query(pairs[1], read) == baseline
+        assert query(pairs[0], read) == baseline
+        assert query(pairs[0], "SHOW COLUMNS FROM probe_customer LIKE 'verified';") == b""
+        query(pairs[0], correction)
+        for pair in pairs:
+            assert query(pair, checked) == result and query(pair, read) == baseline
+            assert query(pair, "SHOW TABLES;") == b"probe_customer\nprobe_line\n"
+            assert query(pair, "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                         "WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME='fk_probe_customer';") == b"1\n"
+        assert set(db("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA;").splitlines()) == old_schemas | {source, recovery}
+        assert set(db("SELECT CONCAT(User,'@',Host) FROM mysql.user;").splitlines()) == old_users | {
+            source_user + "@localhost", recovery_user + "@localhost"}
+        assert db("SELECT * FROM mysql.db WHERE User NOT IN ('" + source_user + "','" + recovery_user
+                  + "') ORDER BY Host,Db,User;") == old_grants
+        assert db("SELECT id FROM sentinel;", OTHER) == "77"
+        print("PASS Kloka fixture: rehearse additive column correction, apply to source, preserve rows and neighboring inventory", flush=True)
+    # Both new schemas and users are confined to the disposable service and
+    # expire with the service. No real hosting resources or credentials used.
+    print("TK2M_KLOKA_DATABASE_LIFECYCLE_FIXTURE_PASS", flush=True)
+
+
+kloka_database_lifecycle_fixture()
