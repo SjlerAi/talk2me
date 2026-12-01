@@ -81,6 +81,11 @@ jobs:
           npm ls --omit=dev --all --json > /dev/null
           node -e "const assert=require('node:assert/strict');const lock=require('./package-lock.json');assert.equal(require('./node_modules/pdfjs-dist/package.json').version,lock.packages['node_modules/pdfjs-dist'].version);"
           node scripts/validate-account-intelligence-pdf.js
+      - name: Test direct Kloka database technology port with disposable MariaDB
+        env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: python3 scripts/qa-tk2m-kloka-native-db-proof.py
       - name: Prove migrations 039 and 040 and backup restoration using synthetic MariaDB only
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
