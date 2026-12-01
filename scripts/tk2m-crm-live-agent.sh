@@ -25,17 +25,30 @@ if ! flock -n 8; then
   exit 0
 fi
 
-head="$(git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)"
+[[ "$(git -C "$CONTROL" status --porcelain --untracked-files=all)" == "" ]] || fail "dirty release control checkout"
+head="$(timeout -k 5s 30s git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)"
 [[ "$head" =~ ^[a-f0-9]{40}$ ]] || fail "GitHub control ref unavailable"
 if [[ "$(git -C "$CONTROL" rev-parse HEAD)" != "$head" ]]; then
-  git -C "$CONTROL" fetch --quiet --no-tags origin "$CONTROL_REF"
+  timeout -k 5s 30s git -C "$CONTROL" fetch --quiet --no-tags origin "$CONTROL_REF"
   [[ "$(git -C "$CONTROL" rev-parse FETCH_HEAD)" == "$head" ]] || fail "control SHA mismatch"
   git -C "$CONTROL" checkout --quiet --detach "$head"
 fi
-[[ -f "$MANIFEST" ]] || fail "no separately approved production manifest"
-parsed="$(node - "$MANIFEST" <<'JS'
-const fs=require('node:fs');
-const m=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+[[ -f "$MANIFEST" && ! -L "$MANIFEST" && "$(realpath "$MANIFEST")" == "$MANIFEST" && "$(stat -c %h "$MANIFEST")" == 1 ]] || fail "no separately approved production manifest"
+[[ "$(git -C "$CONTROL" status --porcelain --untracked-files=all)" == "" ]] || fail "dirty release control checkout"
+blob="$(git -C "$CONTROL" rev-parse "$head:deploy/tk2m-crm-live-control.json")"
+[[ "$blob" =~ ^[a-f0-9]{40}$ && "$(git -C "$CONTROL" hash-object --no-filters "$MANIFEST")" == "$blob" ]] ||
+  fail "control manifest differs from approved blob"
+canonical="$(git -C "$CONTROL" show "$head:deploy/tk2m-crm-live-control.json" | python3 -c 'import sys,json
+def pairs(values):
+ d={}
+ for k,v in values:
+  if k in d: raise ValueError("duplicate")
+  d[k]=v
+ return d
+def bad(x): raise ValueError("nonfinite")
+print(json.dumps(json.load(sys.stdin,object_pairs_hook=pairs,parse_constant=bad)))')"
+parsed="$(node - "$canonical" <<'JS'
+const m=JSON.parse(process.argv[2]);
 const fail=t=>{console.error('Invalid TK2M production manifest: '+t);process.exit(2)};
 if(m.schema!==1||m.environment!=='tk2m-production'||m.production_cutover!==true)
   fail('production identity');
@@ -45,6 +58,7 @@ if(typeof m.release_branch!=='string'||!/^release\/tk2m-[a-zA-Z0-9._/-]+$/.test(
   fail('release branch');
 if(typeof m.release_sha!=='string'||!/^[a-f0-9]{40}$/.test(m.release_sha))fail('release SHA');
 if(m.action==='deploy' && m.owner_approved!==true)fail('owner approval');
+if(m.action==='hold' && m.owner_approved!==false)fail('HOLD owner approval');
 if(m.action==='deploy' && (typeof m.expected_previous_sha!=='string' ||
     !/^[a-f0-9]{40}$/.test(m.expected_previous_sha)))fail('previous SHA guard');
 console.log([m.action,m.release_branch,m.release_sha,m.request_id,
@@ -52,6 +66,7 @@ console.log([m.action,m.release_branch,m.release_sha,m.request_id,
 JS
 )"
 read -r action branch sha request expected_previous <<< "$parsed"
+[[ "$(timeout -k 5s 30s git -C "$CONTROL" ls-remote origin "$CONTROL_REF" | cut -f1)" == "$head" ]] || fail "release control changed during approval read"
 if [[ "$action" == hold ]]; then
   # Explicitly distinguish a validated current HOLD from a busy/no-op.
   # This receipt confirms control acknowledgement, not hosted release proof.
@@ -132,20 +147,32 @@ rollback_and_fail(){
   fi
   rollback_status="$("$DRIVER" "$branch" "$sha" "$request" status)" ||
     fail "rollback journal unavailable"
-  [[ "$rollback_status" == TK2M_DRIVER_V2_ROLLED_BACK &&
+  [[ ( "$rollback_status" == TK2M_DRIVER_V2_ROLLED_BACK || "$rollback_status" == TK2M_DRIVER_V2_SOURCE_RESTORED ) &&
      "$(git -C "$APP" rev-parse HEAD)" == "$expected_previous" &&
      "$(cat "$STATE/last-verified-release")" == "$last" ]] ||
     fail "rollback state/receipt not proven; incident review required"
   for trial in 1 2 3; do
     if prove_live "$expected_previous" "$last_branch" >/dev/null; then
+      if [[ "$rollback_status" == TK2M_DRIVER_V2_SOURCE_RESTORED ]]; then
+        "$DRIVER" "$branch" "$sha" "$request" rollback ||
+          fail "restored worker journal verification refused; incident review required"
+        [[ "$("$DRIVER" "$branch" "$sha" "$request" status)" == TK2M_DRIVER_V2_ROLLED_BACK ]] ||
+          fail "restored source is not terminal; incident review required"
+      fi
       fail "activation failed; previous release restored and hosted proof PASS; HOLD required"
     fi
     sleep 5
   done
-  /usr/sbin/cloudlinux-selector restart --json --interpreter nodejs --user talk --app-root "$APP" ||
+  timeout -k 5s 60s /usr/sbin/cloudlinux-selector restart --json --interpreter nodejs --user talk --app-root "$APP" ||
     fail "rollback worker restart refused; incident review required"
   for trial in 1 2 3 4 5 6; do
     if prove_live "$expected_previous" "$last_branch" >/dev/null; then
+      if [[ "$rollback_status" == TK2M_DRIVER_V2_SOURCE_RESTORED ]]; then
+        "$DRIVER" "$branch" "$sha" "$request" rollback ||
+          fail "restored worker journal verification refused; incident review required"
+        [[ "$("$DRIVER" "$branch" "$sha" "$request" status)" == TK2M_DRIVER_V2_ROLLED_BACK ]] ||
+          fail "restored source is not terminal; incident review required"
+      fi
       fail "activation failed; previous release restored and hosted proof PASS; HOLD required"
     fi
     sleep 5
@@ -189,9 +216,18 @@ finalize_candidate(){
 crm_worker_pids() {
   ps -eo pid=,args= | awk '$2=="lsnode:/home/talk/repositories/talk2me-crm-stage/" {print $1}'
 }
+worker_start(){
+  python3 -c 'import sys; print(open("/proc/"+sys.argv[1]+"/stat").read().rsplit(")",1)[1].split()[19])' "$1"
+}
 pre_deploy_pid="$(crm_worker_pids)"
 if [[ -n "$pre_deploy_pid" && ! "$pre_deploy_pid" =~ ^[0-9]+$ ]]; then
   fail "multiple or invalid CRM workers; refuse automatic process operation"
+fi
+
+pre_deploy_start=""
+if [[ -n "$pre_deploy_pid" ]]; then
+  pre_deploy_start="$(worker_start "$pre_deploy_pid")" || fail "original worker start identity unavailable"
+  [[ "$pre_deploy_start" =~ ^[0-9]+$ ]] || fail "invalid original worker start identity"
 fi
 
 # The paired v2 driver must durably record an attempt before any mutation.
@@ -217,7 +253,7 @@ done
 
 # The application-scoped CloudLinux restart is preferred and never targets
 # Zippy, UENT or the whole hosting account.
-/usr/sbin/cloudlinux-selector restart --json --interpreter nodejs --user talk --app-root "$APP" ||
+timeout -k 5s 60s /usr/sbin/cloudlinux-selector restart --json --interpreter nodejs --user talk --app-root "$APP" ||
   rollback_and_fail "scoped CloudLinux CRM restart refused"
 for trial in 1 2 3; do
   if prove_live "$sha" "$branch" "$baseline_boot" >/dev/null; then
@@ -236,7 +272,7 @@ if [[ -n "$pre_deploy_pid" && "$current_pid" == "$pre_deploy_pid" ]]; then
   actual_cwd="$(readlink "/proc/$current_pid/cwd" 2>/dev/null || true)"
   command="$(ps -o args= -p "$current_pid" | sed 's/[[:space:]]*$//')"
   [[ "$owner" == talk && "$actual_cwd" == "$APP" &&
-     "$command" == "lsnode:$APP/" ]] ||
+     "$command" == "lsnode:$APP/" && "$(worker_start "$current_pid")" == "$pre_deploy_start" ]] ||
     rollback_and_fail "CRM-only process identity was not proven; no signal sent"
   kill -TERM "$current_pid" || rollback_and_fail "scoped CRM worker restart signal failed"
   echo "TK2M_CRM_SCOPED_WORKER_RESTART old_pid=$current_pid"

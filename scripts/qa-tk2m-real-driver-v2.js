@@ -36,8 +36,7 @@ function exercise(options,body){
  write(src+'/server.js','// baseline\n');
  write(src+'/package.json',JSON.stringify({name:'tk2m-fixture',version:'1.0.0'}));
  write(src+'/package-lock.json',JSON.stringify({name:'tk2m-fixture',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'tk2m-fixture',version:'1.0.0'}}}));
- write(src+'/migrations/039_account_intelligence.sql','-- synthetic migration 039\n');
- write(src+'/migrations/040_account_intelligence_identity_decisions.sql','-- synthetic migration 040\n');
+ for(const name of ['039_account_intelligence.sql','040_account_intelligence_identity_decisions.sql'])write(src+'/migrations/'+name,fs.readFileSync(path.join(__dirname,'..','migrations',name)));
  write(src+'/scripts/migrate.js',[
   "const fs=require('node:fs'),p=process.env.QA_STATE;",
   "const s=JSON.parse(fs.readFileSync(p,'utf8'));",
@@ -195,7 +194,7 @@ function exercise(options,body){
  const activateWorker=()=>setState({...getState(),worker:next,boot:newBoot});
  const status=()=>ok('status');
  const journal=()=>JSON.parse(read(ops+'/release-journals-v2/'+request+'/journal.json'));
- body({old,next,app,ops,backups,request,priorReceipt,receipt,head,meta,modes,call,ok,no,status,journal,getState,setState,activateWorker,runPoller});
+ body({old,next,app,ops,backups,control,request,priorReceipt,receipt,head,meta,modes,call,ok,no,status,journal,getState,setState,activateWorker,runPoller});
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 }
 let count=0;
@@ -280,11 +279,27 @@ try{
  for(const recoveryFault of ['digest','unclean','target','migration','changed-backup'])scenario('invalid isolated recovery receipt prevents mutation: '+recoveryFault,{migration:true},f=>{
   f.setState({...f.getState(),recoveryFault});f.ok('dry-run');f.no('run');
   assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt);
-  assert.equal(f.journal().sourceStarted,undefined);f.ok('rollback');
+  assert.equal(f.journal().sourceStarted,undefined);assert.match(f.no('rollback'),/recovery attempt unresolved/);f.no('run');
  });
  scenario('failed recovery rehearsal prevents adoption receipt replacement',{adopt:true},f=>{
   f.setState({...f.getState(),recoveryFails:true});const marker=fs.statSync(f.app+'/tmp/restart.txt').mtimeMs;
   f.no('adopt');assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.head(),f.old);assert.equal(fs.statSync(f.app+'/tmp/restart.txt').mtimeMs,marker);
+ });
+ scenario('dirty committed control mismatch refuses before activation',{},f=>{
+  const file=f.control+'/deploy/tk2m-crm-live-control.json';
+  fs.appendFileSync(file,' ');
+  assert.match(f.no('dry-run'),/dirty release control/);
+  const r=f.runPoller();assert.notEqual(r.status,0,r.output);
+  assert.match(r.output,/dirty release control/);assert.equal(f.head(),f.old);
+ });
+ scenario('source rollback remains unresolved until old worker verified',{},f=>{
+  f.ok('run');f.activateWorker();
+  assert.match(f.ok('rollback'),/SOURCE_RESTORED/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_SOURCE_RESTORED');
+  assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);
+  f.no('run');f.setState({...f.getState(),worker:f.old,boot:oldBoot});
+  assert.match(f.ok('rollback'),/ROLLED_BACK/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');
  });
  console.log('TK2M_ACTUAL_DRIVER_ISOLATED_TRANSACTION_PASS '+count+' scenarios (real Git/locks/files, fixture DB/npm/network/recovery adapter)');
 }finally{process.umask(previousUmask)}

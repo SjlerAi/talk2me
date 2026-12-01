@@ -4,11 +4,15 @@
 This independently installed, pinned helper handles only the known table-only
 MariaDB dump format. Unsupported dump features or privileges fail closed.
 It imports into a separately commissioned empty schema, checks every table and
-row count, optionally rehearses the reviewed 040 DDL and ledger, then empties
-only the tables created by this attempt. No production connection is used.
+row count, optionally rehearses the reviewed 040 DDL and ledger, then cleans
+only after fully verified success; failed or ambiguous SQL is quarantined.
+No production connection is used.
 """
 import argparse
 import configparser
+import fcntl
+import tempfile
+import time
 import gzip
 import hashlib
 import json
@@ -66,7 +70,7 @@ def q(name):
 def file_identity(p, mode=None):
     s = p.lstat()
     require(stat.S_ISREG(s.st_mode) and not p.is_symlink()
-            and p.resolve() == p and s.st_uid == os.getuid(), "private file identity")
+            and p.resolve() == p and s.st_uid == os.getuid() and s.st_nlink == 1, "private file identity")
     if mode is not None:
         require(stat.S_IMODE(s.st_mode) == mode, "private file mode")
     return s
@@ -178,46 +182,111 @@ def count_rows(names):
     return result
 
 
+# Deliberately limited MariaDB table-only dump grammar. Unknown formats are
+# a compatibility refusal, not permission to run arbitrary backup SQL.
+IDENT = rb"\x60[A-Za-z0-9_]{1,64}\x60"
+WORD = rb"[A-Za-z0-9_]+"
+STRING = rb"'(?:[^'\\\r\n\x00]|\\[^\r\n\x00]|'')*'"
+NUMBER = rb"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+LITERAL = rb"(?:NULL|" + NUMBER + rb"|0x[0-9a-fA-F]+|[bB]'[01]+'|(?:_binary\s+)?" + STRING + rb")"
+VALUE = re.compile(LITERAL, re.I)
+SPACE = re.compile(rb"\s*")
+TYPE = (rb"(?:tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|"
+        rb"char|varchar|binary|varbinary|tinytext|text|mediumtext|longtext|tinyblob|blob|mediumblob|"
+        rb"longblob|date|datetime|timestamp|time|year|enum|set|json)"
+        rb"(?:\((?:\d+(?:,\s*\d+)?|" + STRING + rb"(?:,\s*" + STRING + rb")*)\))?")
+CURRENT = rb"current_timestamp(?:\(\d*\))?"
+ATTRIBUTE = (rb"(?:unsigned|zerofill|NOT NULL|NULL|AUTO_INCREMENT|CHARACTER SET " + WORD
+             + rb"|COLLATE " + WORD + rb"|DEFAULT (?:" + LITERAL + rb"|" + CURRENT
+             + rb")|ON UPDATE " + CURRENT + rb"|COMMENT " + STRING
+             + rb"|CHECK \(json_valid\(" + IDENT + rb"\)\))")
+COLUMN = re.compile(IDENT + rb"\s+" + TYPE + rb"(?:\s+" + ATTRIBUTE + rb")*", re.I)
+KEY_COLUMN = IDENT + rb"(?:\(\d+\))?(?:\s+(?:ASC|DESC))?"
+KEY_COLUMNS = rb"\(" + KEY_COLUMN + rb"(?:,\s*" + KEY_COLUMN + rb")*\)"
+KEY = re.compile(rb"(?:PRIMARY KEY|(?:UNIQUE )?KEY " + IDENT + rb") " + KEY_COLUMNS
+                 + rb"(?: USING BTREE)?", re.I)
+FK = re.compile(rb"CONSTRAINT " + IDENT + rb" FOREIGN KEY " + KEY_COLUMNS
+                + rb" REFERENCES " + IDENT + rb"\s*" + KEY_COLUMNS
+                + rb"(?: ON (?:DELETE|UPDATE) (?:RESTRICT|CASCADE|SET NULL|NO ACTION)){0,2}", re.I)
+OPTIONS = re.compile(rb"\) ENGINE=InnoDB(?: (?:AUTO_INCREMENT=\d+|DEFAULT CHARSET=" + WORD
+                     + rb"|COLLATE=" + WORD + rb"|ROW_FORMAT=(?:DYNAMIC|COMPACT|REDUNDANT|COMPRESSED)"
+                     + rb"|COMMENT=" + STRING + rb"))*;", re.I)
+
+
 def tuples(data):
-    # mysqldump extended INSERT syntax, single-line values. Count only the
-    # outer tuples, respecting quoted strings, escapes, and doubled quotes.
-    count, depth, quoted, need_tuple = 0, 0, 0, True
-    i = 0
-    while i < len(data):
-        c = data[i]
-        if quoted:
-            if c == 92:
-                i += 2
-                continue
-            if c == quoted:
-                if i + 1 < len(data) and data[i + 1] == c:
-                    i += 2
-                    continue
-                quoted = 0
-        elif depth:
-            if c in (39, 34):
-                quoted = c
-            elif c == 41:
-                depth = 0
-                need_tuple = False
-            elif c in (40, 59, 96, 35) or data[i:i+2] in (b"--", b"/*"):
-                raise Refused("unsupported INSERT expression")
-        elif c in b" \t":
-            pass
-        elif c == 40 and need_tuple:
-            count += 1
-            depth = 1
-        elif c == 44 and not need_tuple:
-            need_tuple = True
-        else:
-            raise Refused("unsupported INSERT tuple structure")
+    i, count = 0, 0
+    def whitespace(offset):
+        return SPACE.match(data, offset).end()
+    while True:
+        i = whitespace(i)
+        require(data[i:i+1] == b"(", "unsupported INSERT tuple structure")
         i += 1
-    require(count > 0 and depth == 0 and quoted == 0 and not need_tuple, "incomplete INSERT tuples")
-    return count
+        while True:
+            i = whitespace(i)
+            value = VALUE.match(data, i)
+            require(value is not None, "unsupported INSERT literal")
+            i = whitespace(value.end())
+            if data[i:i+1] == b")":
+                i += 1
+                count += 1
+                break
+            require(data[i:i+1] == b",", "unsupported INSERT literal separator")
+            i += 1
+        i = whitespace(i)
+        if i == len(data):
+            return count
+        require(data[i:i+1] == b",", "unsupported INSERT tuple separator")
+        i += 1
 
 
-def inspect_dump(p):
-    tables, referenced = {}, set()
+def validate_ddl(ddl):
+    lines = ddl.splitlines()
+    require(len(lines) >= 3 and OPTIONS.fullmatch(lines[-1]) is not None,
+            "unsupported table DDL options")
+    for n, line in enumerate(lines[1:-1]):
+        comma = n != len(lines[1:-1]) - 1
+        require(line.endswith(b",") == comma, "unsupported table DDL separator")
+        body = line[:-1] if comma else line
+        require(any(pattern.fullmatch(body) for pattern in (COLUMN, KEY, FK)),
+                "unsupported table DDL definition")
+
+
+def allowed_session(line):
+    # Only the known session-local mysqldump prologue/epilogue statements.
+    # Do not accept arbitrary SET assignments or executable expressions.
+    m = re.fullmatch(rb"/\*!(\d{5}) SET\s+([^;]+) \*/;", line, re.I)
+    if not m:
+        return False
+    version, value = m.groups()
+    value = re.sub(rb"\s*=\s*", b"=", value.strip()).upper()
+    value = re.sub(rb",\s*", b",", value)
+    exact = {
+        b"40101": {
+            b"@OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT",
+            b"@OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS",
+            b"@OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION",
+            b"NAMES UTF8MB4", b"NAMES UTF8",
+            b"@OLD_SQL_MODE=@@SQL_MODE,SQL_MODE='NO_AUTO_VALUE_ON_ZERO'",
+            b"SQL_MODE=@OLD_SQL_MODE",
+            b"CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT",
+            b"CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS",
+            b"COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION",
+            b"@SAVED_CS_CLIENT=@@CHARACTER_SET_CLIENT",
+            b"CHARACTER_SET_CLIENT=UTF8MB4", b"CHARACTER_SET_CLIENT=UTF8",
+            b"CHARACTER_SET_CLIENT=@SAVED_CS_CLIENT",
+        },
+        b"40103": {b"@OLD_TIME_ZONE=@@TIME_ZONE", b"TIME_ZONE='+00:00'",
+                   b"TIME_ZONE=@OLD_TIME_ZONE"},
+        b"40014": {b"@OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS,UNIQUE_CHECKS=0",
+                   b"@OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS,FOREIGN_KEY_CHECKS=0",
+                   b"UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS", b"FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS"},
+        b"40111": {b"@OLD_SQL_NOTES=@@SQL_NOTES,SQL_NOTES=0", b"SQL_NOTES=@OLD_SQL_NOTES"},
+    }
+    return value in exact.get(version, set())
+
+
+def inspect_dump(p, verified):
+    tables, definitions, referenced = {}, {}, set()
     ddl = None
     ddl_name = None
     insert_name = None
@@ -225,7 +294,8 @@ def inspect_dump(p):
     insert_bytes = 0
     expanded = 0
     header, completed = False, False
-    with gzip.open(p, "rb") as f:
+    p.seek(0)
+    with gzip.GzipFile(fileobj=p, mode="rb") as f:
         while True:
             line = f.readline(MAX_LINE + 1)
             if not line:
@@ -239,12 +309,11 @@ def inspect_dump(p):
                 ddl += b"\n" + line
                 require(len(ddl) <= 2 * 1024 * 1024, "table DDL limit")
                 if line.endswith(b";"):
-                    require(re.search(br"\)\s+ENGINE=InnoDB\b[^\r\n]*;\Z", ddl, re.I)
-                            and b";" not in ddl[:-1]
-                            and not re.search(br"\b(?:DATA\s+DIRECTORY|INDEX\s+DIRECTORY|TABLESPACE|DEFINER)\b", ddl, re.I)
-                            and not re.search(br"\x60\s*\.\s*\x60", ddl), "unsupported table DDL")
+                    validate_ddl(ddl)
                     require(ddl_name not in tables, "duplicate table DDL")
                     tables[ddl_name] = 0
+                    definitions[ddl_name] = ddl
+                    verified.write(ddl + b"\n")
                     ddl = None
                     ddl_name = None
                 continue
@@ -255,12 +324,14 @@ def inspect_dump(p):
                 require(insert_bytes <= MAX_LINE, "INSERT statement limit")
                 insert_chunks.append(line)
                 if line.endswith(b";"):
-                    tables[insert_name] += tuples(b" ".join(insert_chunks)[:-1])
+                    values = b"\n".join(insert_chunks)
+                    tables[insert_name] += tuples(values[:-1])
+                    verified.write(b"INSERT INTO " + q(insert_name).encode() + b" VALUES " + values + b"\n")
                     insert_name = None
                     insert_chunks = []
                     insert_bytes = 0
                 continue
-            if line.startswith(b"--"):
+            if line == b"--" or line.startswith(b"-- "):
                 if re.match(br"-- Host:.*Database:", line):
                     require(not header and re.search(br"Database:\s*" + SOURCE.encode() + br"\s*\Z", line),
                             "backup source schema header")
@@ -270,20 +341,20 @@ def inspect_dump(p):
                 continue
             require(not completed, "data after dump completion")
             if re.fullmatch(br"/\*M!999999\\- enable the sandbox mode \*/", line):
+                verified.write(line + b"\n")
                 continue
-            # Ordinary session settings emitted by mysqldump only. The
-            # restricted connection additionally denies global/server rights.
-            if re.fullmatch(br"/\*!\d{5}\s+SET\s+[^;]+\*/;", line, re.I):
-                require(not re.search(br"\b(?:GLOBAL|PERSIST|SQL_LOG_BIN|ROLE|PASSWORD)\b", line, re.I),
-                        "unsupported dump session setting")
+            if allowed_session(line):
+                verified.write(line + b"\n")
                 continue
             m = re.fullmatch(br"/\*!\d{5}\s+ALTER TABLE \x60([A-Za-z0-9_]{1,64})\x60 (?:DISABLE|ENABLE) KEYS \*/;", line, re.I)
             if m:
                 referenced.add(m[1].decode())
+                # InnoDB does not need DISABLE/ENABLE KEYS in the recovery copy.
                 continue
             m = re.fullmatch(br"(?:DROP TABLE IF EXISTS \x60([A-Za-z0-9_]{1,64})\x60|LOCK TABLES \x60([A-Za-z0-9_]{1,64})\x60 WRITE);", line, re.I)
             if m:
                 referenced.add((m[1] or m[2]).decode())
+                # Empty target required. Never execute DROP/LOCK from a dump.
                 continue
             if line == b"UNLOCK TABLES;":
                 continue
@@ -300,6 +371,7 @@ def inspect_dump(p):
                 values = m[2]
                 if values is not None and values.endswith(b";"):
                     tables[name] += tuples(values[:-1])
+                    verified.write(b"INSERT INTO " + q(name).encode() + b" VALUES " + values + b"\n")
                 else:
                     insert_name = name
                     insert_chunks = [values] if values is not None else []
@@ -308,23 +380,119 @@ def inspect_dump(p):
             raise Refused("unsupported table-only dump format")
     require(ddl is None and insert_name is None and header and completed and REQUIRED <= set(tables)
             and referenced <= set(tables), "dump table inventory incomplete")
-    return tables
+    verified.flush()
+    require(verified.tell() <= MAX_EXPANDED, "verified SQL stream exceeded bound")
+    verified.seek(0)
+    return tables, definitions
 
 
-def import_dump(p):
-    # No SQL/data output; no shell interpolation; client reconnect/local infile
-    # disabled. The private file is not copied outside the hosting account.
-    stream = subprocess.Popen(["/bin/gzip", "-dc", "--", str(p)], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=BASE_ENV)
+def snapshot_backup(p, before, args, snapshot):
+    # Private anonymous descriptor, never a named copy accessible via a
+    # replacement pathname. The verified compressed bytes are the input to
+    # BOTH inspection and execution. No customer rows enter a receipt.
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        opened = os.fstat(source.fileno())
+        require((opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_nlink)
+                == (before.st_dev, before.st_ino, args.size, before.st_mtime_ns, 1),
+                "backup identity changed before snapshot")
+        h = hashlib.sha256()
+        count = 0
+        while True:
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            count += len(chunk)
+            require(count <= args.size, "backup snapshot exceeded approved size")
+            h.update(chunk)
+            snapshot.write(chunk)
+        after = os.fstat(source.fileno())
+        require(count == args.size and h.hexdigest() == args.backup_sha256
+                and after.st_mtime_ns == opened.st_mtime_ns and after.st_size == count,
+                "exact backup digest")
+    snapshot.flush()
+    snapshot.seek(0)
+
+
+def import_dump(verified):
+    # Execute only the exact validated statements in the private anonymous
+    # descriptor, never the original unfiltered backup stream. No dump DROP.
+    verified.seek(0)
+    result = subprocess.run(client(), stdin=verified, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=600, env=BASE_ENV)
+    require(result.returncode == 0, "isolated dump import failed")
+
+
+def verify_definitions(definitions):
+    for name, expected in definitions.items():
+        raw = query("SHOW CREATE TABLE " + q(name) + ";")
+        fields = raw.split("\t", 1)
+        require(len(fields) == 2 and fields[0] == name, "restored table definition missing")
+        actual = b"\n".join(line.strip() for line in fields[1].encode("utf-8").splitlines()) + b";"
+        expected = expected.replace(b"CREATE TABLE IF NOT EXISTS ", b"CREATE TABLE ", 1)
+        require(actual == expected, "restored table definition differs from backup")
+
+
+def content_checksums(names):
+    if not names:
+        return {}
+    result = {}
+    rows = query("CHECKSUM TABLE " + ",".join(q(n) for n in sorted(names)) + " EXTENDED;", timeout=180)
+    for row in rows.splitlines():
+        name, checksum = row.split("\t")
+        require(name.startswith(RECOVERY + ".") and name[len(RECOVERY)+1:] in names
+                and checksum.isdecimal(), "recovery content checksum unavailable")
+        result[name[len(RECOVERY)+1:]] = checksum
+    require(set(result) == set(names), "recovery content checksum incomplete")
+    return result
+
+
+def recovery_lock():
+    # All helper entrypoints share this private account-local lock. A
+    # retained incident marker prevents later runs even after process exit.
+    p = OPS / "recovery-rehearsal.lock"
+    fd = os.open(str(p), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        result = subprocess.run(client(), stdin=stream.stdout, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=600, env=BASE_ENV)
-        stream.stdout.close()
-        require(stream.wait(timeout=30) == 0 and result.returncode == 0, "isolated dump import failed")
+        st = os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+                and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600,
+                "recovery lock identity")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("recovery rehearsal already running")
+        require(not os.path.lexists(str(OPS / "recovery-rehearsal.active")),
+                "unresolved recovery attempt; quarantine and reconcile")
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def sync_ops():
+    fd = os.open(str(OPS), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
     finally:
-        if stream.poll() is None:
-            stream.kill()
-            stream.wait()
+        os.close(fd)
+
+
+def record_phase(journal, stage, args):
+    value = {"stage": stage, "request": args.request, "release": args.release,
+             "backupSha256": args.backup_sha256, "size": args.size,
+             "time": int(time.time())}
+    journal.write(json.dumps(value, sort_keys=True) + "\n")
+    journal.flush()
+    os.fsync(journal.fileno())
+
+
+def other_sessions():
+    # MariaDB exposes this account's own sessions without PROCESS privilege.
+    # External account administrators must separately guarantee sole target
+    # ownership; this is not a global server-wide exclusivity assertion.
+    count = query("SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+                  "WHERE USER=SUBSTRING_INDEX(CURRENT_USER(),'@',1) AND ID<>CONNECTION_ID();")
+    require(count == "0", "other recovery connection active; quarantine")
 
 
 def migration_plan(args):
@@ -335,23 +503,71 @@ def migration_plan(args):
     expected = OPS / "release-journals-v2" / args.request / "candidate" / "migrations" / M040
     require(p == expected and p.resolve() == p, "migration staging identity")
     file_identity(p)
-    require(sha256(p) == H040, "migration rehearsal digest mismatch")
-    return p
+    with p.open("rb") as f:
+        data = f.read(1024 * 1024 + 1)
+    require(len(data) <= 1024 * 1024 and hashlib.sha256(data).hexdigest() == H040,
+            "migration rehearsal digest mismatch")
+    return data
 
 
-def rehearse040(p, baseline):
+def verify_040_shape():
+    names = {
+        "account_intelligence_identity_decisions":
+            "decision_key source_account crm_account_id source_document_id decision current_identity_json supplier_identity_json result_identity_json reason decided_by decided_at",
+        "account_intelligence_identity_history":
+            "id account_id entity_type entity_id source_reference verified_by before_json after_json old_phone new_phone verified_at",
+        "account_intelligence_identity_import_proposals":
+            "proposal_key account_id client_id original_source_row_id latest_source_row_id source_signature current_json proposed_json decision reason decided_by decided_at result_json first_seen last_seen",
+        "account_intelligence_communication_reviews":
+            "source_account billing_month identity_revision approved_by reason approved_at draft_saved_at",
+    }
+    keys = {
+        "account_intelligence_identity_decisions": {
+            "PRIMARY": "decision_key", "idx_ai_identity_decision_account": "crm_account_id decided_at",
+            "idx_ai_identity_decision_source": "source_account decided_at"},
+        "account_intelligence_identity_history": {
+            "PRIMARY": "id", "idx_ai_history_entity": "entity_type entity_id id",
+            "idx_ai_history_account": "account_id id", "idx_ai_history_source": "source_reference id",
+            "idx_ai_history_old_phone": "old_phone entity_type"},
+        "account_intelligence_identity_import_proposals": {
+            "PRIMARY": "proposal_key", "idx_ai_import_review_queue": "decision last_seen",
+            "idx_ai_import_review_account": "account_id decision"},
+        "account_intelligence_communication_reviews": {"PRIMARY": "source_account billing_month identity_revision"},
+    }
+    for table, expected in names.items():
+        cols = query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                     "AND TABLE_NAME='" + table + "' ORDER BY ORDINAL_POSITION;").splitlines()
+        require(cols == expected.split(), "040 ordered column identities differ")
+        seen = {}
+        rows = query("SELECT INDEX_NAME,COLUMN_NAME,NON_UNIQUE FROM information_schema.STATISTICS "
+                     "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + table +
+                     "' ORDER BY INDEX_NAME,SEQ_IN_INDEX;")
+        for row in rows.splitlines():
+            index, col, nonunique = row.split("\t")
+            require(nonunique == ("0" if index == "PRIMARY" else "1"), "040 index uniqueness differs")
+            seen.setdefault(index, []).append(col)
+        require(seen == {k: v.split() for k, v in keys[table].items()}, "040 key definitions differ")
+
+
+def rehearse040(data, baseline):
     require(PRIOR <= set(baseline), "039 prerequisite tables absent from restored backup")
     require(query("SELECT checksum FROM schema_migrations WHERE migration_name='" + M039 + "';") == H039,
             "restored 039 ledger mismatch")
     previous = query("SELECT checksum FROM schema_migrations WHERE migration_name='" + M040 + "';")
     if previous:
         require(previous == H040 and ADDED <= set(baseline), "restored 040 ledger or schema mismatch")
+        verify_040_shape()
         return {"file": M040, "sha256": H040, "status": "already_applied"}
     require(not ADDED.intersection(baseline), "partial unrecorded migration in restored backup")
+    old_checksums = content_checksums(set(baseline) - {"schema_migrations"})
     # This exact previously reviewed additive SQL is pinned by digest; no
     # generic SQL runner and no live DB identity are used.
-    query(p.read_text(encoding="utf-8"), timeout=180)
+    require(hashlib.sha256(data).hexdigest() == H040, "migration rehearsal digest mismatch")
+    query(data.decode("utf-8", errors="strict"), timeout=180)
     require(inventory() == set(baseline) | ADDED, "rehearsed migration table inventory")
+    verify_040_shape()
+    require(content_checksums(set(baseline) - {"schema_migrations"}) == old_checksums,
+            "rehearsed migration changed existing table content")
     counts = count_rows(set(baseline) | ADDED)
     require(all(counts[n] == baseline[n] for n in baseline)
             and all(counts[n] == 0 for n in ADDED), "rehearsed migration data preservation")
@@ -359,6 +575,8 @@ def rehearse040(p, baseline):
           + M040 + "','" + H040 + "','isolated-rehearsal');")
     require(query("SELECT checksum FROM schema_migrations WHERE migration_name='" + M040 + "';") == H040,
             "rehearsed migration ledger readback")
+    require(count_rows({"schema_migrations"})["schema_migrations"] == baseline["schema_migrations"] + 1,
+            "migration ledger count differs")
     return {"file": M040, "sha256": H040, "status": "applied"}
 
 
@@ -377,43 +595,71 @@ def main():
             and bool(re.fullmatch(r"[A-Za-z0-9_.-]+\.sql\.gz", a.backup))
             and ".." not in a.backup and bool(HEX.fullmatch(a.backup_sha256))
             and 0 < a.size <= MAX_COMPRESSED, "rehearsal argument identity")
-    require(BACKUPS.resolve() == BACKUPS, "backup root identity")
-    p = BACKUPS / a.backup
-    before = file_identity(p, 0o600)
-    require(before.st_size == a.size and sha256(p) == a.backup_sha256, "exact backup digest")
-    mig = migration_plan(a)
-    expected = inspect_dump(p)
-    require(sha256(p) == a.backup_sha256, "backup changed during inspection")
-    isolation()
-    require(not inventory(), "recovery schema not empty; no cleanup or overwrite authorized")
-    # If import/rehearsal fails, only objects from this known attempt may be
-    # removed. Unexpected objects or cleanup failure quarantine the schema.
-    attempted = False
-    migration = None
+    os.umask(0o077)
+    verify_config()
+    lock = recovery_lock()
     try:
-        attempted = True
-        import_dump(p)
-        require(inventory() == set(expected), "restored schema inventory mismatch")
-        require(count_rows(set(expected)) == expected, "restored row counts differ from backup")
-        if mig is not None:
-            migration = rehearse040(mig, expected)
-        after = file_identity(p, 0o600)
-        require(after.st_ino == before.st_ino and after.st_dev == before.st_dev
-                and after.st_mtime_ns == before.st_mtime_ns and after.st_size == a.size
-                and sha256(p) == a.backup_sha256, "backup identity changed during rehearsal")
-    finally:
-        if attempted:
-            try:
+        require(BACKUPS.resolve() == BACKUPS, "backup root identity")
+        require(not os.path.lexists(str(OPS / ("recovery-rehearsal-" + a.request + ".jsonl"))),
+                "recovery request already completed; no replay")
+        p = BACKUPS / a.backup
+        before = file_identity(p, 0o600)
+        require(before.st_size == a.size, "exact backup digest")
+        mig = migration_plan(a)
+        with tempfile.TemporaryFile(dir=str(OPS)) as snapshot, tempfile.TemporaryFile(dir=str(OPS)) as verified:
+            snapshot_backup(p, before, a, snapshot)
+            expected, definitions = inspect_dump(snapshot, verified)
+            isolation()
+            other_sessions()
+            require(not inventory(), "recovery schema not empty; no cleanup or overwrite authorized")
+            # Durable mutation boundary. Failed, timed out or interrupted SQL
+            # is NOT proof of ownership or completion. Keep the marker and
+            # all remaining objects, never automatically DROP after failure.
+            marker = OPS / "recovery-rehearsal.active"
+            with marker.open("x", encoding="utf-8") as journal:
+                sync_ops()
+                record_phase(journal, "import_intent", a)
                 isolation()
+                other_sessions()
+                require(not inventory(), "recovery schema changed before import")
+                import_dump(verified)
+                require(inventory() == set(expected), "restored schema inventory mismatch")
+                require(count_rows(set(expected)) == expected, "restored row counts differ from backup")
+                verify_definitions(definitions)
+                record_phase(journal, "import_verified", a)
+                migration = None
+                if mig is not None:
+                    record_phase(journal, "migration_intent", a)
+                    migration = rehearse040(mig, expected)
+                after = file_identity(p, 0o600)
+                require(after.st_ino == before.st_ino and after.st_dev == before.st_dev
+                        and after.st_mtime_ns == before.st_mtime_ns and after.st_size == a.size
+                        and sha256(p) == a.backup_sha256, "backup identity changed during rehearsal")
+                isolation()
+                other_sessions()
                 objects = inventory()
-                require(objects <= set(expected) | (ADDED if mig is not None else set()),
-                        "unexpected recovery objects; quarantine")
-                if objects:
-                    query("SET FOREIGN_KEY_CHECKS=0; DROP TABLE " + ",".join(q(n) for n in sorted(objects))
-                          + "; SET FOREIGN_KEY_CHECKS=1;", timeout=180)
+                wanted = set(expected) | (ADDED if mig is not None else set())
+                require(objects == wanted, "unexpected recovery objects; quarantine")
+                record_phase(journal, "cleanup_intent", a)
+                # Only after completely acknowledged import/rehearsal and
+                # exact inventory, under the same exclusive lock.
+                isolation()
+                other_sessions()
+                require(inventory() == wanted, "recovery changed at cleanup boundary")
+                query("SET FOREIGN_KEY_CHECKS=0; DROP TABLE " + ",".join(q(n) for n in sorted(objects))
+                      + "; SET FOREIGN_KEY_CHECKS=1;", timeout=180)
                 require(not inventory(), "recovery cleanup incomplete")
-            except Exception:
-                raise Refused("recovery cleanup not verified; quarantine and reconcile")
+                other_sessions()
+                record_phase(journal, "cleanup_verified", a)
+            # Preserve the immutable completed attempt evidence. A repeated
+            # exact request is already guarded by the driver journal; the
+            # helper's unique receipt also refuses exact standalone replay.
+            receipt = OPS / ("recovery-rehearsal-" + a.request + ".jsonl")
+            os.link(str(marker), str(receipt))
+            marker.unlink()
+            sync_ops()
+    finally:
+        os.close(lock)
     print("TK2M_RECOVERY_REHEARSAL_PASS " + json.dumps({
         "request": a.request, "release": a.release, "backup": a.backup,
         "sha256": a.backup_sha256, "size": a.size, "source": SOURCE, "recovery": RECOVERY,

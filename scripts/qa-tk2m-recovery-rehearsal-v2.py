@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the real recovery helper using ONLY the existing disposable CI MariaDB."""
 import gzip
+import fcntl
 import hashlib
 import json
 import os
@@ -142,12 +143,12 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         p.chmod(0o600)
         return p
 
-    def attempt(p, *, expected=None, migration=False, bad_hash=False):
-        args = [sys.executable, str(helper), "--request", REQUEST, "--release", RELEASE,
+    def attempt(p, *, expected=None, migration=False, bad_hash=False, request=REQUEST):
+        args = [sys.executable, str(helper), "--request", request, "--release", RELEASE,
                 "--backup", p.name, "--backup-sha256", "f"*64 if bad_hash else digest(p),
                 "--size", str(p.stat().st_size)]
         if migration:
-            staged = ops / "release-journals-v2" / REQUEST / "candidate" / "migrations" / M040
+            staged = ops / "release-journals-v2" / request / "candidate" / "migrations" / M040
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "migrations" / M040, staged)
             args += ["--migration-file", str(staged), "--migration-sha", H040]
@@ -160,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         prefix = "TK2M_RECOVERY_REHEARSAL_PASS "
         assert r.stdout.startswith(prefix)
         v = json.loads(r.stdout[len(prefix):])
-        assert v["request"] == REQUEST and v["release"] == RELEASE
+        assert v["request"] == request and v["release"] == RELEASE
         assert v["sha256"] == digest(p) and v["size"] == p.stat().st_size
         assert v["source"] == SOURCE and v["recovery"] == TARGET
         assert v["rowCountsVerified"] and v["cleaned"] and v["tableCount"] == 10
@@ -172,41 +173,50 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     empty()
     print("PASS exact restricted MariaDB backup restore, all table row counts, cleanup", flush=True)
 
-    v = attempt(p, migration=True)
+    attempt(p, expected="recovery request already completed")
+    v = attempt(p, migration=True, request=REQUEST + "-migration")
     assert v["migration"] == {"file": M040, "sha256": H040, "status": "applied"}
     empty()
     print("PASS exact 040 additive DDL and ledger rehearsal on isolated restored fixture", flush=True)
 
-    attempt(p, expected="exact backup digest", bad_hash=True)
+    attempt(p, expected="exact backup digest", bad_hash=True, request=REQUEST + "-digest")
     empty()
     print("PASS wrong backup digest refused before import", flush=True)
 
     db("CREATE TABLE retained_fixture(id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO retained_fixture VALUES (9);", TARGET)
-    attempt(p, expected="recovery schema not empty")
+    attempt(p, expected="recovery schema not empty", request=REQUEST + "-nonempty")
     assert db("SELECT id FROM retained_fixture;", TARGET) == "9"
     db("DROP TABLE retained_fixture;", TARGET)
     print("PASS nonempty recovery target retained and refused", flush=True)
 
     grant("SELECT", OTHER)
-    attempt(p, expected="non-exclusive recovery grant")
+    attempt(p, expected="non-exclusive recovery grant", request=REQUEST + "-foreign")
     empty()
     db("REVOKE SELECT ON " + scope(OTHER) + " FROM '" + USER + "'@'localhost';")
     print("PASS unrelated schema privilege refused before import", flush=True)
 
     unsupported = dump.replace(b"-- Dump completed", b"USE " + SOURCE.encode() + b";\n-- Dump completed", 1)
-    attempt(backup("unsupported", unsupported), expected="unsupported table-only dump format")
+    attempt(backup("unsupported", unsupported), expected="unsupported table-only dump format", request=REQUEST + "-unsupported")
     empty()
     print("PASS cross-schema dump directive refused before import", flush=True)
 
-    # Valid dump grammar but deliberate duplicate-key error during actual
-    # import; cleanup must remove only the known attempt's recovery tables.
+    # A concurrent cooperating entry refuses before touching the target.
+    with (ops / "recovery-rehearsal.lock").open("r+b") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        attempt(p, expected="recovery rehearsal already running", request=REQUEST + "-overlap")
+    empty()
+    # Valid grammar but deliberate duplicate-key failure: retain and quarantine,
+    # never assume partial import or a timed-out server operation is settled.
     duplicate = dump.replace(b"-- Dump completed",
                              b"INSERT INTO \x60customer_accounts\x60 VALUES (1,'duplicate');\n-- Dump completed", 1)
-    attempt(backup("partial-failure", duplicate), expected="isolated dump import failed")
-    empty()
-    print("PASS actual failed import cleans known isolated tables", flush=True)
+    attempt(backup("partial-failure", duplicate), expected="isolated dump import failed", request=REQUEST + "-partial")
+    assert (ops / "recovery-rehearsal.active").is_file()
+    retained = db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='" + TARGET + "';")
+    assert int(retained) > 0
+    attempt(p, expected="unresolved recovery attempt", request=REQUEST + "-later")
+    assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='" + TARGET + "';") == retained
+    print("PASS actual failed import retained and quarantined; later attempt refused", flush=True)
 
     assert db("SELECT id,label FROM customer_accounts ORDER BY id; SELECT * FROM clients ORDER BY id;", SOURCE) == before
     assert db("SELECT id FROM sentinel;", OTHER) == "77"
-    empty()
-    print("TK2M_REAL_RESTRICTED_RECOVERY_REHEARSAL_PASS 7 scenarios synthetic MariaDB only", flush=True)
+    print("TK2M_REAL_RESTRICTED_RECOVERY_REHEARSAL_PASS 9 scenarios synthetic MariaDB only", flush=True)

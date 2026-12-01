@@ -14,7 +14,7 @@ const oldReceipt=oldReq+' '+old+' '+oldBranch;
 const newReceipt=req+' '+next+' '+branch;
 const fixtureProgram=[
 "#!/usr/bin/env node",
-"const fs=require('node:fs'),path=require('node:path');",
+"const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');",
 "const file=process.env.QA_STATE, root=process.env.QA_ROOT;",
 "const s=JSON.parse(fs.readFileSync(file,'utf8'));",
 "const cmd=path.basename(process.argv[1]), a=process.argv.slice(2);",
@@ -23,7 +23,12 @@ const fixtureProgram=[
 "const output=t=>console.log(t);",
 "const refuse=()=>{save();process.exit(1)};",
 "if(cmd==='git'){if(a[0]!=='-C'||!a[1].startsWith(root+'/'))refuse();",
+" const committed=fs.readFileSync(root+'/committed-manifest.json'),blob=b=>crypto.createHash('sha1').update('blob '+b.length+'\\0').update(b).digest('hex');",
 " if(a[2]==='ls-remote'&&a[1]===root+'/control') output(s.control+'\\trefs/heads/deploy/tk2m-crm-control');",
+" else if(a[2]==='status') {if(!committed.equals(fs.readFileSync(root+'/control/deploy/tk2m-crm-live-control.json')))output(' M deploy/tk2m-crm-live-control.json');}",
+" else if(a[2]==='rev-parse'&&a[3]===s.control+':deploy/tk2m-crm-live-control.json')output(blob(committed));",
+" else if(a[2]==='hash-object')output(blob(fs.readFileSync(a.at(-1))));",
+" else if(a[2]==='show'&&a[3]===s.control+':deploy/tk2m-crm-live-control.json')process.stdout.write(committed);",
 " else if(a[2]==='rev-parse'&&a[3]==='HEAD') output(a[1]===root+'/control'?s.control:s.current); else refuse();",
 "}else if(cmd==='curl'){const url=a.at(-1);if(url==='https://tk2m-fixture.invalid/api/release'){s.trace.push('release:'+s.worker);save();output(JSON.stringify({commit:s.current,workerBootCommit:s.worker,workerBootTime:s.boot,sourceBranch:s.sourceBranch,environment:'production',productionCutover:true,stagingOnly:false}));}",
 " else if(url==='https://tk2m-fixture.invalid/api/health'){s.trace.push('health:'+s.healthy);save();output(JSON.stringify({environment:'production',status:s.healthy?'ok':'error',database:s.healthy?'connected':'disconnected'}));}else refuse();",
@@ -49,6 +54,7 @@ function exercise(scenario,options={}){
   fs.writeFileSync(root+'/crm-live/PRODUCTION_ACTIVE','synthetic QA\n');
   const manifest={schema:1,action:options.hold?'hold':'deploy',environment:'tk2m-production',request_id:req,release_branch:branch,release_sha:next,expected_previous_sha:options.wrongBaseline?'d'.repeat(40):old,production_cutover:true,owner_approved:!options.unapproved};
   fs.writeFileSync(root+'/control/deploy/tk2m-crm-live-control.json',JSON.stringify(manifest));
+  fs.writeFileSync(root+'/committed-manifest.json',JSON.stringify(manifest));
   const initial={scenario,old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
   fs.writeFileSync(state,JSON.stringify(initial));
   fs.writeFileSync(ops+'/production-poller.lock','',{mode:0o600});

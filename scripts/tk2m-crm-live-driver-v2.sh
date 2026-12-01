@@ -122,22 +122,49 @@ function noUnresolved(){
   assert(['COMMITTED','ROLLED_BACK','ADOPTED'].includes(j.state),'unresolved prior release journal');
  }
 }
-function manifest(){
- const manifestPath=path.join(CONTROL,'deploy/tk2m-crm-live-control.json');
- dir(CONTROL);regular(manifestPath);const m=json(manifestPath);
- assert(m.schema===1&&m.environment==='tk2m-production'&&m.production_cutover===true&&
-  m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
- return m;
-}
 function freshControl(){
  const local=cmd('git',['-C',CONTROL,'rev-parse','HEAD']);
  const remote=cmd('git',['ls-remote',ORIGIN,'refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
  assert(shaOk(remote)&&local===remote,'release control changed; do not proceed from stale approval');
+ assert(cmd('git',['-C',CONTROL,'status','--porcelain','--untracked-files=all'])==='','dirty release control checkout');
+ return local;
 }
-function approval(){
- freshControl();
+function manifest(){
+ const local=freshControl(), rel='deploy/tk2m-crm-live-control.json';
+ const manifestPath=path.join(CONTROL,rel);
+ dir(CONTROL);const s=regular(manifestPath);
+ assert(s.nlink===1&&s.size>0&&s.size<=16384&&fs.realpathSync(manifestPath)===manifestPath,'control manifest file identity');
+ const bytes=fs.readFileSync(manifestPath);
+ const blob=crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+ assert(cmd('git',['-C',CONTROL,'rev-parse',local+':'+rel])===blob,'control manifest differs from approved blob');
+ const parser="import sys,json\n"
+   +"def pairs(values):\n d={}\n for k,v in values:\n  if k in d: raise ValueError('duplicate')\n  d[k]=v\n return d\n"
+   +"def bad(x): raise ValueError('nonfinite')\n"
+   +"print(json.dumps(json.load(sys.stdin,object_pairs_hook=pairs,parse_constant=bad)))";
+ const m=JSON.parse(cmd('python3',['-c',parser],{input:bytes}));
+ const fields=['schema','environment','production_cutover','action','owner_approved','request_id','release_sha','release_branch','expected_previous_sha'];
+ assert(m&&Object.getPrototypeOf(m)===Object.prototype&&fields.every(k=>Object.hasOwn(m,k))&&
+  Object.keys(m).every(k=>fields.includes(k)||['migration','adoption'].includes(k))&&
+  m.schema===1&&m.environment==='tk2m-production'&&m.production_cutover===true&&
+  m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
+ if(m.migration!==undefined){
+  const x=m.migration;
+  assert(x&&Object.keys(x).sort().join(',')==='file,owner_approved,sha256'&&
+   x.owner_approved===true&&typeof x.file==='string'&&/^\d{3}_[a-z0-9_]+\.sql$/.test(x.file)&&digestOk(x.sha256),'invalid migration approval');
+ }
+ if(m.adoption!==undefined){
+  const x=m.adoption;
+  assert(x&&Object.keys(x).sort().join(',')==='kind,owner_approved,previous_receipt_sha'&&
+   x.kind==='verified-manual-release'&&x.owner_approved===true&&shaOk(x.previous_receipt_sha),'invalid adoption approval');
+ }
+ assert(freshControl()===local,'release control changed during approval read');
+ m.controlCommit=local;
+ return m;
+}
+function approval(expected){
  const m=manifest();
- assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha,'release not authorised');
+ assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha&&!m.adoption,'release not authorised');
+ if(expected)assert(m.controlCommit===expected,'exact release approval changed; do not proceed');
  return m;
 }
 function previous(){
@@ -273,7 +300,7 @@ function plan(m,prior){
  }else assert(!m.migration,'unexpected migration approval without source change');
  const depChange=changes.some(x=>['package.json','package-lock.json'].includes(x[1]));
  const dep=dir(DEPS);
- return {prior,boot,oldMeta,modes,changes,migration,depChange,depMode:dep.mode&511,depGid:dep.gid,
+ return {prior,boot,oldMeta,modes,changes,migration,controlCommit:m.controlCommit,depChange,depMode:dep.mode&511,depGid:dep.gid,
   trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
 }
 function stage(d,p){
@@ -321,7 +348,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='f1e6abcb727e73e0a3ba07be79e24d760428cfd9';
+const RECOVERY_HELPER_BLOB='9e6ac7a053957d76b0f42c17d83ab8dfb1c5aa09';
 function recoveryCapability(){
  const helper=path.join(OPS,'tk2m-recovery-rehearsal-v2.py');
  assert(exists(helper)&&exists(path.join(OPS,'recovery-db.cnf')),'commissioned recovery capability missing');
@@ -399,7 +426,7 @@ function adopt(){
  const m=manifest(),a=m.adoption;
  assert(m.action==='hold'&&m.owner_approved===false&&m.expected_previous_sha===sha&&
   a&&a.owner_approved===true&&a.kind==='verified-manual-release'&&shaOk(a.previous_receipt_sha)&&
-  a.previous_receipt_sha!==sha,'explicit HOLD adoption approval required');
+  a.previous_receipt_sha!==sha&&!m.migration,'explicit HOLD adoption approval required');
  assert(!journal(),'adoption already attempted');noUnresolved();
  const old=previous();
  assert(old.sha===a.previous_receipt_sha,'adoption previous receipt differs');
@@ -414,17 +441,21 @@ function adopt(){
  cmd('npm',['ls','--omit=dev','--all','--json'],{cwd:APP});
  // No migrations are applied during adoption. The read-only verification
  // script must prove 039/040 exact ledger and the nine InnoDB table identities.
- const schemaVerifier="'use strict';\n// Non-mutating exact adoption preflight; uses only the already-configured TK2M DB.\nconst fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');\nasync function main(){\n const e=process.env;\n if(e.CRM_LIVE_MODE!=='true'||e.CRM_STAGE_MODE!=='false'||e.DB_NAME!=='talk_crm_stage'||e.DB_USER!=='talk_crmstg'||e.APP_URL!=='https://crm.tk2m.co.za')\n  throw Error('production identity guard refused');\n const root=process.argv[1];\n const db=require(path.join(root,'src/config/db'));\n const names=['039_account_intelligence.sql','040_account_intelligence_identity_decisions.sql'];\n const tables=['account_intelligence_documents','account_intelligence_entries','account_intelligence_reviews','account_intelligence_account_links','account_intelligence_email_drafts','account_intelligence_identity_decisions','account_intelligence_identity_history','account_intelligence_identity_import_proposals','account_intelligence_communication_reviews'];\n try{\n  const [[i]]=await db.query('SELECT DATABASE() db,VERSION() version');\n  if(i.db!=='talk_crm_stage'||!/MariaDB/i.test(i.version))throw Error('database identity differs');\n  const [rows]=await db.query('SELECT migration_name,checksum FROM schema_migrations WHERE migration_name IN (?,?)',names);\n  if(rows.length!==2||names.some(n=>!rows.some(r=>r.migration_name===n&&r.checksum===crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'migrations',n))).digest('hex'))))\n   throw Error('exact 039/040 ledger proof missing');\n  const [actual]=await db.query('SELECT TABLE_NAME name,ENGINE engine,TABLE_TYPE kind FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('+tables.map(()=>'?').join(',')+')',tables);\n  if(actual.length!==tables.length||actual.some(r=>r.engine!=='InnoDB'||r.kind!=='BASE TABLE'))throw Error('nine-table identity proof missing');\n  console.log('TK2M_ADOPTION_SCHEMA_READONLY_PASS');\n }finally{await db.end()}\n}\nmain().catch(()=>{console.error('TK2M_ADOPTION_SCHEMA_REFUSED');process.exitCode=1});\n";
+ const schemaVerifier="'use strict';\n// Non-mutating exact adoption preflight; uses only the already-configured TK2M DB.\nconst fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');\nasync function main(){\n const e=process.env;\n if(e.CRM_LIVE_MODE!=='true'||e.CRM_STAGE_MODE!=='false'||e.DB_NAME!=='talk_crm_stage'||e.DB_USER!=='talk_crmstg'||e.APP_URL!=='https://crm.tk2m.co.za')\n  throw Error('production identity guard refused');\n const root=process.argv[1];\n const db=require(path.join(root,'src/config/db'));\n const names=['039_account_intelligence.sql','040_account_intelligence_identity_decisions.sql'];\n const pinned=['bdc61b1de332999927e60f34d9f3da8b538be0e947f0a088567c7e6b1e35e779','5e09f62e8026f03301bb6efcfe4a5cf54152ea9a8798457699a6177520d860f6'];\n if(names.some((n,i)=>crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'migrations',n))).digest('hex')!==pinned[i]))throw Error('known migration bytes differ');\n const tables=['account_intelligence_documents','account_intelligence_entries','account_intelligence_reviews','account_intelligence_account_links','account_intelligence_email_drafts','account_intelligence_identity_decisions','account_intelligence_identity_history','account_intelligence_identity_import_proposals','account_intelligence_communication_reviews'];\n try{\n  const [[i]]=await db.query('SELECT DATABASE() db,VERSION() version');\n  if(i.db!=='talk_crm_stage'||!/MariaDB/i.test(i.version))throw Error('database identity differs');\n  const [rows]=await db.query('SELECT migration_name,checksum FROM schema_migrations WHERE migration_name IN (?,?)',names);\n  if(rows.length!==2||names.some((n,i)=>!rows.some(r=>r.migration_name===n&&r.checksum===pinned[i])))\n   throw Error('exact 039/040 ledger proof missing');\n  const [actual]=await db.query('SELECT TABLE_NAME name,ENGINE engine,TABLE_TYPE kind FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('+tables.map(()=>'?').join(',')+')',tables);\n  if(actual.length!==tables.length||actual.some(r=>r.engine!=='InnoDB'||r.kind!=='BASE TABLE'))throw Error('nine-table identity proof missing');\n  console.log('TK2M_ADOPTION_SCHEMA_READONLY_PASS');\n }finally{await db.end()}\n}\nmain().catch(()=>{console.error('TK2M_ADOPTION_SCHEMA_REFUSED');process.exitCode=1});\n";
  const verify=cmd(process.execPath,['-r',path.join(DEPS,'dotenv/config'),'-e',schemaVerifier,APP],{
   cwd:APP,env:{...process.env,DOTENV_CONFIG_PATH:RUNTIME}
  });
  assert(verify==='TK2M_ADOPTION_SCHEMA_READONLY_PASS','adoption schema proof missing');
- const j={request,sha,branch,state:'PREPARING',kind:'adoption',oldReceipt:old.raw,boot,metadata:live,permissionBaseline,startedAt:new Date().toISOString()};
+ const j={request,sha,branch,state:'PREPARING',kind:'adoption',controlCommit:m.controlCommit,oldReceipt:old.raw,boot,metadata:live,permissionBaseline,startedAt:new Date().toISOString()};
  createJournal(j);j.backup=backup();save(j);
- freshControl();j.recovery=rehearseBackup(j.backup,null,null);save(j);
+ assert(manifest().controlCommit===j.controlCommit,'exact adoption approval changed');
+ j.recoveryStarted=true;save(j);j.recovery=rehearseBackup(j.backup,null,null);save(j);
  assert(read(RECEIPT)===old.raw&&git('rev-parse','HEAD')===sha&&proof(sha,branch)===boot,'adoption baseline moved');
- verifyBaselinePermissions(permissionBaseline);checkRecoveryReceipt(j.backup,null,j.recovery);freshControl();
- j.state='FINALIZING';save(j);writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
+ verifyBaselinePermissions(permissionBaseline);checkRecoveryReceipt(j.backup,null,j.recovery);
+ assert(manifest().controlCommit===j.controlCommit,'exact adoption approval changed');
+ j.state='FINALIZING';save(j);
+ assert(manifest().controlCommit===j.controlCommit,'exact adoption approval changed before receipt');
+ writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
  j.state='ADOPTED';j.adoptedAt=new Date().toISOString();save(j);
  console.log('TK2M_DRIVER_V2_ADOPTED_NO_ACTIVATION');
 }
@@ -455,17 +486,21 @@ function main(){
   cmd('gzip',['-t',sourceArchive]);j.sourceBackupSha256=digest(sourceArchive);save(j);
   const candidate=stage(d,p);
   j.backup=backup();save(j);
-  approval();
+  approval(p.controlCommit);
+  j.recoveryStarted=true;save(j);
   j.recovery=rehearseBackup(j.backup,p.migration,candidate);save(j);
   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
-  clean();verifyBaselinePermissions(p);approval();
+  clean();verifyBaselinePermissions(p);approval(p.controlCommit);
   if(p.migration){
    j.migrationStarted=true;save(j);
+   approval(p.controlCommit);
+   assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration bytes changed before execution');
    j.migrationReceipt=migrate(candidate,p);j.migrationVerified=true;save(j);
   }
-  approval(); // A remote HOLD arriving during preparation/migration prevents activation.
+  approval(p.controlCommit); // A remote HOLD arriving during preparation/migration prevents activation.
   verifyBaselinePermissions(p);
   j.sourceStarted=true;save(j);
+  approval(p.controlCommit);
   git('checkout','--detach',sha);
   if(p.depChange){
    fs.renameSync(DEPS,path.join(d,'previous-node_modules'));
@@ -482,29 +517,39 @@ function main(){
  assert(j&&j.kind==='release','release journal missing');
  const p=j.plan;
  if(mode==='finalize'){
-  approval();
+  approval(p.controlCommit);
   assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
   checkRecoveryReceipt(j.backup,p.migration,j.recovery);
   clean();verifyModes(p);verifyActivatedPermissions(p);assert(metadata().commit===sha,'final metadata differs');
   j.verifiedBoot=proof(sha,branch,p.boot);
+  approval(p.controlCommit);
   j.state='FINALIZING';save(j);
+  approval(p.controlCommit);
   writeAtomic(RECEIPT,request+' '+sha+' '+branch+'\n');
   j.state='COMMITTED';j.finalizedAt=new Date().toISOString();save(j);
   console.log('TK2M_DRIVER_V2_COMMITTED');return
  }
  if(mode==='rollback'){
-  assert(['PREPARING','ACTIVATED','ROLLED_BACK'].includes(j.state),'unresolved finalization; no automatic rollback');
+  assert(['PREPARING','ACTIVATED','SOURCE_RESTORED','ROLLED_BACK'].includes(j.state),'unresolved finalization; no automatic rollback');
   if(j.state==='ROLLED_BACK'){console.log('TK2M_DRIVER_V2_ROLLED_BACK');return}
   assert(read(RECEIPT)===p.prior.raw,'receipt changed; reconcile');
+  assert(!j.recoveryStarted||j.recovery&&j.recovery.cleaned===true,'recovery attempt unresolved; preserve quarantine and reconcile');
   assert(!j.migrationStarted||j.migrationVerified,'migration may be partially committed; manual recovery required');
   const current=git('rev-parse','HEAD');
   assert(current===p.prior.sha||current===sha,'rollback checkout moved');
   clean();
+  function verifyRestored(){
+   assert(git('rev-parse','HEAD')===p.prior.sha&&metadata().commit===p.prior.sha&&read(RECEIPT)===p.prior.raw,'restored source/receipt differs');
+   verifyRollbackPermissions(p);
+   try{proof(p.prior.sha,p.prior.branch)}catch(e){console.log('TK2M_DRIVER_V2_SOURCE_RESTORED');return}
+   j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
+   console.log('TK2M_DRIVER_V2_ROLLED_BACK');
+  }
+  if(j.state==='SOURCE_RESTORED')return verifyRestored();
   if(!j.sourceStarted){
    assert(current===p.prior.sha&&metadata().commit===p.prior.sha,'pre-activation baseline moved');
    verifyBaselinePermissions(p);
-   j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
-   console.log('TK2M_DRIVER_V2_ROLLED_BACK (source unchanged)');return
+   j.state='SOURCE_RESTORED';save(j);return verifyRestored();
   }
   // Refuse to overwrite permission drift while recovering a partially
   // completed activation. The retained dependency tree must be exact.
@@ -524,8 +569,7 @@ function main(){
   writeAtomic(META,read(path.join(d,'previous-release.json')));
   if(j.sourceStarted)restartMarker();
   clean();assert(git('rev-parse','HEAD')===p.prior.sha,'rollback SHA differs');
-  j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();save(j);
-  console.log('TK2M_DRIVER_V2_ROLLED_BACK (verified additive migrations retained)');return
+  j.state='SOURCE_RESTORED';save(j);return verifyRestored();
  }
 }
 try{main()}catch(e){
