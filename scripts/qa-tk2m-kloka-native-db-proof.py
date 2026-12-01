@@ -189,6 +189,7 @@ class DatabaseProofTests(unittest.TestCase):
 
         neighbor = "kloka_ci_neighbor"
         neighbor_user = "kloka_ci_neighbor_user"
+        root("CREATE DATABASE " + chr(96) + neighbor + chr(96) + ";")
         root("CREATE USER '" + neighbor_user + "'@'localhost' IDENTIFIED BY 'Synthetic-neighbor-only1!';"
              "GRANT SELECT ON " + chr(96) + neighbor.replace("_", "\\_") + chr(96) +
              ".* TO '" + neighbor_user + "'@'localhost';"
