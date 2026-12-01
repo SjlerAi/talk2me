@@ -2,19 +2,24 @@
 """Phase One only: direct port of the accepted Kloka MariaDB proof.
 Reference: SjlerAi/builtt-devtest@067ab6bf04172547b9db4fcaf343abb697d0d7ea, ops/devtest_driver.py.
 No production SQL, application checkout, worker restart, release or cleanup.
-Repository candidate only. Native invocation and actual inventory approval
-must be separately verified before enabling this test in the existing driver.
+Phase One native test branch only; normal production deployment is unchanged.
 """
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
+import pwd
 import secrets
 import selectors
 import signal
+import socket
 import stat
 import subprocess
 import tempfile
+import sys
+import urllib.request
 import time
 
 HOME = "/home/talk"
@@ -108,7 +113,14 @@ DB_UAPI = "/usr/bin/uapi"
 DB_CLIENT = "/bin/mariadb"
 DB_DUMP = "/bin/mariadb-dump"
 DB_PROBE_BASELINE_COUNTS = (4, 2)
-DB_PROBE_BASELINE_SHA256 = None  # fail closed until actual approved inventory digest is pinned
+# Fixed reciprocal mapping observed in the authenticated TK2M account.
+DB_BASELINE_DBS = {"talk_crm_prod": ["talk_crmstg"], "talk_crm_stage": ["talk_crmstg"],
+                   "talk_zippy_prod": ["talk_zippystg"], "talk_zippy_stage": ["talk_zippystg"]}
+DB_BASELINE_USERS = {"talk_crmstg": ["talk_crm_prod", "talk_crm_stage"],
+                     "talk_zippystg": ["talk_zippy_prod", "talk_zippy_stage"]}
+DB_PROBE_BASELINE_SHA256 = hashlib.sha256(json.dumps(
+    [DB_BASELINE_DBS, DB_BASELINE_USERS], sort_keys=True).encode()).hexdigest()
+NATIVE_PHASE_GUARD = None
 DB_PRIVILEGES = ("ALTER", "CREATE", "DELETE", "DROP", "INDEX", "INSERT",
                  "LOCK TABLES", "REFERENCES", "SELECT", "UPDATE")
 
@@ -190,6 +202,8 @@ def db_uapi(operation, timeout, **params):
     pairs = {DB_SOURCE: DB_SOURCE_USER, DB_RECOVERY: DB_RECOVERY_USER}
     valid = (
         operation in ("list_databases", "list_users") and not params
+        or operation == "get_privileges_on_database" and set(params) == {"database", "user"}
+        and params["user"] in DB_BASELINE_DBS.get(params["database"], [])
         or operation == "create_database" and set(params) == {"name"} and params["name"] in pairs
         or operation == "create_user" and set(params) == {"name", "password"}
         and params["name"] in pairs.values() and re.fullmatch(r"[a-f0-9]{48}aA1!", params["password"])
@@ -198,6 +212,8 @@ def db_uapi(operation, timeout, **params):
         and params["privileges"] == ",".join(DB_PRIVILEGES)
     )
     need(valid, "database operation outside fixed probe scope")
+    if NATIVE_PHASE_GUARD is not None and operation in ("create_database", "create_user", "set_privileges_on_database"):
+        NATIVE_PHASE_GUARD()
     raw = db_process([DB_UAPI, "--output=json", "Mysql", operation] +
                      [k + "=" + v for k, v in sorted(params.items())], timeout=timeout)
     try:
@@ -212,7 +228,7 @@ def db_uapi(operation, timeout, **params):
              and result["errors"] in (None, []) and result["warnings"] in (None, [])
              and result["messages"] in (None, []) and type(result["metadata"]) is dict,
              "database API refused")
-        if operation in ("list_databases", "list_users"):
+        if operation in ("list_databases", "list_users", "get_privileges_on_database"):
             need(type(result["data"]) is list, "unexpected database listing")
         else:
             need(result["data"] is None or result["data"] == {}, "unreviewed provider mutation result")
@@ -394,6 +410,8 @@ def mariadb_probe(backup):
         record("baseline", inventory_sha256=digest([expected_dbs, expected_users]),
                databases=before_counts[0], users=before_counts[1])
         def verify():
+            if NATIVE_PHASE_GUARD is not None:
+                NATIVE_PHASE_GUARD(remote=False)
             need(snapshot() == (expected_dbs, expected_users),
                  "database inventory changed; retain and reconcile")
         connections = []
@@ -537,3 +555,165 @@ def mariadb_probe(backup):
             raise
 
 
+
+# This is a test-only entry in the existing native cPanel YAML checkout.
+# No production release, app restart, installation or control mutation.
+CONTROL_ROOT = HOME + "/tk2m-crm-deploy-control"
+APP_ROOT = HOME + "/repositories/talk2me-crm-stage"
+OPS_ROOT = HOME + "/crm-live/ops"
+CONTROL_REF = "refs/heads/deploy/tk2m-crm-control"
+CONTROL_SHA = "2b94e3450adda3a2b8bc62fb876c81a74c2b39d9"
+CONTROL_PATH = "deploy/tk2m-crm-live-control.json"
+CONTROL_BLOB = "25672312ad75327bca6046523d2abdbce3eaa086"
+BASE_RELEASE = "18a7017e88508f3a0ae551b7092cf858a39b9fb6"
+ORIGIN = "https://github.com/SjlerAi/talk2me.git"
+
+
+def native_git(root, *args):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    return run(["git", "-C", root] + list(args), timeout=7, env=env).decode("utf-8").strip()
+
+
+def control_hold(remote=True):
+    need(native_git(CONTROL_ROOT, "rev-parse", "HEAD") == CONTROL_SHA,
+         "production control SHA changed")
+    need(native_git(CONTROL_ROOT, "remote", "get-url", "--all", "origin") == ORIGIN,
+         "wrong control origin")
+    need(native_git(CONTROL_ROOT, "status", "--porcelain", "--untracked-files=all") == "",
+         "dirty production control")
+    path = CONTROL_ROOT + "/" + CONTROL_PATH
+    need(regular(path) and os.path.realpath(path) == path and os.stat(path).st_nlink == 1,
+         "unsafe control file")
+    need(native_git(CONTROL_ROOT, "rev-parse", CONTROL_SHA + ":" + CONTROL_PATH) == CONTROL_BLOB
+         and native_git(CONTROL_ROOT, "hash-object", "--no-filters", path) == CONTROL_BLOB,
+         "production control manifest changed")
+    with open(path, "r", encoding="utf-8") as stream:
+        m = json.load(stream, object_pairs_hook=unique_json, parse_constant=invalid_constant)
+    need(type(m) is dict and m.get("schema") == 1 and m.get("action") == "hold"
+         and m.get("environment") == "tk2m-production"
+         and m.get("production_cutover") is True and m.get("owner_approved") is False,
+         "production is not on HOLD")
+    if remote:
+        need(native_git(CONTROL_ROOT, "ls-remote", "origin", CONTROL_REF) ==
+             CONTROL_SHA + "\t" + CONTROL_REF, "remote production HOLD changed")
+    need(native_git(APP_ROOT, "rev-parse", "HEAD") == BASE_RELEASE,
+         "production source release changed")
+
+
+def hosted_identity():
+    def read(endpoint):
+        url = "https://crm.tk2m.co.za/api/" + endpoint
+        with urllib.request.urlopen(url, timeout=7) as response:
+            need(response.geturl() == url and response.status == 200, "unexpected HTTPS response")
+            data = response.read(65537)
+            need(len(data) <= 65536, "oversized HTTPS response")
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_json,
+                          parse_constant=invalid_constant)
+    release, health = read("release"), read("health")
+    need(release.get("commit") == BASE_RELEASE and release.get("workerBootCommit") == BASE_RELEASE
+         and isinstance(release.get("workerBootTime"), str) and release["workerBootTime"]
+         and release.get("environment") == "production"
+         and release.get("productionCutover") is True and release.get("stagingOnly") is False
+         and health.get("environment") == "production" and health.get("status") == "ok"
+         and health.get("database") == "connected", "production health/release proof failed")
+    return {"commit": release["commit"], "worker_boot": release["workerBootTime"]}
+
+
+def existing_grants():
+    out = {}
+    for schema, users in sorted(DB_BASELINE_DBS.items()):
+        for user in users:
+            privileges = db_uapi("get_privileges_on_database", 8, database=schema, user=user)
+            need(type(privileges) is list and 0 < len(privileges) <= 64
+                 and all(type(v) is str and re.fullmatch(r"[A-Z][A-Z ]{0,63}", v)
+                         for v in privileges)
+                 and len(set(privileges)) == len(privileges), "unexpected existing grant listing")
+            out[schema + ":" + user] = sorted(privileges)
+    return out
+
+
+@contextlib.contextmanager
+def existing_native_locks():
+    # Same lock order as existing poller and driver; never truncate a lock.
+    with contextlib.ExitStack() as stack:
+        for name in ("production-poller.lock", "deploy.lock", "review-migration.lock"):
+            path = OPS_ROOT + "/" + name
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            before = os.lstat(path)
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+                 and (info.st_dev, info.st_ino) == (before.st_dev, before.st_ino),
+                 "unsafe existing lock identity")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def native_phase_one():
+    global NATIVE_PHASE_GUARD, DB_PHASE_DEADLINE
+    os.umask(0o077)
+    need(pwd.getpwuid(os.geteuid()).pw_name == "talk"
+         and socket.gethostname() == "cp47-jhb.za-dns.com", "wrong native hosting account")
+    need(db_probe_requested(DB_PROBE_REQUEST, DB_PROBE_BRANCH), "wrong fixed request")
+    for root in (DB_NATIVE_ROOT, CONTROL_ROOT, APP_ROOT, OPS_ROOT):
+        exact_dir(root)
+    need(stat.S_IMODE(os.stat(OPS_ROOT).st_mode) & 0o077 == 0, "private evidence root required")
+    need(native_git(DB_NATIVE_ROOT, "symbolic-ref", "--short", "HEAD") == DB_PROBE_BRANCH
+         and native_git(DB_NATIVE_ROOT, "remote", "get-url", "--all", "origin") == ORIGIN
+         and native_git(DB_NATIVE_ROOT, "status", "--porcelain", "--untracked-files=all") == "",
+         "wrong or dirty native test checkout")
+    head = native_git(DB_NATIVE_ROOT, "rev-parse", "HEAD")
+    ref = "refs/heads/" + DB_PROBE_BRANCH
+    need(re.fullmatch(r"[a-f0-9]{40}", head) is not None
+         and native_git(DB_NATIVE_ROOT, "ls-remote", "origin", ref) == head + "\t" + ref,
+         "native test ref mismatch")
+    for name in (DB_CLIENT, DB_DUMP, DB_UAPI):
+        need(os.path.isfile(name) and os.access(name, os.X_OK), "required Kloka binary unavailable")
+    for path in (HOME + "/bin/tk2m-crm-agent-live", OPS_ROOT + "/deploy-tk2m-live"):
+        need(regular(path) and os.path.realpath(path) == path and os.access(path, os.X_OK),
+             "existing native endpoint missing")
+    marker = HOME + "/crm-live/PRODUCTION_ACTIVE"
+    need(regular(marker) and os.path.realpath(marker) == marker, "production marker absent")
+    with existing_native_locks():
+        DB_PHASE_DEADLINE = time.monotonic() + 180
+        try:
+            control_hold()
+            before = hosted_identity()
+            inventory = db_inventory(lambda: 8)
+            need(inventory == (DB_BASELINE_DBS, DB_BASELINE_USERS),
+                 "actual database inventory differs from approved baseline")
+            grant_before = existing_grants()
+            evidence = OPS_ROOT + "/" + DB_PROBE_REQUEST
+            need(not os.path.lexists(evidence), "test evidence already exists; no replay")
+            os.mkdir(evidence, 0o700)
+            atomic_write(evidence + "/native-before.json", json.dumps({
+                "request": DB_PROBE_REQUEST, "native_sha": head, "control_sha": CONTROL_SHA,
+                "production": before, "inventory_sha256": db_inventory_digest(*inventory),
+                "grants_sha256": hashlib.sha256(json.dumps(grant_before, sort_keys=True).encode()).hexdigest()
+            }, sort_keys=True).encode(), 0o600)
+            NATIVE_PHASE_GUARD = control_hold
+            control_hold()
+            mariadb_probe(evidence)
+            control_hold()
+            after = hosted_identity()
+            need(before == after and grant_before == existing_grants(),
+                 "production worker or existing grants changed")
+            atomic_write(evidence + "/native-after.json", json.dumps({
+                "request": DB_PROBE_REQUEST, "native_sha": head, "control_sha": CONTROL_SHA,
+                "production": after, "existing_grants_unchanged": True, "phase_one": "pass"
+            }, sort_keys=True).encode(), 0o600)
+            print("TK2M_KLOKA_HOSTED_PHASE_ONE=PASS native_sha=" + head
+                  + " control_sha=" + CONTROL_SHA, flush=True)
+        finally:
+            NATIVE_PHASE_GUARD = None
+            DB_PHASE_DEADLINE = None
+
+
+if __name__ == "__main__":
+    try:
+        need(sys.argv[1:] == ["--native-phase-one"], "wrong fixed invocation")
+        native_phase_one()
+    except Exception as exc:
+        reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+        print("TK2M_KLOKA_HOSTED_PHASE_ONE=REFUSED " + reason, file=sys.stderr, flush=True)
+        sys.exit(1)

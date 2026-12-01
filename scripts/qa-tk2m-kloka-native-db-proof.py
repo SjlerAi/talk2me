@@ -140,6 +140,38 @@ class DatabaseProofTests(unittest.TestCase):
                 driver.run(["never-called"])
             call.assert_not_called()
 
+    def test_existing_grants_readonly_allowlist(self):
+        envelope = {"apiversion": 3, "module": "Mysql", "func": "get_privileges_on_database",
+                    "result": {"status": 1, "data": ["SELECT", "UPDATE"], "errors": None,
+                               "warnings": None, "messages": None, "metadata": {}}}
+        with mock.patch.object(driver, "db_process", return_value=json.dumps(envelope).encode()) as call:
+            self.assertEqual(driver.db_uapi("get_privileges_on_database", 3,
+                                            database="talk_crm_prod", user="talk_crmstg"),
+                             ["SELECT", "UPDATE"])
+            with self.assertRaises(RuntimeError):
+                driver.db_uapi("get_privileges_on_database", 3, database="other", user="talk_crmstg")
+            with self.assertRaises(RuntimeError):
+                driver.db_uapi("set_privileges_on_database", 3, database="talk_crm_prod",
+                               user="talk_crmstg", privileges="ALL PRIVILEGES")
+            self.assertEqual(call.call_count, 1)
+
+    def test_native_entry_refuses_wrong_account_before_database(self):
+        with mock.patch.object(driver.pwd, "getpwuid", return_value=mock.Mock(pw_name="other")), mock.patch.object(driver, "db_inventory") as inventory:
+            with self.assertRaisesRegex(RuntimeError, "wrong native hosting account"):
+                driver.native_phase_one()
+            inventory.assert_not_called()
+
+    def test_hosted_entry_grant_snapshot_comparison(self):
+        with mock.patch.object(driver, "db_uapi", return_value=["UPDATE", "SELECT"]) as call:
+            result = driver.existing_grants()
+            self.assertEqual(len(result), 4)
+            self.assertTrue(all(v == ["SELECT", "UPDATE"] for v in result.values()))
+            self.assertEqual(call.call_count, 4)
+        for bad in (["SELECT", "SELECT"], ["select"], [{}], []):
+            with mock.patch.object(driver, "db_uapi", return_value=bad):
+                with self.assertRaises(RuntimeError):
+                    driver.existing_grants()
+
     def test_exact_backup_format(self):
         tick = chr(96)
         q = lambda x: tick + x + tick
