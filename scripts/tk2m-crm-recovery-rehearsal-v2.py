@@ -585,42 +585,88 @@ def migration_plan(args):
 
 
 def verify_040_shape():
-    names = {
-        "account_intelligence_identity_decisions":
-            "decision_key source_account crm_account_id source_document_id decision current_identity_json supplier_identity_json result_identity_json reason decided_by decided_at",
-        "account_intelligence_identity_history":
-            "id account_id entity_type entity_id source_reference verified_by before_json after_json old_phone new_phone verified_at",
-        "account_intelligence_identity_import_proposals":
-            "proposal_key account_id client_id original_source_row_id latest_source_row_id source_signature current_json proposed_json decision reason decided_by decided_at result_json first_seen last_seen",
-        "account_intelligence_communication_reviews":
-            "source_account billing_month identity_revision approved_by reason approved_at draft_saved_at",
+    # Canonical MariaDB CREATE output for the pinned 040 migration. Do not
+    # accept a matching ledger with altered types, defaults, nullability,
+    # checks, index definitions, character sets or table constraints.
+    # The only ignored property is the current auto-increment counter.
+    # An unknown server representation is a compatibility refusal.
+    expected = {
+        "account_intelligence_identity_decisions": (
+            "`decision_key` char(64) NOT NULL",
+            "`source_account` varchar(40) NOT NULL",
+            "`crm_account_id` bigint(20) unsigned NOT NULL",
+            "`source_document_id` bigint(20) unsigned NOT NULL",
+            "`decision` enum('accepted','rejected') NOT NULL",
+            "`current_identity_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`current_identity_json`))",
+            "`supplier_identity_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`supplier_identity_json`))",
+            "`result_identity_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`result_identity_json`))",
+            "`reason` varchar(400) NOT NULL",
+            "`decided_by` bigint(20) unsigned NOT NULL",
+            "`decided_at` datetime NOT NULL DEFAULT current_timestamp()",
+            "PRIMARY KEY (`decision_key`)",
+            "KEY `idx_ai_identity_decision_account` (`crm_account_id`,`decided_at`)",
+            "KEY `idx_ai_identity_decision_source` (`source_account`,`decided_at`)",
+        ),
+        "account_intelligence_identity_history": (
+            "`id` bigint(20) unsigned NOT NULL AUTO_INCREMENT",
+            "`account_id` bigint(20) unsigned NOT NULL",
+            "`entity_type` enum('customer_accounts','clients','fixed_accounts') NOT NULL",
+            "`entity_id` bigint(20) unsigned NOT NULL",
+            "`source_reference` varchar(120) NOT NULL",
+            "`verified_by` bigint(20) unsigned NOT NULL",
+            "`before_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`before_json`))",
+            "`after_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`after_json`))",
+            "`old_phone` varchar(20) DEFAULT NULL",
+            "`new_phone` varchar(20) DEFAULT NULL",
+            "`verified_at` datetime NOT NULL DEFAULT current_timestamp()",
+            "PRIMARY KEY (`id`)",
+            "KEY `idx_ai_history_entity` (`entity_type`,`entity_id`,`id`)",
+            "KEY `idx_ai_history_account` (`account_id`,`id`)",
+            "KEY `idx_ai_history_source` (`source_reference`,`id`)",
+            "KEY `idx_ai_history_old_phone` (`old_phone`,`entity_type`)",
+        ),
+        "account_intelligence_identity_import_proposals": (
+            "`proposal_key` char(64) NOT NULL",
+            "`account_id` bigint(20) unsigned NOT NULL",
+            "`client_id` bigint(20) unsigned DEFAULT NULL",
+            "`original_source_row_id` bigint(20) unsigned NOT NULL",
+            "`latest_source_row_id` bigint(20) unsigned NOT NULL",
+            "`source_signature` char(64) NOT NULL",
+            "`current_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`current_json`))",
+            "`proposed_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`proposed_json`))",
+            "`decision` enum('pending','accepted','rejected') NOT NULL DEFAULT 'pending'",
+            "`reason` varchar(400) DEFAULT NULL",
+            "`decided_by` bigint(20) unsigned DEFAULT NULL",
+            "`decided_at` datetime DEFAULT NULL",
+            "`result_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`result_json`))",
+            "`first_seen` datetime NOT NULL DEFAULT current_timestamp()",
+            "`last_seen` datetime NOT NULL DEFAULT current_timestamp()",
+            "PRIMARY KEY (`proposal_key`)",
+            "KEY `idx_ai_import_review_queue` (`decision`,`last_seen`)",
+            "KEY `idx_ai_import_review_account` (`account_id`,`decision`)",
+        ),
+        "account_intelligence_communication_reviews": (
+            "`source_account` varchar(40) NOT NULL",
+            "`billing_month` char(7) NOT NULL",
+            "`identity_revision` char(64) NOT NULL",
+            "`approved_by` bigint(20) unsigned NOT NULL",
+            "`reason` varchar(400) NOT NULL",
+            "`approved_at` datetime NOT NULL DEFAULT current_timestamp()",
+            "`draft_saved_at` datetime DEFAULT NULL",
+            "PRIMARY KEY (`source_account`,`billing_month`,`identity_revision`)",
+        ),
     }
-    keys = {
-        "account_intelligence_identity_decisions": {
-            "PRIMARY": "decision_key", "idx_ai_identity_decision_account": "crm_account_id decided_at",
-            "idx_ai_identity_decision_source": "source_account decided_at"},
-        "account_intelligence_identity_history": {
-            "PRIMARY": "id", "idx_ai_history_entity": "entity_type entity_id id",
-            "idx_ai_history_account": "account_id id", "idx_ai_history_source": "source_reference id",
-            "idx_ai_history_old_phone": "old_phone entity_type"},
-        "account_intelligence_identity_import_proposals": {
-            "PRIMARY": "proposal_key", "idx_ai_import_review_queue": "decision last_seen",
-            "idx_ai_import_review_account": "account_id decision"},
-        "account_intelligence_communication_reviews": {"PRIMARY": "source_account billing_month identity_revision"},
-    }
-    for table, expected in names.items():
-        cols = query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
-                     "AND TABLE_NAME='" + table + "' ORDER BY ORDINAL_POSITION;").splitlines()
-        require(cols == expected.split(), "040 ordered column identities differ")
-        seen = {}
-        rows = query("SELECT INDEX_NAME,COLUMN_NAME,NON_UNIQUE FROM information_schema.STATISTICS "
-                     "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + table +
-                     "' ORDER BY INDEX_NAME,SEQ_IN_INDEX;")
-        for row in rows.splitlines():
-            index, col, nonunique = row.split("\t")
-            require(nonunique == ("0" if index == "PRIMARY" else "1"), "040 index uniqueness differs")
-            seen.setdefault(index, []).append(col)
-        require(seen == {k: v.split() for k, v in keys[table].items()}, "040 key definitions differ")
+    require(set(expected) == ADDED, "040 definition contract incomplete")
+    for table, lines in expected.items():
+        fields = query("SHOW CREATE TABLE " + q(table) + ";").split("\t", 1)
+        require(len(fields) == 2 and fields[0] == table, "040 table definition missing")
+        actual = "\n".join(line.strip() for line in fields[1].splitlines())
+        if table == "account_intelligence_identity_history":
+            actual = re.sub(r"(?<=\) ENGINE=InnoDB) AUTO_INCREMENT=[1-9][0-9]*(?= DEFAULT CHARSET=)",
+                            "", actual)
+        canonical = "CREATE TABLE " + q(table) + " (\n" + ",\n".join(lines) + (
+            "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")
+        require(actual == canonical, "040 exact table definition differs")
 
 
 def rehearse040(data, baseline):

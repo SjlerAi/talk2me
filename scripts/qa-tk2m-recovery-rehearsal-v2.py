@@ -181,7 +181,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         p.chmod(0o600)
         return p
 
-    def attempt(p, *, expected=None, migration=False, bad_hash=False, request=REQUEST):
+    def attempt(p, *, expected=None, migration=False, bad_hash=False, request=REQUEST, table_count=10):
         args = [sys.executable, str(helper), "--request", request, "--release", RELEASE,
                 "--backup", p.name, "--backup-sha256", "f"*64 if bad_hash else digest(p),
                 "--size", str(p.stat().st_size)]
@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert v["request"] == request and v["release"] == RELEASE
         assert v["sha256"] == digest(p) and v["size"] == p.stat().st_size
         assert v["source"] == SOURCE and v["recovery"] == TARGET
-        assert v["rowCountsVerified"] and v["cleaned"] and v["tableCount"] == 10
+        assert v["rowCountsVerified"] and v["cleaned"] and v["tableCount"] == table_count
         return v
 
     p = backup("synthetic", dump)
@@ -216,6 +216,42 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     assert v["migration"] == {"file": M040, "sha256": H040, "status": "applied"}
     empty()
     print("PASS exact 040 additive DDL and ledger rehearsal on isolated restored fixture", flush=True)
+
+    # Real already-applied backup, not a mocked schema or ledger.
+    migration_ddl = (ROOT / "migrations" / M040).read_text()
+    db(migration_ddl, SOURCE)
+    db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
+       + M040 + "','" + H040 + "','fixture');", SOURCE)
+    migrated_dump = run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID, "mariadb-dump", "-uroot",
+                         "--single-transaction", "--quick", "--routines", "--events", "--triggers", SOURCE])
+    migrated = backup("synthetic-migrated", migrated_dump)
+    v = attempt(migrated, migration=True, request=REQUEST + "-already-applied", table_count=14)
+    assert v["migration"] == {"file": M040, "sha256": H040, "status": "already_applied"}
+    empty()
+    print("PASS actual already-applied 040 restore verifies exact canonical definitions", flush=True)
+
+    # Test the exact read-only shape verifier against actual MariaDB objects
+    # inside the existing isolated CI target. Only this disposable target
+    # is created/dropped by the root fixture, never by the recovery helper.
+    shape = module["verify_040_shape"]
+    added = module["ADDED"]
+    for old, new, label in [
+        ("source_account VARCHAR(40) NOT NULL", "source_account VARCHAR(39) NOT NULL", "type"),
+        ("DEFAULT 'pending'", "DEFAULT 'accepted'", "default"),
+        ("current_identity_json JSON NOT NULL",
+         "current_identity_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL", "check"),
+    ]:
+        assert old in migration_ddl
+        db(migration_ddl.replace(old, new, 1), TARGET)
+        try:
+            shape()
+            raise AssertionError("incorrect 040 " + label + " was accepted")
+        except module["Refused"] as exc:
+            assert "040 exact table definition differs" in str(exc), str(exc)
+        finally:
+            db("DROP TABLE " + ",".join(qi(n) for n in sorted(added)) + ";", TARGET)
+        empty()
+    print("PASS actual 040 wrong type/default/missing JSON check refused", flush=True)
 
     attempt(p, expected="exact backup digest", bad_hash=True, request=REQUEST + "-digest")
     empty()
@@ -257,4 +293,4 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
 
     assert db("SELECT id,label FROM customer_accounts ORDER BY id; SELECT * FROM clients ORDER BY id;", SOURCE) == before
     assert db("SELECT id FROM sentinel;", OTHER) == "77"
-    print("TK2M_REAL_RESTRICTED_RECOVERY_REHEARSAL_PASS 9 scenarios synthetic MariaDB only", flush=True)
+    print("TK2M_REAL_RESTRICTED_RECOVERY_REHEARSAL_PASS 11 scenarios synthetic MariaDB only", flush=True)
