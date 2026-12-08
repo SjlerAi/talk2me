@@ -19,6 +19,11 @@ const {
   decideException
 } = require('../services/monthly-import-exceptions');
 
+function withEvidence(rows,preview){
+  const byId=new Map(preview.rows.map(r=>[Number(r.row_id),r]));
+  return rows.map(row=>{const r=byId.get(Number(row.row_id));return {...row,reconciliation_category:r?.category||'',reconciliation_reason:r?.reason||''};});
+}
+
 const router = express.Router();
 const allowedRoles = new Set(['owner', 'manager']);
 
@@ -67,6 +72,7 @@ router.get('/backoffice/monthly-import-management', requireAuth, ownerManagerOnl
     res.render('monthly-import-management', {
       title: 'Monthly Import Management',
       ...management,
+      rows:withEvidence(management.rows,bulkPreview),
       bulkPreview,
       statusRules: STATUS_RULES,
       notice: String(req.query.notice || '').slice(0, 500),
@@ -165,10 +171,10 @@ router.post('/backoffice/monthly-import-management/bulk/finalise',
 
 router.get('/backoffice/monthly-import-management.csv', requireAuth, ownerManagerOnly, async (req, res, next) => {
   try {
-    const management = await loadManagement(req.query, { exportAll: true, panelMode: panelMode(req) });
+    const [management,preview]=await Promise.all([loadManagement(req.query,{exportAll:true,panelMode:panelMode(req)}),loadBulkPreview(req.query)]);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="monthly-import-management.csv"');
-    res.send(`\uFEFF${toCsv(management.rows)}`);
+    res.send(`\uFEFF${toCsv(withEvidence(management.rows,preview))}`);
   } catch (error) { next(error); }
 });
 

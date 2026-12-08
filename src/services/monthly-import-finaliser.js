@@ -626,6 +626,9 @@ async function completeMonthlyImportAction(connection, action, context, {
   auditDescription = null,
   reviewNote = 'Approved during explicit Monthly Import finalisation.'
 } = {}) {
+  if (action.applied_status==='not_applied'&&require('./tk2m-import-evidence-reconciliation').enabled()&&require('./tk2m-import-evidence-reconciliation').historicalAuto(action)) {
+    throw Error('Historical TK2M import evidence requires separate reconciliation; no automatic customer write is authorised.');
+  }
   if (!allowedStatuses.includes(action.applied_status)) {
     throw new Error(action.applied_status === 'applied'
       ? `Action #${action.id} has already been applied and cannot be reapplied.`

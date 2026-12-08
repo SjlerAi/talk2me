@@ -16,7 +16,8 @@ const counts = preview.counts;
     <article class="mim-summary-card mobile_updated"><span>Customer updates</span><strong><%= counts.existingMobile %></strong></article>
     <article class="mim-summary-card new_mobile"><span>New mobile customers</span><strong><%= counts.newMobile %></strong></article>
     <article class="mim-summary-card fixed_created"><span>Fixed creates / updates</span><strong><%= counts.fixed %></strong></article>
-    <article class="mim-summary-card failed"><span>Excluded</span><strong><%= counts.excluded %></strong></article>
+    <article class="mim-summary-card completed"><span>Evidence already present</span><strong><%= counts.evidenceOnly||0 %></strong></article>
+    <article class="mim-summary-card failed"><span>Excluded (including history)</span><strong><%= counts.excluded %></strong></article>
   </section>
 
   <section class="panel mim-bulk-confirm" id="confirm">
@@ -39,13 +40,18 @@ const counts = preview.counts;
     </div>
   </section>
 
+  <% const evidenceRows=preview.excludedRows.filter(r=>r.category==='evidence_only'); %>
+  <section class="panel mim-bulk-list" id="evidence">
+    <header><div><h2><%= evidenceRows.length %> already captured — no customer update</h2><p>Read-only comparison. Original records and decisions remain unchanged. These rows are never sent to bulk finalisation.</p></div></header>
+    <div class="mim-bulk-rows"><% evidenceRows.forEach(row=>{ %><article><strong><%= row.customer_name||row.account_number||row.phone_original||'Imported record' %></strong><span><%= row.reference %> · <%= row.source %></span><small><%= row.reason %></small></article><% }) %></div>
+  </section>
   <section class="panel mim-bulk-list mim-exception-list" id="exceptions">
-    <header><div><span class="eyebrow">Excluded records and review history</span><h2><%= counts.excluded %> excluded row(s)</h2><p><%= counts.identityRejected||0 %> identity rejection(s) already decided; no further action.</p></div>
+    <header><div><span class="eyebrow">Excluded records and review history</span><h2><%= counts.excluded-(counts.evidenceOnly||0) %> other excluded row(s)</h2><p><%= counts.identityRejected||0 %> identity rejection(s) already decided; no further action.</p></div>
       <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= returnQuery %>">Resolve exceptions</a>
     </header>
     <div class="mim-bulk-rows">
-      <% preview.excludedRows.forEach(row => { %><article class="<%= row.category %>"><strong><%= row.customer_name||row.account_number||row.phone_original||'Imported record' %></strong><span><%= row.reference %> · <%= row.source %></span><small><b><%= row.requiredAction %>:</b> <%= row.reason %></small></article><% }) %>
-      <% if(!preview.excludedRows.length){ %><p>No exceptions in this filter scope.</p><% } %>
+      <% preview.excludedRows.filter(row=>row.category!=='evidence_only').forEach(row => { %><article class="<%= row.category %>"><strong><%= row.customer_name||row.account_number||row.phone_original||'Imported record' %></strong><span><%= row.reference %> · <%= row.source %></span><small><b><%= row.requiredAction %>:</b> <%= row.reason %></small></article><% }) %>
+      <% if(!preview.excludedRows.some(row=>row.category!=='evidence_only')){ %><p>No exceptions in this filter scope.</p><% } %>
     </div>
   </section>
 </main>
