@@ -117,6 +117,7 @@
   <section class="panel">
     <h2>Audit coverage and data quality</h2>
     <p class="subtle">Unclassified CRM activity: <strong><%= data.unclassified.total %></strong>. These recorded events could not be matched to the current screen inventory. Unattributed activity: <strong><%= data.unattributed.total %></strong>. Investigate any non-zero count before drawing conclusions about employees.</p>
+    <% if(data.captureStatus){ %><p class="subtle">Audit write failures reported by this worker since its current start: <strong><%= data.captureStatus.failedWrites %></strong> (started <%= data.captureStatus.captureStartedAt %> UTC). This is not a complete historical or multi-worker failure count.</p><% } %>
     <p class="subtle">Zero means no matching event was recorded, not proof of non-use. Account permissions and individual screen responsibilities must be confirmed before assessing compliance. Test and inactive accounts remain visible until explicitly classified.</p>
   </section>
   <section class="panel">
