@@ -4,6 +4,10 @@ const db = require('../config/db');
 
 let schemaPromise = null;
 let schemaReady = false;
+let failedWrites = 0;
+let lastFailedWriteAt = null;
+const captureStartedAt = new Date().toISOString();
+function captureStatus(){return {failedWrites,lastFailedWriteAt,captureStartedAt};}
 
 function clean(value, max = 255) {
   return String(value == null ? '' : value).trim().slice(0, max);
@@ -95,7 +99,7 @@ async function trackEvent({
   httpStatus = null,
   metadata = null
 }) {
-  if (!eventType) return;
+  if (!eventType) return false;
   try {
     await ensureUsageSchema();
     const safeRoute = routePath ? normaliseRoute(routePath) : null;
@@ -114,9 +118,13 @@ async function trackEvent({
       httpStatus: Number(httpStatus) || null,
       metadata: safeMetadata
     });
+    return true;
   } catch (error) {
+    failedWrites++;
+    lastFailedWriteAt = new Date().toISOString();
     // Usage telemetry must never interrupt normal CRM work.
     if (process.env.NODE_ENV !== 'test') console.error('Usage telemetry write failed:', error.message);
+    return false;
   }
 }
 
@@ -138,7 +146,7 @@ function usageMiddleware() {
 
     res.on('finish', () => {
       const contentType = String(res.getHeader('content-type') || '').toLowerCase();
-      const isScreen = method === 'GET' && contentType.includes('text/html') && res.statusCode < 400;
+      const isScreen = method === 'GET' && contentType.includes('text/html') && res.statusCode >= 200 && res.statusCode < 300;
       const isAction = ['POST','PUT','PATCH','DELETE'].includes(method) && res.statusCode < 400;
       if (!isScreen && !isAction) return;
 
@@ -158,6 +166,7 @@ function usageMiddleware() {
 module.exports = {
   ensureUsageSchema,
   trackEvent,
+  captureStatus,
   usageMiddleware,
   normaliseRoute,
   screenKeyForRoute,
