@@ -65,7 +65,7 @@ assert(widgets.includes('>All history</option>'), 'Work History dropdown must ex
 assert(widgetRoutes.includes("const historyFilter = ['new','old','7days','14days','month','history_all']"), 'history filters must include completed work instead of only active tasks');
 
 assert(telemetry.includes('CREATE TABLE IF NOT EXISTS crm_usage_events'), 'usage telemetry schema must exist');
-assert(telemetry.includes("eventType: isScreen ? 'screen_view' : 'http_action'"), 'server telemetry must record screen views and actions');
+assert(telemetry.includes("if(isScreen)void trackEvent({...base,eventType:'screen_view'") && telemetry.includes("if(isAction)void trackEvent({...base,eventType:'http_action'}"), 'server telemetry must record screen views and actions independently');
 assert(telemetry.includes('Usage telemetry must never interrupt normal CRM work'), 'telemetry must fail open');
 assert(telemetryRoute.includes("router.post('/api/usage/events'"), 'client telemetry endpoint must exist');
 assert(loader.includes('/api/usage/events'), 'OS launcher/app opens must be tracked');

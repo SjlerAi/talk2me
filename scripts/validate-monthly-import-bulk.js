@@ -35,6 +35,50 @@ function evidence(overrides = {}) {
   };
 }
 
+
+const reconciliation=require(path.join(root,'src','services','tk2m-import-evidence-reconciliation.js'));
+const R={row_id:1,action_id:1,match_id:1,batch_id:14,action_type:'stage_base_existing_client',classification:'exact_match',import_status:'confirmed',applied_status:'not_applied',review_status:'pending',approval_status:'pending',row_fingerprint:'base-hash',phone_original:'0820000000',account_number:'AB123',target_entity_type:'clients',target_entity_id:20,proposed_client_id:20};
+const H={...R,row_id:2,action_id:2,batch_id:12,action_type:'link_existing_mobile_base',target_entity_type:'mobile_base_current',target_entity_id:30,row_fingerprint:'event-hash',source_system:'B12',import_type:'upgrade',transaction_day:'2026-08-01',package_name:'Synthetic'};
+const E={...H,row_id:3,action_id:3,action_type:'link_mobile_client',target_entity_type:'clients',target_entity_id:20,row_fingerprint:'client-hash'};
+const fixture=()=>({accounts:[{id:10,account_number:'AB123'}],clients:[{id:20,account_id:10,cell_number:'0820000000',cell_number_normalised:'27820000000',is_active:1,package_name:'Synthetic',previous_upgrade_date:'2026-08-01',next_upgrade_date:'2028-08-01',upgrade_date:'2028-08-01',contract_term_months:24,last_upgrade_consultant:'QA'}],base:[{id:30,source_row_id:1,source_batch_id:14,source_row_fingerprint:'base-hash',msisdn_normalised:'27820000000',account_id:10,account_code:'AB123',client_id:20}],master:[{source_id:30,mobile_base_id:30,phone:'27820000000',crm_account_id:10,crm_client_id:20,link_state:'verified_crm_supplier_link'}],events:[{import_row_id:2,batch_id:12,source_row_fingerprint:'event-hash',msisdn_normalised:'27820000000',source_system:'B12',event_type:'upgrade',transaction_day:'2026-08-01',account_id:10,client_id:20,mobile_base_current_id:30,package_name:'Synthetic'},{import_row_id:3,batch_id:12,source_row_fingerprint:'client-hash',msisdn_normalised:'27820000000',source_system:'B12',event_type:'upgrade',transaction_day:'2026-08-01',account_id:10,client_id:20,mobile_base_current_id:30,package_name:'Synthetic'}],decisions:[]});
+const classify=(change=()=>{},rs=[R,H,E])=>{const f=fixture();change(f);return reconciliation.buildReconciliation(rs,f);};
+const accepted=classify();
+assert.equal(accepted.size,3);
+for(const v of accepted.values()){assert.equal(v.safe,false);assert.equal(v.category,'evidence_only');}
+assert.equal(buildCounts([...accepted.values()]).evidenceOnly,3);
+assert.equal(buildCounts([...accepted.values()]).exceptions,0);
+assert.equal(classify(f=>f.accounts.push({id:11,account_number:'AB123'})).size,0);
+assert.equal(classify(f=>f.base[0].source_row_fingerprint='changed').size,0);
+assert.equal(classify(f=>f.master[0].link_state='needs_conflict_review').size,0);
+assert.equal(classify(f=>f.master.push({...f.master[0]})).size,0);
+assert.equal(classify(f=>f.master[0].phone='27820000001').size,0);
+assert.equal(classify(f=>f.clients.push({...f.clients[0],id:21,account_id:11})).size,0);
+assert.equal(classify(f=>f.decisions.push({account_id:10,decision:'rejected'})).size,0);
+assert.equal(classify(f=>f.events[0].transaction_day='2026-07-01').has(2),false);
+assert.equal(classify(f=>f.events[0].package_name='different').has(2),false);
+assert.equal(classify(f=>f.events.push({...f.events[0]})).has(2),false);
+assert.equal(classify(f=>f.events.push({...f.events[0],source_row_fingerprint:'wrong'})).has(2),false);
+assert.equal(classify(()=>{},[R,{...R,action_id:99},H,E]).size,0);
+assert.equal(reconciliation.blockHistoricalBulk(R,{safe:false,category:'exception'},true).reconciliationGroup,'historical_account');
+assert.equal(reconciliation.blockHistoricalBulk(H,{safe:false,category:'exception'},true).reconciliationGroup,'historical_transaction');
+assert.equal(reconciliation.blockHistoricalBulk({...E,action_type:'create_mobile_record'},{safe:true,category:'new_mobile'},true).reconciliationGroup,'historical_customer');
+assert.equal(reconciliation.blockHistoricalBulk({...R,review_status:'rejected'},{safe:false,category:'exception'},true).category,'exception');
+assert.equal(classify(f=>f.clients[0].next_upgrade_date=null).has(3),false);
+assert.equal(classify(f=>f.clients[0].is_active=0).has(3),false);
+assert.equal(classify(()=>{},[{...R,review_status:'rejected'},H,E]).size,0);
+assert.equal(classify(()=>{},[{...R,action_type:'stage_base_account_conflict'},H,E]).size,0);
+assert.equal(classify(()=>{},[{...R,target_entity_id:21},H,E]).size,0);
+assert.equal(reconciliation.blockHistoricalBulk({...E},{safe:true,category:'existing_mobile'},true).safe,false);
+assert.equal(reconciliation.blockHistoricalBulk({...E,batch_id:20},{safe:true},true).safe,true);
+assert.equal(reconciliation.historicalWriteHeld({...E,applied_status:'failed'},true),true);
+assert.equal(reconciliation.historicalWriteHeld(E,true),true);
+assert.equal(reconciliation.historicalWriteHeld({...E,applied_status:'applied'},true),false);
+assert.equal(reconciliation.historicalWriteHeld({...E,batch_id:20},true),false);
+assert.equal(reconciliation.historicalWriteHeld(E,false),false);
+assert.equal(reconciliation.historicalWriteHeld({...E,action_type:'resolve_mobile_conflict'},true),false);
+assert.equal(reconciliation.blockHistoricalBulk(E,{safe:true},false).safe,true);
+console.log('TK2M_HISTORICAL_EVIDENCE_SYNTHETIC_PASS');
+
 const base = {
   action_id: 1, id: 1, match_id: 11, row_id: 101, batch_id: 7, source_row_number: 4,
   original_filename: 'dealer.xlsx', import_status: 'confirmed', classification: 'exact_match',

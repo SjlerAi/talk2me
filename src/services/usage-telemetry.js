@@ -4,6 +4,10 @@ const db = require('../config/db');
 
 let schemaPromise = null;
 let schemaReady = false;
+let failedWrites = 0;
+let lastFailedWriteAt = null;
+const captureStartedAt = new Date().toISOString();
+function captureStatus(){return {failedWrites,lastFailedWriteAt,captureStartedAt};}
 
 function clean(value, max = 255) {
   return String(value == null ? '' : value).trim().slice(0, max);
@@ -46,6 +50,8 @@ function normaliseRoute(value) {
   // save those keys in screen telemetry or management usage exports.
   route = route.replace(/^\/master-register\/(service|customer)\/[^/]+/i,
     '/master-register/$1/:key');
+  route = route.replace(/^\/temporary-cleanup\/review\/[^/]+\/[^/]+/i,'/temporary-cleanup/review/:type/:key');
+  route = route.replace(/^\/api\/uat\/library\/native\/[^/]+\/[^/]+/i,'/api/uat/library/native/:token/:file');
   route = route.replace(/\/[0-9]+(?=\/|$)/g, '/:id');
   route = route.replace(/\/[0-9a-f]{24,64}(?=\/|$)/gi, '/:token');
   return route.slice(0, 255);
@@ -95,7 +101,7 @@ async function trackEvent({
   httpStatus = null,
   metadata = null
 }) {
-  if (!eventType) return;
+  if (!eventType) return false;
   try {
     await ensureUsageSchema();
     const safeRoute = routePath ? normaliseRoute(routePath) : null;
@@ -114,9 +120,13 @@ async function trackEvent({
       httpStatus: Number(httpStatus) || null,
       metadata: safeMetadata
     });
+    return true;
   } catch (error) {
+    failedWrites++;
+    lastFailedWriteAt = new Date().toISOString();
     // Usage telemetry must never interrupt normal CRM work.
     if (process.env.NODE_ENV !== 'test') console.error('Usage telemetry write failed:', error.message);
+    return false;
   }
 }
 
@@ -135,20 +145,27 @@ function usageMiddleware() {
       || routePath.startsWith('/api/usage/');
 
     if (skip) return next();
+    let renderedView=null;
+    if(typeof res.render==='function'){
+      const originalRender=res.render;
+      res.render=function(view,...args){
+        // A literal, server-side EJS template name only; never render locals,
+        // query text or customer form contents in audit events.
+        if(renderedView===null&&typeof view==='string'&&/^[a-z0-9-]{1,100}$/.test(view))renderedView=view;
+        return originalRender.call(this,view,...args);
+      };
+    }
 
     res.on('finish', () => {
       const contentType = String(res.getHeader('content-type') || '').toLowerCase();
-      const isScreen = method === 'GET' && contentType.includes('text/html') && res.statusCode < 400;
-      const isAction = ['POST','PUT','PATCH','DELETE'].includes(method) && res.statusCode < 400;
-      if (!isScreen && !isAction) return;
-
-      void trackEvent({
-        staffId: user.id,
-        eventType: isScreen ? 'screen_view' : 'http_action',
-        routePath,
-        httpMethod: method,
-        httpStatus: res.statusCode
-      });
+      const successful=res.statusCode>=200&&res.statusCode<300;
+      const isScreen=successful&&contentType.includes('text/html')&&(method==='GET'||Boolean(renderedView));
+      const isAction=['POST','PUT','PATCH','DELETE'].includes(method)&&res.statusCode<400;
+      const isDocument=method==='GET'&&successful&&/^\/api\/uat\/library\/(?:files\/:id|documents\/:id\/preview)$/.test(routePath);
+      const base={staffId:user.id,routePath,httpMethod:method,httpStatus:res.statusCode};
+      if(isScreen)void trackEvent({...base,eventType:'screen_view',metadata:renderedView?{rendered_view:renderedView}:null});
+      if(isAction)void trackEvent({...base,eventType:'http_action'});
+      if(isDocument)void trackEvent({...base,eventType:'document_access'});
     });
 
     next();
@@ -158,6 +175,7 @@ function usageMiddleware() {
 module.exports = {
   ensureUsageSchema,
   trackEvent,
+  captureStatus,
   usageMiddleware,
   normaliseRoute,
   screenKeyForRoute,

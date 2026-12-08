@@ -10,6 +10,7 @@ const {
 const { retryMonthlyImportAction } = require('../services/monthly-import-finaliser');
 const {
   loadBulkPreview,
+  withImportSnapshot,
   finaliseBulkSafe
 } = require('../services/monthly-import-bulk-finaliser');
 const {
@@ -18,6 +19,11 @@ const {
   linkExistingTarget,
   decideException
 } = require('../services/monthly-import-exceptions');
+
+function withEvidence(rows,preview){
+  const byId=new Map(preview.rows.map(r=>[Number(r.row_id),r]));
+  return rows.map(row=>{const r=byId.get(Number(row.row_id));return {...row,reconciliation_category:r?.category||(preview.scopeLimitReached?'not_assessed':''),reconciliation_reason:r?.reason||(preview.scopeLimitReached?'Outside preview limit — narrow filters':'')};});
+}
 
 const router = express.Router();
 const allowedRoles = new Set(['owner', 'manager']);
@@ -60,13 +66,14 @@ function exceptionRedirect(req, res, message, isError = false) {
 
 router.get('/backoffice/monthly-import-management', requireAuth, ownerManagerOnly, async (req, res, next) => {
   try {
-    const [management, bulkPreview] = await Promise.all([
-      loadManagement(req.query, { panelMode: panelMode(req) }),
-      loadBulkPreview(req.query)
+    const [management,bulkPreview]=await withImportSnapshot(async connection=>[
+      await loadManagement(req.query,{connection,panelMode:panelMode(req)}),
+      await loadBulkPreview(req.query,{connection})
     ]);
     res.render('monthly-import-management', {
       title: 'Monthly Import Management',
       ...management,
+      rows:withEvidence(management.rows,bulkPreview),
       bulkPreview,
       statusRules: STATUS_RULES,
       notice: String(req.query.notice || '').slice(0, 500),
@@ -165,10 +172,13 @@ router.post('/backoffice/monthly-import-management/bulk/finalise',
 
 router.get('/backoffice/monthly-import-management.csv', requireAuth, ownerManagerOnly, async (req, res, next) => {
   try {
-    const management = await loadManagement(req.query, { exportAll: true, panelMode: panelMode(req) });
+    const [management,preview]=await withImportSnapshot(async connection=>[
+      await loadManagement(req.query,{connection,exportAll:true,panelMode:panelMode(req)}),
+      await loadBulkPreview(req.query,{connection})
+    ]);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="monthly-import-management.csv"');
-    res.send(`\uFEFF${toCsv(management.rows)}`);
+    res.send(`\uFEFF${toCsv(withEvidence(management.rows,preview))}`);
   } catch (error) { next(error); }
 });
 

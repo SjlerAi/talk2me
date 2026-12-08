@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const identityGuard = require('./crm-identity-import-guard');
+const historical = require('./tk2m-import-evidence-reconciliation');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 
 const SIM_CONTRACT_MONTHS = 36;
@@ -91,6 +92,7 @@ function requireResolvedMobileTarget(action, selectedClient, canonicalPhone) {
 }
 
 function isFinalisableAction(action) {
+  if (historical.historicalWriteHeld(action)) return false;
   if (action.applied_status !== 'not_applied') return false;
   return action.approval_status === 'approved'
     || (action.approval_status === 'pending' && FINALISABLE_NEW_ACTIONS.has(action.action_type));
@@ -124,10 +126,11 @@ async function autoApproveDeterministicMatches(context) {
   try {
     await connection.beginTransaction();
     const [rows] = await connection.execute(`
-      SELECT a.id,a.match_id,a.action_type,a.approval_status,m.review_status,m.classification,
+      SELECT a.id,a.match_id,a.action_type,a.approval_status,a.applied_status,r.batch_id,m.review_status,m.classification,
         m.confidence_score,m.proposed_client_id,m.proposed_fixed_service_id
       FROM monthly_import_actions a
       JOIN monthly_import_matches m ON m.id=a.match_id
+      JOIN monthly_import_rows r ON r.id=a.import_row_id
       WHERE a.applied_status='not_applied'
         AND a.approval_status='pending'
         AND m.review_status='pending'
@@ -138,7 +141,7 @@ async function autoApproveDeterministicMatches(context) {
     `);
     let approved = 0;
     for (const row of rows) {
-      if (!AUTO_APPROVED_ACTIONS.has(row.action_type)) continue;
+      if (historical.historicalWriteHeld(row)||!AUTO_APPROVED_ACTIONS.has(row.action_type)) continue;
       const deterministicTarget = row.action_type === 'link_mobile_client'
         ? row.proposed_client_id
         : row.proposed_fixed_service_id;
@@ -626,6 +629,9 @@ async function completeMonthlyImportAction(connection, action, context, {
   auditDescription = null,
   reviewNote = 'Approved during explicit Monthly Import finalisation.'
 } = {}) {
+  if (historical.historicalWriteHeld(action)) {
+    throw Error('Historical TK2M import evidence requires separate reconciliation; no automatic customer write is authorised.');
+  }
   if (!allowedStatuses.includes(action.applied_status)) {
     throw new Error(action.applied_status === 'applied'
       ? `Action #${action.id} has already been applied and cannot be reapplied.`

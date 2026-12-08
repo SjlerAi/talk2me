@@ -212,7 +212,9 @@
           <article><span>New fixed services</span><strong><%= Number(workflow.fixedCreates||0) %></strong><small>Only under a matched customer account.</small></article>
           <article><span>Excluded / deferred</span><strong><%= Number(workflow.excluded||0) %></strong><small>No live write.</small></article>
           <article><span>Already finalised</span><strong><%= Number(workflow.finalised||0) %></strong><small>Skipped on every repeat run.</small></article>
+          <article><span>Evidence already present</span><strong><%= Number(workflow.evidenceOnly||0) %></strong><small>No new customer update or applied action.</small></article>
         </div>
+        <% if(workflow.scopeLimitReached){ %><div class="phase-notice warning">Preview limit reached; use narrower filters in Monthly Import Management for exact counts.</div><% } %>
         <div class="phase-notice warning"><strong>Finalise through Monthly Import Management</strong><p><%= Number(workflow.unresolved||0) %> outstanding exception(s) still need attention. Preview and finalise safe records through the protected bulk workflow.</p></div>
         <nav class="finalise-form">
           <a class="button-link" href="<%= basePath %>/backoffice/monthly-import-management<%= panelMode?'?panel=1':'' %>">Open Monthly Import Management</a>

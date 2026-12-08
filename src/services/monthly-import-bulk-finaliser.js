@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const {isResolvedIdentityRejection}=require('./crm-import-identity-review');
+const historical=require('./tk2m-import-evidence-reconciliation');
 const { filtersFrom, whereFor, FROM_SQL } = require('./monthly-import-management');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 const {
@@ -50,7 +51,7 @@ function namedList(values, prefix, params) {
   }).join(',');
 }
 
-async function loadScopeRows(filtersInput, connection = db) {
+async function loadScopeRows(filtersInput, connection = db, { historicalOnly=false }={}) {
   const filters = filtersFrom(filtersInput);
   const where = whereFor(filters);
   const [rows] = await connection.query(`
@@ -58,6 +59,7 @@ async function loadScopeRows(filtersInput, connection = db) {
       r.id row_id,r.batch_id,r.source_row_number,r.row_fingerprint,r.import_status,
       r.phone_original,r.phone_normalised,r.account_number,r.customer_name,r.order_number,
       r.solution_id,r.mac_address,r.sim_number,r.package_name,r.raw_data_json,
+      DATE_FORMAT(r.transaction_date,'%Y-%m-%d') transaction_day,
       b.original_filename,b.import_type,b.source_system,
       m.id match_id,m.classification,m.match_domain,m.review_status,m.candidate_json,
       m.proposed_client_id,m.proposed_account_id,m.proposed_fixed_account_id,m.proposed_fixed_service_id,
@@ -65,7 +67,7 @@ async function loadScopeRows(filtersInput, connection = db) {
       a.approval_status,a.applied_status,a.error_text,a.proposed_json,
       COALESCE(ca.account_number,c.account_number) live_account_number
     ${FROM_SQL}
-    WHERE ${where.sql}
+    WHERE ${where.sql} ${historicalOnly?'AND b.id BETWEEN 1 AND 19':''}
     ORDER BY b.created_at,b.id,r.source_row_number,r.id
     LIMIT 5000
   `, where.params);
@@ -309,7 +311,7 @@ function buildCounts(rows) {
   const counts = {
     selected: rows.length, safe: 0, existingMobile: 0, newMobile: 0, fixed: 0,
     excluded: 0, exceptions: 0, conflicts: 0, missingInformation: 0,
-    fixedApprovals: 0, failed: 0, completed: 0, identityRejected: 0
+    fixedApprovals: 0, failed: 0, completed: 0, identityRejected: 0, evidenceOnly: 0
   };
   for (const row of rows) {
     if (row.safe) {
@@ -325,22 +327,50 @@ function buildCounts(rows) {
       else if (row.category === 'failed') counts.failed += 1;
       else if (row.category === 'completed') counts.completed += 1;
       else if (row.category === 'identity_rejected') counts.identityRejected += 1;
+      else if (row.category === 'evidence_only') counts.evidenceOnly += 1;
       else counts.exceptions += 1;
     }
   }
   return counts;
 }
 
+// A shared snapshot also keeps original status rows and the current
+// reconciliation overlay consistent in the management screen and CSV.
+async function withImportSnapshot(work,connection=db){
+  if(!historical.enabled()||connection!==db)return work(connection);
+  const snapshot=await db.getConnection();
+  try{
+    await snapshot.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await snapshot.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    return await work(snapshot);
+  }finally{
+    try{await snapshot.rollback();}finally{snapshot.release();}
+  }
+}
 async function loadBulkPreview(filtersInput, { connection = db } = {}) {
+  if(historical.enabled()&&connection===db)return withImportSnapshot(snapshot=>loadBulkPreview(filtersInput,{connection:snapshot}),connection);
   const scope = await loadScopeRows(filtersInput, connection);
   const evidence = await loadSafetyEvidence(connection, scope.rows);
-  const rows = scope.rows.map(row => decorateClassification(row, classifyBulkSafety(row, evidence)));
+  let reconciled=new Map();
+  if(historical.enabled()&&scope.rows.some(historical.historicalAuto)){
+    const legacy=await loadScopeRows({},connection,{historicalOnly:true});
+    // Never resolve based on a truncated historical identity scope.
+    if(legacy.rows.length>=5000)throw Error('Historical import evidence scope exceeds the verified limit; review scope before reconciliation.');
+    reconciled=await historical.loadReconciliation(connection,legacy.rows);
+  }
+  const rows = scope.rows.map(row => {
+    const original=classifyBulkSafety(row,evidence);
+    const candidate=reconciled.get(Number(row.row_id));
+    const decision=candidate&&(row.action_type!=='link_mobile_client'||original.safe)?candidate:historical.blockHistoricalBulk(row,original);
+    return decorateClassification(row,decision);
+  });
   return {
     filters: scope.filters,
     rows,
     safeRows: rows.filter(row => row.safe),
     excludedRows: rows.filter(row => !row.safe),
-    counts: buildCounts(rows)
+    counts: buildCounts(rows),
+    scopeLimitReached: scope.rows.length>=5000
   };
 }
 
@@ -362,8 +392,8 @@ async function finaliseBulkSafe(filtersInput, context, {
   const results = {
     selected: preview.counts.selected,
     applied: [],
-    skipped: preview.rows.filter(row => ['completed','identity_rejected'].includes(row.category)),
-    exceptions: preview.rows.filter(row => !row.safe && !['completed','identity_rejected','failed'].includes(row.category)),
+    skipped: preview.rows.filter(row => ['completed','identity_rejected','evidence_only'].includes(row.category)),
+    exceptions: preview.rows.filter(row => !row.safe && !['completed','identity_rejected','evidence_only','failed'].includes(row.category)),
     failed: preview.rows.filter(row => row.category === 'failed')
   };
   const safeIds = preview.safeRows.map(row => Number(row.action_id));
@@ -382,7 +412,7 @@ async function finaliseBulkSafe(filtersInput, context, {
           chunkResults.exceptions.push({ action_id: actionId, reason: 'The action no longer exists.', requiredAction: 'Add missing information' });
           continue;
         }
-        const current = decorateClassification(action, classifyBulkSafety(action, evidence));
+        const current = decorateClassification(action, historical.blockHistoricalBulk(action,classifyBulkSafety(action, evidence)));
         if (['completed','identity_rejected'].includes(current.category)) {
           chunkResults.skipped.push(current);
           continue;
@@ -472,5 +502,6 @@ module.exports = {
   classifyBulkSafety,
   buildCounts,
   loadBulkPreview,
+  withImportSnapshot,
   finaliseBulkSafe
 };

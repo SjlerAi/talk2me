@@ -48,7 +48,7 @@ router.post('/api/usage/events', requireAuth, async (req, res) => {
     if (['success','requested','blocked','unconfigured','observed'].includes(outcome)) metadata.outcome = outcome;
   }
 
-  await trackEvent({
+  const recorded = await trackEvent({
     staffId: req.session.user.id,
     eventType,
     screenKey,
@@ -62,6 +62,7 @@ router.post('/api/usage/events', requireAuth, async (req, res) => {
     httpStatus: 200,
     metadata: Object.keys(metadata).length ? metadata : null
   });
+  if (!recorded) return res.status(503).json({ok:false,error:'Audit event not recorded'});
   res.json({ ok: true });
 });
 
