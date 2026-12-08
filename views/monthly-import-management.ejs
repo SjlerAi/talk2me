@@ -26,7 +26,7 @@ const statusCards = [
 ];
 const supplierName = value => ({ B12:'B12', SIEBEL:'Siebel', FIXED_BASE:'Fixed Base' }[value] || value || 'Unknown');
 const importName = value => ({ activation:'Activation', upgrade:'Upgrade', fixed_base:'Fixed' }[value] || 'Import');
-const resultFor = row => row.reconciliation_category==='evidence_only'?'Evidence already present':row.reconciliation_category==='historical_review'?'Historical review required':({
+const resultFor = row => row.reconciliation_category==='evidence_only'?'Evidence already present':row.reconciliation_category==='historical_review'?'Historical review required':row.reconciliation_category==='not_assessed'?'Not assessed — narrow filters':({
   mobile_updated: 'Existing customer updated',
   new_mobile: 'New customer',
   new_mobile_account: 'Needs account number',
@@ -40,7 +40,8 @@ const resultFor = row => row.reconciliation_category==='evidence_only'?'Evidence
 }[row.status_key] || 'Waiting');
 const needsFor = row => {
   if(row.reconciliation_category==='evidence_only')return 'Retain evidence — no customer update';
-  if(row.reconciliation_category==='historical_review')return 'Verify identity and transaction before any change';
+  if(row.reconciliation_category==='historical_review')return row.reconciliation_reason||'Verify identity and transaction before any change';
+  if(row.reconciliation_category==='not_assessed')return 'Narrow the filters for verification';
   if (row.status_key === 'new_mobile_account') return 'Approve account number';
   if (row.status_key === 'conflict') return 'Review conflict';
   if (row.status_key === 'failed') return 'Retry';
@@ -160,6 +161,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
           <section class="mim-manager-group mim-next-step"><span class="mim-group-label">What needs to happen</span><strong><%= nextStep %></strong></section>
           <section class="mim-manager-group mim-action"><span class="mim-group-label">Action</span>
             <% if(row.reconciliation_category==='evidence_only'){ %><span class="mim-no-action">Evidence retained</span>
+            <% } else if(row.reconciliation_category==='not_assessed'){ %><span class="mim-no-action">Narrow filters</span>
             <% } else if(row.reconciliation_category==='historical_review'){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review evidence</a>
             <% } else if(row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn primary" name="decision" value="approve">Approve fixed creation</button></form>
             <% } else if(row.status_key==='new_mobile_account'){ %><a class="btn primary" href="<%= basePath %>/approvals?q=<%= encodeURIComponent(row.live_client_name||row.live_client_phone||row.live_client_id) %><%= panelMode?'&panel=1':'' %>">Approve account number</a>

@@ -22,8 +22,24 @@ function historicalAuto(row){
     (String(row.action_type||'').startsWith('stage_base_')||['link_existing_mobile_base','link_mobile_client','create_mobile_record'].includes(row.action_type));
 }
 function blockHistoricalBulk(row,classification,active=enabled()){
-  if(active&&historicalAuto(row)&&classification.safe)return {safe:false,category:'historical_review',reason:row.action_type==='create_mobile_record'?'Historical provisional creation requires verified identity and current supplier evidence; no new customer is created automatically.':'Historical customer update requires verified account and transaction evidence; automatic application is held.',requiredAction:'Review historical evidence'};
-  return classification;
+  if(!active||!historicalAuto(row))return classification;
+  if(classification.category==='evidence_only')return classification;
+  if(['completed','failed','identity_rejected','missing_information','account_number'].includes(classification.category)||['rejected','deferred'].includes(row.approval_status)||['rejected','deferred'].includes(row.review_status)||row.applied_status!=='not_applied'||row.import_status!=='confirmed')return classification;
+  let group,reason;
+  if(String(row.action_type).startsWith('stage_base_')){
+    group='historical_account';
+    reason='Stored Base Details evidence still requires account, client or Master Register link verification. Preserve prior conflicts; do not import the service again.';
+  }else if(row.action_type==='link_existing_mobile_base'){
+    group='historical_transaction';
+    reason='Verify the existing supplier-service relationship and matching original activation or upgrade transaction. Do not replay or overwrite historical dates.';
+  }else if(classification.safe&&row.action_type==='create_mobile_record'){
+    group='historical_customer';
+    reason='Historical provisional creation requires verified identity and current supplier evidence; no new customer is created automatically.';
+  }else if(classification.safe&&row.action_type==='link_mobile_client'){
+    group='historical_transaction';
+    reason='Historical customer update requires verified account and transaction evidence; automatic application is held.';
+  }else return classification;
+  return {safe:false,category:'historical_review',reconciliationGroup:group,reason,requiredAction:'Review historical evidence'};
 }
 function evidenceResult(reason){return {safe:false,category:'evidence_only',reason,requiredAction:'Evidence already present — no customer update'};}
 function buildReconciliation(rows,{accounts,clients,base,master,events,decisions}){
@@ -38,9 +54,10 @@ function buildReconciliation(rows,{accounts,clients,base,master,events,decisions
   const permitted=(r,account,client)=>!blockedRows.has(id(r.row_id))&&!blockedAccounts.has(id(account))&&!blockedClients.has(id(client));
   const uniqueAccount=(code,target)=>{const k=core(code);const a=k&&one(byAccount.get(k));return a&&sameId(a.id,target)?a:null;};
   const clientMatches=(c,p,a)=>validDirect(c)&&direct(c)===p&&sameId(c.account_id,a);
-  const baseProof=new Map(),result=new Map();
+  const baseProof=new Map(),result=new Map(),uniqueRows=indexed(rows,r=>id(r.row_id));
+  const uniqueSource=r=>one(uniqueRows.get(id(r.row_id)))===r;
   for(const r of rows){
-    if(!historicalAuto(r)||!BASE_TYPES.has(r.action_type)||!eligible(r))continue;
+    if(!historicalAuto(r)||!BASE_TYPES.has(r.action_type)||!eligible(r)||!uniqueSource(r))continue;
     const p=phone(r.phone_original||r.phone_normalised),b=p&&one(basePhone.get(p));
     if(!b||!sameId(b.source_row_id,r.row_id)||!sameId(b.source_batch_id,r.batch_id)||b.source_row_fingerprint!==r.row_fingerprint)continue;
     const a=uniqueAccount(r.account_number,b.account_id);
@@ -58,7 +75,9 @@ function buildReconciliation(rows,{accounts,clients,base,master,events,decisions
     result.set(id(r.row_id),evidenceResult('Original supplier row, unique account and active Master Register service link agree. The stored evidence is retained; this does not certify current contract details or create a CRM client.'));
   }
   function exactEvent(r,p,a,c,b){
-    const es=(eventRows.get(id(r.row_id))||[]).filter(e=>sameId(e.batch_id,r.batch_id)&&e.source_row_fingerprint===r.row_fingerprint&&phone(e.msisdn_normalised)===p&&str(r.transaction_day)&&e.transaction_day===r.transaction_day);
+    const all=eventRows.get(id(r.row_id))||[];
+    if(all.length!==1)return false;
+    const es=all.filter(e=>sameId(e.batch_id,r.batch_id)&&e.source_row_fingerprint===r.row_fingerprint&&phone(e.msisdn_normalised)===p&&str(r.transaction_day)&&e.transaction_day===r.transaction_day);
     if(es.length!==1)return false;
     const e=es[0];
     return e.source_system===r.source_system&&e.event_type===r.import_type&&
@@ -68,7 +87,7 @@ function buildReconciliation(rows,{accounts,clients,base,master,events,decisions
       (!str(r.package_name)||str(e.package_name)===str(r.package_name));
   }
   for(const r of rows){
-    if(!historicalAuto(r)||!eligible(r))continue;
+    if(!historicalAuto(r)||!eligible(r)||!uniqueSource(r))continue;
     const p=phone(r.phone_original||r.phone_normalised);
     if(!p)continue;
     const bs=basePhone.get(p)||[],b=one(bs);

@@ -19,7 +19,9 @@ const EXCEPTION_FILTERS = Object.freeze([
   ['missing_phone', 'Missing phone'],
   ['missing_account', 'Missing account number'],
   ['conflict', 'Conflict'],
-  ['historical_review','Historical customer / transaction verification'],
+  ['historical_account','Historical account and service links'],
+  ['historical_transaction','Historical transaction verification'],
+  ['historical_customer','Historical proposed customer identity'],
   ['fixed_approval', 'Fixed approval'],
   ['failed', 'Failed'],
   ['deferred', 'Deferred'],
@@ -54,7 +56,7 @@ function exceptionKind(row) {
   if (row.applied_status === 'failed' || row.category === 'failed') return 'failed';
   if (row.approval_status === 'rejected' || row.review_status === 'rejected') return 'rejected';
   if (row.approval_status === 'deferred' || row.review_status === 'deferred') return 'deferred';
-  if(row.category==='historical_review')return 'historical_review';
+  if(row.category==='historical_review')return FILTER_KEYS.has(row.reconciliationGroup)?row.reconciliationGroup:'conflict';
   if (row.category === 'conflict' || row.classification === 'conflict') return 'conflict';
   if (row.category === 'fixed_approval') return 'fixed_approval';
   if (row.match_domain === 'mobile'
@@ -73,7 +75,9 @@ function managerAction(row) {
   if (kind === 'missing_phone') return 'Add or correct phone number';
   if (kind === 'missing_account') return 'Add or correct account number';
   if (kind === 'fixed_approval') return 'Approve fixed creation';
-  if(kind==='historical_review')return 'Verify current identity, account and transaction evidence before approving any change';
+  if(kind==='historical_account')return 'Verify the unique customer account and service relationship';
+  if(kind==='historical_transaction')return 'Verify the original transaction and current customer details';
+  if(kind==='historical_customer')return 'Obtain verified customer identity and current supplier evidence';
   if (kind === 'failed') return 'Retry supported failed action';
   if (kind === 'deferred') return 'Deferred — update the record before rechecking';
   if (kind === 'rejected') return isResolvedIdentityRejection(row)?'NO recorded — no further review needed':'Rejected — update the record before rechecking';

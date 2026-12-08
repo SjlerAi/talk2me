@@ -334,18 +334,21 @@ function buildCounts(rows) {
   return counts;
 }
 
-async function loadBulkPreview(filtersInput, { connection = db } = {}) {
-  // All evidence for a live report is taken from one read-only snapshot.
-  if (historical.enabled() && connection===db) {
-    const snapshot=await db.getConnection();
-    try {
-      await snapshot.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-      await snapshot.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
-      return await loadBulkPreview(filtersInput,{connection:snapshot});
-    } finally {
-      try {await snapshot.rollback();} finally {snapshot.release();}
-    }
+// A shared snapshot also keeps original status rows and the current
+// reconciliation overlay consistent in the management screen and CSV.
+async function withImportSnapshot(work,connection=db){
+  if(!historical.enabled()||connection!==db)return work(connection);
+  const snapshot=await db.getConnection();
+  try{
+    await snapshot.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await snapshot.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    return await work(snapshot);
+  }finally{
+    try{await snapshot.rollback();}finally{snapshot.release();}
   }
+}
+async function loadBulkPreview(filtersInput, { connection = db } = {}) {
+  if(historical.enabled()&&connection===db)return withImportSnapshot(snapshot=>loadBulkPreview(filtersInput,{connection:snapshot}),connection);
   const scope = await loadScopeRows(filtersInput, connection);
   const evidence = await loadSafetyEvidence(connection, scope.rows);
   let reconciled=new Map();
@@ -499,5 +502,6 @@ module.exports = {
   classifyBulkSafety,
   buildCounts,
   loadBulkPreview,
+  withImportSnapshot,
   finaliseBulkSafe
 };
