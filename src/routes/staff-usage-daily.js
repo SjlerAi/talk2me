@@ -2,6 +2,7 @@
 const express=require('express');
 const {requireOwner}=require('../middleware/auth');
 const daily=require('../services/tk2m-daily-screen-usage');
+const {captureStatus}=require('../services/usage-telemetry');
 const router=express.Router();
 
 function csvCell(v){
@@ -13,6 +14,7 @@ function filterError(error){return /^(Choose |Invalid staff filter|Unknown staff
 async function build(req,res,next,format){
  try{
   const data=await daily.report(req.query);
+  data.captureStatus=captureStatus();
   res.set('Cache-Control','private, no-store');
   if(format==='csv'){
    const rows=[['Section','Category','Screen','Tracking route / launcher','Status','Page views','Launcher clicks','Window opens','Button attempts','Staff with observations','Users observed','Logins','Logouts','First login (SAST)','Last login (SAST)','Last logout (SAST)','Alerts acknowledged','Briefings reviewed','Messages sent','Read receipts','Linked replies','Tasks seen','Tasks completed','Staff name','Role','Account status','First recorded activity (SAST)','Last recorded activity (SAST)','Unclassified events','Successful requests','Audited changes']];
@@ -31,6 +33,7 @@ async function build(req,res,next,format){
     }
    }
    append(['Summary','Period',data.filter.first+' to '+data.filter.last,'SAST']);
+   append(['Coverage','Current worker write failures since '+data.captureStatus.captureStartedAt,'','',String(data.captureStatus.failedWrites)]);
    for(const [name,counts] of Object.entries({Unclassified:data.unclassified,Unattributed:data.unattributed}))append(['Coverage',name,'','',counts.total?'Review required':'None recorded',counts.views,counts.launches,counts.windows,counts.buttons]);
    for(const p of data.visibleStaff){
     append(['Staff',p.role,p.full_name,'','',p.views,p.launches,p.windows,p.buttons,'',p.active?'Active':'Inactive',
