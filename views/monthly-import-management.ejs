@@ -26,7 +26,7 @@ const statusCards = [
 ];
 const supplierName = value => ({ B12:'B12', SIEBEL:'Siebel', FIXED_BASE:'Fixed Base' }[value] || value || 'Unknown');
 const importName = value => ({ activation:'Activation', upgrade:'Upgrade', fixed_base:'Fixed' }[value] || 'Import');
-const resultFor = row => ({
+const resultFor = row => row.reconciliation_category==='evidence_only'?'Evidence already present':row.reconciliation_category==='historical_review'?'Historical review required':row.reconciliation_category==='not_assessed'?'Not assessed — narrow filters':({
   mobile_updated: 'Existing customer updated',
   new_mobile: 'New customer',
   new_mobile_account: 'Needs account number',
@@ -39,6 +39,9 @@ const resultFor = row => ({
   ready: 'Ready to finalise'
 }[row.status_key] || 'Waiting');
 const needsFor = row => {
+  if(row.reconciliation_category==='evidence_only')return 'Retain evidence — no customer update';
+  if(row.reconciliation_category==='historical_review')return row.reconciliation_reason||'Verify identity and transaction before any change';
+  if(row.reconciliation_category==='not_assessed')return 'Narrow the filters for verification';
   if (row.status_key === 'new_mobile_account') return 'Approve account number';
   if (row.status_key === 'conflict') return 'Review conflict';
   if (row.status_key === 'failed') return 'Retry';
@@ -49,7 +52,7 @@ const needsFor = row => {
 const accountFor = row => row.live_account_number || row.live_fixed_account_number || row.imported_account_number || '';
 const bulkQuery = makeQuery({}, ['page','page_size']);
 const bulkCounts = bulkPreview.counts;
-const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts.identityRejected||0);
+const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts.identityRejected||0) - (bulkCounts.evidenceOnly||0);
 %>
 <main class="mim-shell">
   <header class="mim-hero">
@@ -71,10 +74,19 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
     </section>
   <% } %>
 
+  <p class="subtle">Stored import statuses below are historical decisions. The reconciliation and outstanding-work counts use current evidence; no customer, contract or original import status is changed by viewing them.</p>
   <section class="mim-summary" aria-label="Import summary">
     <% statusCards.forEach(card => { %><a class="mim-summary-card <%= card[2] %>" href="<%= ['total','excluded','completed','new_mobile'].includes(card[2])?'#results':basePath+'/backoffice/monthly-import-management?'+makeQuery({business_status:card[2],page:1}) %>"><span><%= card[0] %></span><strong><%= Number(card[1]||0) %></strong></a><% }) %>
   </section>
 
+  <% if(bulkCounts.evidenceOnly){ %>
+  <section class="panel">
+    <h2><%= bulkCounts.evidenceOnly %> already captured — no customer update</h2>
+    <p>Original supplier evidence and verified account/service links or transactions already exist. These rows are not new approvals or applied actions. Current contract validity and outstanding customer relationships remain separate.</p>
+    <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?<%= bulkQuery %>#evidence">View verified evidence</a>
+  </section>
+  <% } %>
+  <% if(bulkPreview.scopeLimitReached){ %><p class="notice error">The preview reached its 5,000-row limit. Narrow the filters before interpreting the totals.</p><% } %>
   <section class="mim-bulk-workflow" aria-label="Bulk processing summary">
     <article class="panel mim-bulk-section mim-bulk-safe">
       <header>
@@ -148,7 +160,10 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
           <section class="mim-manager-group mim-result"><span class="mim-group-label">Result</span><span class="mim-badge <%= row.status_key %>"><%= resultFor(row) %></span></section>
           <section class="mim-manager-group mim-next-step"><span class="mim-group-label">What needs to happen</span><strong><%= nextStep %></strong></section>
           <section class="mim-manager-group mim-action"><span class="mim-group-label">Action</span>
-            <% if(row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn primary" name="decision" value="approve">Approve fixed creation</button></form>
+            <% if(row.reconciliation_category==='evidence_only'){ %><span class="mim-no-action">Evidence retained</span>
+            <% } else if(row.reconciliation_category==='not_assessed'){ %><span class="mim-no-action">Narrow filters</span>
+            <% } else if(row.reconciliation_category==='historical_review'){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review evidence</a>
+            <% } else if(row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn primary" name="decision" value="approve">Approve fixed creation</button></form>
             <% } else if(row.status_key==='new_mobile_account'){ %><a class="btn primary" href="<%= basePath %>/approvals?q=<%= encodeURIComponent(row.live_client_name||row.live_client_phone||row.live_client_id) %><%= panelMode?'&panel=1':'' %>">Approve account number</a>
             <% } else if(row.status_key==='conflict'){ %><a class="btn primary" href="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/review?filter=conflict<%= panelMode?'&panel=1':'' %>">Review conflict</a>
             <% } else if(row.status_key==='failed' && row.action_id){ %><form method="post" action="<%= basePath %>/backoffice/monthly-import-management/actions/<%= row.action_id %>/retry<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn primary">Retry</button></form>

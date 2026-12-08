@@ -108,11 +108,14 @@ async function dashboard(hasMatchingSchema) {
       failed: finalisation.failed,
       approvedReady: finalisation.approved_ready,
       proposedNew: finalisation.proposed_new,
-      unresolved: bulkPreview.counts.excluded - bulkPreview.counts.completed - (bulkPreview.counts.identityRejected||0),
+      unresolved: bulkPreview.counts.excluded - bulkPreview.counts.completed - (bulkPreview.counts.identityRejected||0) - (bulkPreview.counts.evidenceOnly||0),
+      evidenceOnly: bulkPreview.counts.evidenceOnly||0,
+      currentSafe:bulkPreview.counts.safe,
+      scopeLimitReached:bulkPreview.scopeLimitReached,
       excluded: finalisation.excluded,
-      mobileUpdates: finalisation.mobile_updates,
+      mobileUpdates: bulkPreview.counts.existingMobile,
       fixedUpdates: finalisation.fixed_updates,
-      provisionalMobile: finalisation.provisional_mobile,
+      provisionalMobile: bulkPreview.counts.newMobile,
       fixedCreates: finalisation.fixed_creates
     };
     [conflicts] = await db.query(`

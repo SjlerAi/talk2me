@@ -296,7 +296,8 @@ function toCsv(rows) {
     ['Live client ID', 'live_client_id'], ['Live client name', 'live_client_name'], ['Live client phone', 'live_client_phone'],
     ['Live account ID', 'live_account_id'], ['Live account number', 'live_account_number'],
     ['Live fixed account ID', 'live_fixed_account_id'], ['Live fixed account number', 'live_fixed_account_number'],
-    ['Live fixed service ID', 'live_fixed_service_id'], ['Live fixed service', 'live_fixed_service_title']
+    ['Live fixed service ID', 'live_fixed_service_id'], ['Live fixed service', 'live_fixed_service_title'],
+    ['Current evidence classification','reconciliation_category'], ['Evidence reason','reconciliation_reason']
   ];
   return [
     columns.map(([label]) => csvCell(label)).join(','),

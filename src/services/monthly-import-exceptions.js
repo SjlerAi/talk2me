@@ -2,12 +2,14 @@
 
 const db = require('../config/db');
 const {isResolvedIdentityRejection}=require('./crm-import-identity-review');
+const historical=require('./tk2m-import-evidence-reconciliation');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
 const { matchSingleRow, normaliseAccount } = require('./monthly-import-matcher');
 const {
   loadScopeRows,
   loadSafetyEvidence,
-  classifyBulkSafety
+  classifyBulkSafety,
+  loadBulkPreview
 } = require('./monthly-import-bulk-finaliser');
 const { writeAudit } = require('./monthly-import-finaliser');
 
@@ -17,6 +19,9 @@ const EXCEPTION_FILTERS = Object.freeze([
   ['missing_phone', 'Missing phone'],
   ['missing_account', 'Missing account number'],
   ['conflict', 'Conflict'],
+  ['historical_account','Historical account and service links'],
+  ['historical_transaction','Historical transaction verification'],
+  ['historical_customer','Historical proposed customer identity'],
   ['fixed_approval', 'Fixed approval'],
   ['failed', 'Failed'],
   ['deferred', 'Deferred'],
@@ -51,6 +56,7 @@ function exceptionKind(row) {
   if (row.applied_status === 'failed' || row.category === 'failed') return 'failed';
   if (row.approval_status === 'rejected' || row.review_status === 'rejected') return 'rejected';
   if (row.approval_status === 'deferred' || row.review_status === 'deferred') return 'deferred';
+  if(row.category==='historical_review')return FILTER_KEYS.has(row.reconciliationGroup)?row.reconciliationGroup:'conflict';
   if (row.category === 'conflict' || row.classification === 'conflict') return 'conflict';
   if (row.category === 'fixed_approval') return 'fixed_approval';
   if (row.match_domain === 'mobile'
@@ -69,6 +75,9 @@ function managerAction(row) {
   if (kind === 'missing_phone') return 'Add or correct phone number';
   if (kind === 'missing_account') return 'Add or correct account number';
   if (kind === 'fixed_approval') return 'Approve fixed creation';
+  if(kind==='historical_account')return 'Verify the unique customer account and service relationship';
+  if(kind==='historical_transaction')return 'Verify the original transaction and current customer details';
+  if(kind==='historical_customer')return 'Obtain verified customer identity and current supplier evidence';
   if (kind === 'failed') return 'Retry supported failed action';
   if (kind === 'deferred') return 'Deferred — update the record before rechecking';
   if (kind === 'rejected') return isResolvedIdentityRejection(row)?'NO recorded — no further review needed':'Rejected — update the record before rechecking';
@@ -131,11 +140,10 @@ async function loadExceptionQueue(input, { connection = db, panelMode = false } 
     .filter(key => input[key] !== '' && input[key] != null)
     .map(key => [key, input[key]]));
   if (filters.batch) scope.batch = filters.batch;
-  const { rows: sourceRows } = await loadScopeRows(scope, connection);
-  const evidence = await loadSafetyEvidence(connection, sourceRows);
-  const outstanding = sourceRows
-    .map(row => decorateException({ ...row, ...classifyBulkSafety(row, evidence) }))
-    .filter(row => !row.safe && row.category !== 'completed')
+  const preview = await loadBulkPreview(scope,{connection});
+  const outstanding = preview.rows
+    .filter(row => !row.safe && !['completed','evidence_only'].includes(row.category))
+    .map(decorateException)
     .filter(row => matchesQueueFilter(row, filters));
   const pages = Math.max(1, Math.ceil(outstanding.length / filters.page_size));
   filters.page = Math.min(filters.page, pages);
@@ -180,7 +188,7 @@ async function classifyRowInCurrentScope(connection, rowId) {
   const evidence = await loadSafetyEvidence(connection, scope.rows, { lock: true });
   const row = scope.rows.find(item => Number(item.row_id) === Number(rowId));
   if (!row) throw new Error('The corrected record could not be reloaded.');
-  return { row, safety: classifyBulkSafety(row, evidence) };
+  return { row, safety: historical.blockHistoricalBulk(row,classifyBulkSafety(row, evidence)) };
 }
 
 async function rematchLockedRow(connection, row) {
