@@ -15,18 +15,28 @@ async function build(req,res,next,format){
   const data=await daily.report(req.query);
   res.set('Cache-Control','private, no-store');
   if(format==='csv'){
-   const rows=[['Section','Category','Screen','Tracking route / launcher','Status','Page views','Launcher clicks','Window opens','Button attempts','Staff with observations','Users observed','Logins','Logouts','First login (SAST)','Last login (SAST)','Last logout (SAST)','Alerts acknowledged','Briefings reviewed','Messages sent','Read receipts','Linked replies','Tasks seen','Tasks completed']];
+   const rows=[['Section','Category','Screen','Tracking route / launcher','Status','Page views','Launcher clicks','Window opens','Button attempts','Staff with observations','Users observed','Logins','Logouts','First login (SAST)','Last login (SAST)','Last logout (SAST)','Alerts acknowledged','Briefings reviewed','Messages sent','Read receipts','Linked replies','Tasks seen','Tasks completed','Staff name','Role','Account status','First recorded activity (SAST)','Last recorded activity (SAST)','Unclassified events','Successful requests','Audited changes']];
+   const columnCount=rows[0].length;
+   const append=row=>{while(row.length<columnCount)row.push('');rows.push(row);};
+   const at=v=>v?new Date(v).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'';
    for(const s of data.screens){
-    rows.push(['Screens',s.category,s.label,s.path||('Launcher: '+s.feature),s.status,
+    append(['Screens',s.category,s.label,s.path||('Launcher: '+s.feature),s.status,
       s.views,s.launches,s.windows,s.buttons,s.users,
       s.staffNames.map(x=>x.name+' ('+x.count+')').join('; ')]);
+    for(const p of s.staffUsage){
+      const row=Array(columnCount).fill('');
+      row.splice(0,9,'Employee by screen',s.category,s.label,s.path||('Launcher: '+s.feature),p.tracked?'Observed':'No recorded use',p.views,p.launches,p.windows,p.buttons);
+      row[23]=p.name;row[24]=p.role;row[25]=p.active?'Active':'Inactive';
+      append(row);
+    }
    }
-   rows.push(['Summary','Period',data.filter.first+' to '+data.filter.last,'SAST','','','','','','','']);
+   append(['Summary','Period',data.filter.first+' to '+data.filter.last,'SAST']);
+   for(const [name,counts] of Object.entries({Unclassified:data.unclassified,Unattributed:data.unattributed}))append(['Coverage',name,'','',counts.total?'Review required':'None recorded',counts.views,counts.launches,counts.windows,counts.buttons]);
    for(const p of data.visibleStaff){
-    const at=v=>v?new Date(v).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'';
-    rows.push(['Staff',p.role,p.full_name,'','',p.views,p.launches,p.windows,p.buttons,'',p.active?'Active':'Inactive',
+    append(['Staff',p.role,p.full_name,'','',p.views,p.launches,p.windows,p.buttons,'',p.active?'Active':'Inactive',
      p.logins||0,p.logouts||0,at(p.firstLoginAt),at(p.lastLoginAt),at(p.lastLogoutAt),
-     p.alertsAcknowledged||0,p.briefsReviewed||0,p.messagesSent,p.reads,p.replies,p.tasksSeen,p.tasksCompleted]);
+     p.alertsAcknowledged||0,p.briefsReviewed||0,p.messagesSent,p.reads,p.replies,p.tasksSeen,p.tasksCompleted,
+     p.full_name,p.role,p.active?'Active':'Inactive',at(p.firstRecordedActivityAt),at(p.lastRecordedActivityAt),p.unclassified,p.httpRequests,p.changes]);
    }
    const body=rows.map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n';
    res.set('Content-Type','text/csv; charset=utf-8');
