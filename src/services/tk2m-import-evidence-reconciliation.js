@@ -21,6 +21,9 @@ function historicalAuto(row){
   return Number.isSafeInteger(batch)&&batch>=1&&batch<=19&&
     (String(row.action_type||'').startsWith('stage_base_')||['link_existing_mobile_base','link_mobile_client','create_mobile_record'].includes(row.action_type));
 }
+function historicalWriteHeld(row,active=enabled()){
+  return active&&historicalAuto(row)&&['not_applied','failed'].includes(row.applied_status);
+}
 function blockHistoricalBulk(row,classification,active=enabled()){
   if(!active||!historicalAuto(row))return classification;
   if(classification.category==='evidence_only')return classification;
@@ -118,4 +121,4 @@ async function loadReconciliation(connection,rows){
   const decisions=await read('SELECT original_source_row_id,latest_source_row_id,account_id,client_id,decision FROM account_intelligence_identity_import_proposals');
   return buildReconciliation(rows,{accounts,clients,base,master,events,decisions});
 }
-module.exports={enabled,historicalAuto,blockHistoricalBulk,buildReconciliation,loadReconciliation};
+module.exports={enabled,historicalAuto,historicalWriteHeld,blockHistoricalBulk,buildReconciliation,loadReconciliation};

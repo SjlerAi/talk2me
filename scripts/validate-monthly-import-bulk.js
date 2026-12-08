@@ -70,6 +70,12 @@ assert.equal(classify(()=>{},[{...R,action_type:'stage_base_account_conflict'},H
 assert.equal(classify(()=>{},[{...R,target_entity_id:21},H,E]).size,0);
 assert.equal(reconciliation.blockHistoricalBulk({...E},{safe:true,category:'existing_mobile'},true).safe,false);
 assert.equal(reconciliation.blockHistoricalBulk({...E,batch_id:20},{safe:true},true).safe,true);
+assert.equal(reconciliation.historicalWriteHeld({...E,applied_status:'failed'},true),true);
+assert.equal(reconciliation.historicalWriteHeld(E,true),true);
+assert.equal(reconciliation.historicalWriteHeld({...E,applied_status:'applied'},true),false);
+assert.equal(reconciliation.historicalWriteHeld({...E,batch_id:20},true),false);
+assert.equal(reconciliation.historicalWriteHeld(E,false),false);
+assert.equal(reconciliation.historicalWriteHeld({...E,action_type:'resolve_mobile_conflict'},true),false);
 assert.equal(reconciliation.blockHistoricalBulk(E,{safe:true},false).safe,true);
 console.log('TK2M_HISTORICAL_EVIDENCE_SYNTHETIC_PASS');
 
