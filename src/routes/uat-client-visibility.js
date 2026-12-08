@@ -5,6 +5,7 @@ const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { normaliseFilters,buildWorkConditions } = require('../services/uat-customer-filters');
 const { parseAttention,buildAttentionConditions,reasonLabels } = require('../services/uat-customer-attention');
+const {protection}=require('../services/tk2m-prospect-row-actions');
 
 const router = express.Router();
 const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true';
@@ -59,7 +60,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     const filters=normaliseFilters(req.query);
     const attention=parseAttention(req.query);
     const q=filters.q;
-    const view=['all','prospects','incomplete','unassigned','archived'].includes(String(req.query.view||''))
+    const view=['all','prospects','incomplete','unassigned','archived','won'].includes(String(req.query.view||''))
       ? String(req.query.view) : 'all';
 
     const [staff]=await db.query('SELECT id,full_name,email,role FROM staff_users WHERE is_active=1 ORDER BY full_name');
@@ -91,6 +92,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     if (view==='unassigned') where.push('c.is_active=1 AND '+unassignedClause());
     if (view==='archived') where.push("(c.lifecycle_status='archived' OR c.is_active=0)");
     if (view==='all') where.push('c.is_active=1');
+    if (view==='won') where.push("c.is_active=1 AND c.lifecycle_status='client' AND c.lead_status='converted'");
 
     const work=buildWorkConditions(filters,{management,scope,staffId:selectedStaffId||userId});
     Object.assign(params,work.params);
@@ -122,10 +124,11 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     params.offset=(page-1)*PAGE_SIZE;
 
     const [clients]=await db.execute(`SELECT
-      c.id,c.account_number,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,
+      c.id,c.account_number,rawClient.account_id,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,c.is_active,c.package_name,rawClient.monthly_invoice_amount,rawClient.cancellation_date,
       c.master_customer_key,c.master_service_key,c.master_link_state,c.master_account_number,
       COALESCE(c.city_town,NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.raw_import_json, '$.city_town'))), ''),'') AS city_town,
       c.handset,c.upgrade_date,c.previous_upgrade_date,c.next_upgrade_date,c.line_status,c.birthday,
+      (SELECT al.action_type FROM audit_log al WHERE al.entity_type='clients' AND al.entity_id=c.id AND al.action_type IN ('prospect_archived','prospect_restored') ORDER BY al.id DESC LIMIT 1) AS prospect_archive_action,
       (SELECT a.assigned_staff_id FROM client_assignments a
         WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))
         ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) AS assigned_staff_id,
@@ -135,7 +138,8 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
       (SELECT i.query_text FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_inquiry,
       (SELECT i.action_taken FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_action
       ${attentionSql.projection?', '+attentionSql.projection:''}
-      FROM crm_v_master_clients c ${work.join} ${sqlWhere} ORDER BY ${attention.focus==='needs_attention'&&filters.sort==='recent'?attentionSql.sort:work.sort} LIMIT :limit OFFSET :offset`,params);
+      FROM crm_v_master_clients c JOIN clients rawClient ON rawClient.id=c.id ${work.join} ${sqlWhere} ORDER BY ${attention.focus==='needs_attention'&&filters.sort==='recent'?attentionSql.sort:work.sort} LIMIT :limit OFFSET :offset`,params);
+    for(const c of clients)if(c.lifecycle_status==='prospect')c.archiveProtection=protection(c);
     if(attention.focus!=='all')clients.forEach(client=>{client.attentionReasons=reasonLabels(client,attention);});
 
     // The tab badges describe the selected visibility scope; the separate match count
@@ -143,6 +147,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     const [[counts]] = await db.execute(`SELECT
       SUM(c.is_active=1) active_count,
       SUM(c.is_active=1 AND c.lifecycle_status='prospect') prospect_count,
+      SUM(c.is_active=1 AND c.lifecycle_status='client' AND c.lead_status='converted') won_count,
       SUM(c.is_active=1 AND c.lifecycle_status='prospect' AND (c.email IS NULL OR c.email='' OR c.city_town IS NULL OR c.city_town='' OR c.id_number IS NULL OR c.id_number='')) incomplete_count,
       SUM(c.is_active=0 OR c.lifecycle_status='archived') archived_count
       FROM ${COUNT_SOURCE} WHERE ${visibility}`,{visibilityStaffId:selectedStaffId||userId});
@@ -174,7 +179,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     };
     return res.render('clients-admin',{
       title:'Client Administration', q,view,clients,staff:management?staff:[],
-      saved:req.query.saved,counts:{...(counts||{}),unassigned_count:unassigned?.total||0},
+      saved:req.query.saved,prospectResult:['prospect_archived','prospect_restored','prospect_converted_to_client'].includes(req.query.prospect_result)?req.query.prospect_result:'',counts:{...(counts||{}),unassigned_count:unassigned?.total||0},
       staffVisibilityScope:scope,staffVisibilitySelectedId:selectedStaffId,
       staffVisibilityManagement: management,
       filters,attention,total,page,pageCount,pageSize:PAGE_SIZE,
