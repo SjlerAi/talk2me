@@ -3,6 +3,8 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ejs=require('ejs');
 const root=path.resolve(__dirname,'..'),read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const sample=[
+ {staff_id:2,event_type:'document_access',route_path:'/api/uat/library/files/:id',screen_key:'library',n:2,last_at:'2026-11-17 14:00:00'},
+ {staff_id:1,event_type:'screen_view',route_path:'/synthetic-view-route',screen_key:'unmapped',view_key:'monthly-import-bulk-results',n:1,last_at:'2026-11-17 12:00:00'},
  {staff_id:1,event_type:'screen_view',route_path:'/manuals',screen_key:'manuals',n:2,first_at:'2026-11-17 07:30:00',last_at:'2026-11-17 07:45:00'},
  {staff_id:1,event_type:'screen_view',route_path:'/backoffice/account-intelligence',screen_key:'administration',n:1,last_at:'2026-11-17 07:50:00'},
  {staff_id:2,event_type:'screen_view',route_path:'/synthetic-unmapped-private-value',screen_key:'unmapped',n:2,last_at:'2026-11-17 14:30:00'},
@@ -43,8 +45,17 @@ const content=read('src/services/tk2m-daily-screen-usage.js');
 const ctx={module:{exports:{}},require(n){if(n==='../config/db')return db;throw Error('Unexpected import '+n)},Date,Intl,Map,Set,Number,String,RegExp};
 vm.runInNewContext(content,ctx,{filename:'tk2m-daily-screen-usage.js'});
 const service=ctx.module.exports;
-assert.ok(service.CATALOG.length>=84);
+assert.ok(service.CATALOG.length>=108);
 assert.equal(new Set(service.CATALOG.map(x=>x.key)).size,service.CATALOG.length);
+const templateNames=fs.readdirSync(path.join(root,'views')).filter(x=>x.endsWith('.ejs')).map(x=>x.slice(0,-4));
+for(const name of templateNames){
+ const mapped=service.VIEW_CATALOG[name],excluded=service.VIEW_EXCLUSIONS[name];
+ assert.ok(Boolean(mapped)!==Boolean(excluded),'template must be classified exactly once: '+name);
+ if(mapped)assert.ok(service.CATALOG.some(x=>x.key===mapped),'unknown audit category for '+name);
+}
+assert.equal(service.matchedKey('screen_view','unmapped','/synthetic-view-route','monthly-import-bulk-results'),'import-bulk-results');
+assert.equal(service.matchedKey('screen_view','manuals','/manuals'),'manuals');
+assert.equal(service.matchedKey('document_access','library','/api/uat/library/files/:id'),'document-files');
 assert.equal(service.todaySast(new Date('2026-11-16T22:30:00Z')),'2026-11-17');
 assert.equal(service.selection({day:'2026-11-17',days:'30'},new Date('2026-11-17T13:00:00Z')).first,'2026-10-19');
 assert.equal(service.matchedKey('screen_view','customer_detail','/customers/:id/:id'),'customer-360');
@@ -62,7 +73,10 @@ const now=new Date('2026-11-17T13:00:00Z');
  const all=await service.report({day:'2026-11-17',days:1},{now});
  assert.equal(all.visibleStaff.length,2);
  assert.equal(all.summary.chatRefreshes,25,'polling retained separately');
- assert.equal(all.summary.views,15);
+ assert.equal(all.summary.views,16);
+ assert.equal(all.summary.documents,2);
+ assert.equal(all.screens.find(x=>x.key==='document-files').documents,2);
+ assert.equal(all.screens.find(x=>x.key==='import-bulk-results').views,1);
  assert.equal(all.summary.launches,2);
  assert.equal(all.summary.logins,2);
  assert.equal(all.summary.logouts,2);
@@ -84,7 +98,7 @@ const now=new Date('2026-11-17T13:00:00Z');
  assert.equal(all.unattributed.views,1);
  assert.equal(all.visibleStaff.find(x=>x.id===1).firstRecordedActivityAt,'2026-11-17 07:30:00');
  assert.equal(all.visibleStaff.find(x=>x.id===2).lastRecordedActivityAt,'2026-11-17 14:30:00');
- for(const metric of ['views','launches','windows','buttons']){
+ for(const metric of ['views','launches','windows','buttons','documents']){
   assert.equal(all.screens.reduce((n,row)=>n+row[metric],0)+all.unclassified[metric],all.summary[metric]);
  }
  const unused=all.screens.find(x=>x.key==='office-tools');
@@ -102,6 +116,7 @@ const now=new Date('2026-11-17T13:00:00Z');
  const html=ejs.render(template,{data:all,basePath:''},{filename:path.join(root,'views/staff-usage-daily.ejs')});
  assert.match(html,/Daily Screen Usage/);
  assert.match(html,/Employee-by-screen usage/);
+ assert.match(html,/Document responses/);
  assert.match(html,/Unclassified CRM activity/);
  assert.doesNotMatch(html,/synthetic-unmapped-private-value/);
  assert.match(html,/Screens with no recorded use/);
@@ -118,6 +133,7 @@ const now=new Date('2026-11-17T13:00:00Z');
  assert.match(routes,/content-Disposition/i);
  assert.match(routes,/Employee by screen/);
  assert.match(routes,/Audited changes/);
+ assert.match(routes,/Document responses/);
  assert.match(routes,/captureStatus/);
  const app=read('server.js');
  assert.match(app,/dailyScreenUsage/);
@@ -148,5 +164,8 @@ const now=new Date('2026-11-17T13:00:00Z');
  await Promise.resolve();await Promise.resolve();
  assert.equal(capture.captureStatus().failedWrites,1,'redirect does not count as screen view');
  assert.match(read('src/routes/usage-telemetry.js'),/if \(!recorded\) return res.status\(503\)/);
+ assert.match(telemetry,/rendered_view:renderedView/);
+ assert.match(telemetry,/eventType:'document_access'/);
+ assert.match(telemetry,/originalRender.call\(this,view,\.\.\.args\)/);
  console.log('TK2M_DAILY_SCREEN_USAGE_SYNTHETIC_PASS catalog='+service.CATALOG.length+' observed='+all.observed+' no_use='+all.unobserved);
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -77,24 +77,24 @@
   <section class="panel note">
     <strong>How to make keep/remove decisions</strong>
     <p class="subtle">A screen with <strong>no recorded use</strong> is not necessarily unused: the person may not have worked, the screen may be hidden by permissions, or older interactions may lack instrumentation. Compare the 30-day view and individual staff before deciding. Never delete a working screen solely because it has zero events in one day.</p>
-    <p class="subtle">Page views = successful CRM HTML responses. Launcher selections = monitored shortcut clicks. Window opens = CRM window-open notifications. Button attempts do not prove a completed action. These categories overlap and should not be added together as work completed.</p>
+    <p class="subtle">Page views = successful CRM HTML responses. Launcher selections = monitored shortcut clicks. Window opens = CRM window-open notifications. Button attempts do not prove a completed action. Document responses count authorised server deliveries and spreadsheet previews, not whether a person read the document (PDF range requests can generate several responses). These categories overlap and should not be added together as work completed.</p>
   </section>
   <section class="panel">
     <h2>Screen and application usage — observed</h2>
     <p class="subtle">Sorted by measured activity. Choose a staff member above to see which screens that person used.</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Screen or launcher</th><th>Category</th><th>Observed status</th><th class="num">Page views</th><th class="num">Launch clicks</th><th class="num">Windows</th><th class="num">Staff</th><th>Who used it</th></tr></thead>
+        <thead><tr><th>Screen or launcher</th><th>Category</th><th>Observed status</th><th class="num">Page views</th><th class="num">Launch clicks</th><th class="num">Windows</th><th class="num">Button attempts</th><th class="num">Document responses</th><th class="num">Staff</th><th>Who used it</th></tr></thead>
         <tbody>
         <% data.screens.filter(function(s){return s.tracked>0}).forEach(function(s){ %>
           <tr>
             <td><span class="screen-title"><%= s.label %></span><div class="detail"><%= s.path||'Workspace launcher' %></div></td>
             <td><%= s.category %></td><td><span class="pill">Observed</span></td>
-            <td class="num"><%= s.views %></td><td class="num"><%= s.launches %></td><td class="num"><%= s.windows %></td><td class="num"><%= s.users %></td>
+            <td class="num"><%= s.views %></td><td class="num"><%= s.launches %></td><td class="num"><%= s.windows %></td><td class="num"><%= s.buttons %></td><td class="num"><%= s.documents %></td><td class="num"><%= s.users %></td>
             <td><%= s.staffNames.slice(0,5).map(function(u){return u.name+' ('+u.count+')'}).join(', ') %><%= s.staffNames.length>5?' +'+(s.staffNames.length-5)+' more':'' %></td>
           </tr>
         <% }) %>
-        <% if(!data.observed){ %><tr><td colspan="8">No measured screen or launcher events in this period.</td></tr><% } %>
+        <% if(!data.observed){ %><tr><td colspan="10">No measured screen or launcher events in this period.</td></tr><% } %>
         </tbody>
       </table>
     </div>
@@ -125,10 +125,10 @@
     <p class="subtle">All inventoried screens for each selected account, including zero recorded usage. Choose an individual above to focus the report. Counts are separate types of evidence and can overlap.</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Employee</th><th>Role</th><th>Account status</th><th>Screen or launcher</th><th>Recorded status</th><th class="num">Page views</th><th class="num">Launch clicks</th><th class="num">Windows</th><th class="num">Button attempts</th></tr></thead>
+        <thead><tr><th>Employee</th><th>Role</th><th>Account status</th><th>Screen or launcher</th><th>Recorded status</th><th class="num">Page views</th><th class="num">Launch clicks</th><th class="num">Windows</th><th class="num">Button attempts</th><th class="num">Document responses</th></tr></thead>
         <tbody>
           <% data.visibleStaff.forEach(function(person){ data.screens.forEach(function(screen){ const row=screen.staffUsage.find(function(u){return u.id===person.id;}); %>
-          <tr><td><%= person.full_name %></td><td><%= person.role %></td><td><%= person.active?'Active':'Inactive' %></td><td><%= screen.label %></td><td><%= row.tracked?'Observed':'No recorded use' %></td><td class="num"><%= row.views %></td><td class="num"><%= row.launches %></td><td class="num"><%= row.windows %></td><td class="num"><%= row.buttons %></td></tr>
+          <tr><td><%= person.full_name %></td><td><%= person.role %></td><td><%= person.active?'Active':'Inactive' %></td><td><%= screen.label %></td><td><%= row.tracked?'Observed':'No recorded use' %></td><td class="num"><%= row.views %></td><td class="num"><%= row.launches %></td><td class="num"><%= row.windows %></td><td class="num"><%= row.buttons %></td><td class="num"><%= row.documents %></td></tr>
           <% }); }); %>
         </tbody>
       </table>
@@ -139,7 +139,7 @@
     <p class="subtle">Business actions are read from their own audit and workflow tables. A request is not the same as a completed or audited change.</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Staff member</th><th>Role</th><th class="num">Logins</th><th>First login (SAST)</th><th>Last login (SAST)</th><th class="num">Logouts</th><th>Last logout (SAST)</th><th>First recorded activity</th><th>Last recorded activity</th><th class="num">Unclassified events</th><th class="num">Views</th><th class="num">Launches</th><th class="num">CRM windows</th><th class="num">Button attempts</th><th class="num">Successful requests</th><th class="num">Audited changes</th><th class="num">Alerts acknowledged</th><th class="num">Briefings reviewed</th><th class="num">Tasks seen</th><th class="num">Tasks completed</th><th class="num">Messages sent</th><th class="num">Read receipts</th><th class="num">Linked replies</th></tr></thead>
+        <thead><tr><th>Staff member</th><th>Role</th><th class="num">Logins</th><th>First login (SAST)</th><th>Last login (SAST)</th><th class="num">Logouts</th><th>Last logout (SAST)</th><th>First recorded activity</th><th>Last recorded activity</th><th class="num">Unclassified events</th><th class="num">Views</th><th class="num">Launches</th><th class="num">CRM windows</th><th class="num">Button attempts</th><th class="num">Document responses</th><th class="num">Successful requests</th><th class="num">Audited changes</th><th class="num">Alerts acknowledged</th><th class="num">Briefings reviewed</th><th class="num">Tasks seen</th><th class="num">Tasks completed</th><th class="num">Messages sent</th><th class="num">Read receipts</th><th class="num">Linked replies</th></tr></thead>
         <tbody>
         <% data.visibleStaff.forEach(function(p){ %><tr>
           <td><a class="person" href="<%= basePath %>/backoffice/staff-usage/daily?day=<%= data.filter.day %>&days=<%= data.filter.days %>&staff=<%= p.id %>"><%= p.full_name %></a><% if(!p.active){ %><div class="detail">Inactive</div><% } %></td>
@@ -150,7 +150,7 @@
           <td class="num"><%= p.logouts||0 %></td>
           <td><%= p.lastLogoutAt?new Date(p.lastLogoutAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td>
           <td><%= p.firstRecordedActivityAt?new Date(p.firstRecordedActivityAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td><td><%= p.lastRecordedActivityAt?new Date(p.lastRecordedActivityAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td><td class="num"><%= p.unclassified %></td>
-          <td class="num"><%= p.views %></td><td class="num"><%= p.launches %></td><td class="num"><%= p.windows %></td><td class="num"><%= p.buttons %></td><td class="num"><%= p.httpRequests %></td><td class="num"><%= p.changes %></td><td class="num"><%= p.alertsAcknowledged||0 %></td><td class="num"><%= p.briefsReviewed||0 %></td><td class="num"><%= p.tasksSeen %></td><td class="num"><%= p.tasksCompleted %></td><td class="num"><%= p.messagesSent %></td><td class="num"><%= p.reads %></td><td class="num"><%= p.replies %></td>
+          <td class="num"><%= p.views %></td><td class="num"><%= p.launches %></td><td class="num"><%= p.windows %></td><td class="num"><%= p.buttons %></td><td class="num"><%= p.documents %></td><td class="num"><%= p.httpRequests %></td><td class="num"><%= p.changes %></td><td class="num"><%= p.alertsAcknowledged||0 %></td><td class="num"><%= p.briefsReviewed||0 %></td><td class="num"><%= p.tasksSeen %></td><td class="num"><%= p.tasksCompleted %></td><td class="num"><%= p.messagesSent %></td><td class="num"><%= p.reads %></td><td class="num"><%= p.replies %></td>
         </tr><% }) %>
         </tbody>
       </table>

@@ -6,8 +6,34 @@ const db=require('../config/db');
 
 const CATALOG=Object.freeze([
 
+  {key:'document-files',category:'Documents',label:'Library file response',path:'/api/uat/library/files/:id',match:/^\/api\/uat\/library\/files\/:id$/},
+  {key:'master-customer',category:'Customer reconciliation',label:'Master customer account detail',path:'/master-register/customer/:key',match:/^\/master-register\/customer\/[^/]+$/},
+  {key:'master-holds',category:'Customer reconciliation',label:'Master upgrade holds',path:'/master-register/upgrade-holds',match:/^\/master-register\/upgrade-holds$/},
+  {key:'customer-note',category:'Customers',label:'Customer note',path:'/customers/:id/notes/new',match:/^\/customers\/:id\/notes\/new$/},
+  {key:'customer-proposal',category:'Customers',label:'Customer change proposal',path:'/customers/:id/propose-change',match:/^\/customers\/:id\/propose-change$/},
+  {key:'customer-mobile-request',category:'Customers',label:'Customer mobile line request',path:'/customers/:id/request-mobile-line',match:/^\/customers\/:id\/request-mobile-line$/},
+  {key:'customer-add-mobile',category:'Customers',label:'Add mobile line',path:'/customers/:id/add-mobile',match:/^\/customers\/:id\/add-mobile$/},
+  {key:'customer-add-fixed',category:'Customers',label:'Add fixed line',path:'/customers/:id/add-fixed',match:/^\/customers\/:id\/add-fixed$/},
+  {key:'new-inquiry',category:'Customer service',label:'New inquiry',path:'/queries/new',match:/^\/queries\/new$/},
+  {key:'prospect-new',category:'Customer service',label:'New prospect',path:'/os/potential-client/new',match:/^\/os\/potential-client\/new$/},
+  {key:'quick-add',category:'Daily workspace',label:'Quick add',path:'/os/quick-add/:type',match:/^\/os\/quick-add\/[^/]+$/},
+  {key:'productivity-detail',category:'Daily workspace',label:'Follow-up / callback / prospect detail',path:'/os/productivity/:kind/:id',match:/^\/os\/productivity\/[^/]+\/:id$/},
+  {key:'import-batch',category:'Administration',label:'Import batch detail',path:'/backoffice/data-import/batches/:id',match:/^\/backoffice\/data-import\/batches\/:id$/},
+  {key:'import-batch-review',category:'Administration',label:'Import batch review',path:'/backoffice/data-import/batches/:id/review',match:/^\/backoffice\/data-import\/batches\/:id\/review$/},
+  {key:'import-bulk-results',category:'Administration',label:'Monthly import bulk results',path:'Rendered view: monthly-import-bulk-results'},
+  {key:'source-evidence',category:'Administration',label:'Monthly source evidence refresh',path:'Rendered view: monthly-source-evidence-refresh'},
+  {key:'office-inbox-message',category:'Communications',label:'Office inbox message',path:'/backoffice/office-tools/inbox/:id',match:/^\/backoffice\/office-tools\/inbox\/:id$/},
+  {key:'black-friday',category:'Commercial',label:'Black Friday campaign',path:'/black-friday',match:/^\/black-friday$/},
+  {key:'viralco-sync',category:'Account reviews',label:'ViralCo account sync',path:'/customers/:id/viralco-sync',match:/^\/customers\/:id\/viralco-sync$/},
+  {key:'management-agent',category:'Management',label:'Gerda management agent (where authorised)',path:'/agent',match:/^\/agent$/},
+  {key:'cleanup',category:'Conditional workflows',label:'Temporary customer cleanup',path:'/temporary-cleanup',match:/^\/temporary-cleanup$/},
+  {key:'cleanup-review',category:'Conditional workflows',label:'Temporary customer cleanup case',path:'/temporary-cleanup/review/:type/:key',match:/^\/temporary-cleanup\/review\/[^/]+\/[^/]+$/},
+  {key:'cleanup-report',category:'Conditional workflows',label:'Temporary customer cleanup report',path:'/temporary-cleanup/report',match:/^\/temporary-cleanup\/report$/},
+  {key:'base-details',category:'Conditional / legacy views',label:'Base Details Centre (where available)',path:'Rendered view: base-details-centre'},
+  {key:'business-account-sheet',category:'Conditional / legacy views',label:'Business account sheet (where available)',path:'Rendered view: business-account-sheet'},
+
   {key:'manuals',category:'Documents',label:'Manuals',path:'/manuals',match:/^\/manuals$/},
-  {key:'manual-preview',category:'Documents',label:'Document preview',path:'/api/uat/library/documents/:id/preview',match:/^\/api\/uat\/library\/documents\/:id\/preview$/},
+  {key:'manual-preview',category:'Documents',label:'Spreadsheet preview response',path:'/api/uat/library/documents/:id/preview',match:/^\/api\/uat\/library\/documents\/:id\/preview$/},
   {key:'management',category:'Management',label:'Management dashboard',path:'/management',match:/^\/management$/},
   {key:'account-intelligence',category:'Account intelligence',label:'Account Intelligence',path:'/backoffice/account-intelligence',match:/^\/backoffice\/account-intelligence$/},
   {key:'account-intelligence-report',category:'Account intelligence',label:'Customer report',path:'/backoffice/account-intelligence/customer-report',match:/^\/backoffice\/account-intelligence\/customer-report$/},
@@ -82,7 +108,7 @@ const CATALOG=Object.freeze([
   {key:'data-review',category:'Administration',label:'Data Review Centre',path:'/data-review',match:/^\/data-review(?:\/(?:history|case\/:id(?:\/merge)?))?$/},
   {key:'imports',category:'Administration',label:'Data Import Centre',path:'/backoffice/data-import',match:/^\/backoffice\/(?:data-import|monthly-import-management|legacy-client-claim-reconciliation)$/},
   {key:'upgrade-centre',category:'Commercial',label:'Upgrade Centre',path:'/upgrade-centre',match:/^\/upgrade-centre$/},
-  {key:'deals',category:'Commercial',label:'Black Friday / Deals',path:'/black-friday',match:/^\/(?:black-friday|deals|uat\/deals)$/},
+  {key:'deals',category:'Commercial',label:'Deals',path:'/deals',match:/^\/(?:deals|uat\/deals)$/},
   {key:'reporting',category:'Management',label:'Reporting Centre',path:'/reports',match:/^\/(?:reports|backoffice\/reports(?:\/[^/]+)?)$/},
   {key:'office-intelligence',category:'Management',label:'Office Intelligence',path:'/office-intelligence',match:/^\/office-intelligence$/},
   {key:'office-tools',category:'Administration',label:'Back-office email, Word and Excel',path:'/backoffice/office-tools',match:/^\/backoffice\/office-tools$/},
@@ -91,6 +117,109 @@ const CATALOG=Object.freeze([
   {key:'calendar',category:'Daily workspace',label:'Calendar page',path:'/calendar',match:/^\/calendar(?:\/items\/:id)?$/},
   {key:'weekly-stats',category:'Reporting',label:'Weekly staff statistics',path:'/weekly-stats',match:/^\/weekly-stats$/}
 ]);
+
+// Each root template has an explicit audit classification or exclusion. The
+// route catalog retains distinctions where the same template serves several screens.
+const VIEW_CATALOG=Object.freeze({
+ "account-intelligence-customer-report": "account-intelligence-report",
+ "account-intelligence-email-draft": "account-intelligence-email",
+ "account-intelligence-import-reviews": "account-intelligence-identities",
+ "account-intelligence": "account-intelligence",
+ "agent": "management-agent",
+ "approval-centre": "approvals",
+ "approvals": "approvals",
+ "attendance-admin": "attendance",
+ "attendance-my": "my-attendance",
+ "attendance": "attendance",
+ "audit-log": "audit-log",
+ "backoffice-case": "inquiry-detail",
+ "backoffice-home": "administration",
+ "base-details-centre": "base-details",
+ "black-friday-campaign": "black-friday",
+ "business-account-sheet": "business-account-sheet",
+ "calendar-hub": "calendar",
+ "calendar-item-detail": "calendar-item",
+ "client-assignment-centre": "customer-assignment",
+ "client-edit": "customer-edit",
+ "clients-admin": "customer-centre",
+ "command-centre": "command-centre",
+ "contact-list-builder": "contact-lists",
+ "customer-360": "customer-360",
+ "customer-details": "customer-edit",
+ "customer-note-add": "customer-note",
+ "dashboard": "workspace",
+ "fixed-account-360": "fixed-account-detail",
+ "fixed-account-edit": "fixed-account-edit",
+ "fixed-accounts": "fixed-accounts",
+ "fixed-centre": "fixed-centre",
+ "fixed-service-edit": "fixed-service-edit",
+ "fixed-services": "fixed-services",
+ "grouped-upgrade-accounts": "grouped-accounts",
+ "grouped-upgrade-customer-section": "grouped-customer",
+ "grouped-upgrade-customer": "grouped-customer",
+ "grouped-upgrade-line-review": "grouped-lines",
+ "grouped-upgrade-master-review": "grouped-master",
+ "inquiry-reports": "reporting",
+ "legacy-client-claim-reconciliation": "legacy-claims",
+ "management-intelligence": "management",
+ "manuals": "manuals",
+ "master-customer-register-detail": "master-customer",
+ "master-customer-register": "master-register",
+ "master-customer-service-detail": "master-service",
+ "master-upgrade-holds": "master-holds",
+ "mobile-base-view": "mobile-base",
+ "mobile-line-request": "customer-mobile-request",
+ "monthly-data-import": "imports",
+ "monthly-import-bulk-preview": "monthly-import-preview",
+ "monthly-import-bulk-results": "import-bulk-results",
+ "monthly-import-exceptions": "monthly-import-exceptions",
+ "monthly-import-management": "monthly-import",
+ "monthly-source-evidence-refresh": "source-evidence",
+ "my-change-requests": "my-change-requests",
+ "office-inbox-message": "office-inbox-message",
+ "office-intelligence": "office-intelligence",
+ "office-tools": "office-tools",
+ "os-launcher-settings": "launchers-admin",
+ "os-my-work": "my-work",
+ "os-potential-client": "prospect-new",
+ "os-productivity-detail": "productivity-detail",
+ "os-quick-add": "quick-add",
+ "os-shell": "workspace",
+ "propose-change": "customer-proposal",
+ "provisional-fixed-service": "customer-add-fixed",
+ "query-new": "new-inquiry",
+ "report-birthday-corrections": "report-birthday-corrections",
+ "report-new-contacts": "report-new-contacts",
+ "reports": "reporting",
+ "staff-edit": "staff-profile",
+ "staff-list": "staff",
+ "staff-usage-daily": "staff-daily-audit",
+ "staff-usage-weekly": "staff-weekly-audit",
+ "staff-workspace": "workspace",
+ "task-detail": "task-detail",
+ "task-new": "task-new",
+ "task-work-detail": "task-detail",
+ "tasks-list": "task-centre",
+ "tasks-work-inbox": "task-centre",
+ "temporary-cleanup-report": "cleanup-report",
+ "temporary-cleanup": "cleanup",
+ "tk2m-merge-planner": "data-review-merge",
+ "tk2m-review-portal": "data-review",
+ "uat-deals": "deals",
+ "uat-library": "library",
+ "upgrade-centre": "upgrade-centre",
+ "viralco-account-sync": "viralco-sync",
+ "weekly-stats": "weekly-stats",
+ "work-centre": "work-centre"
+});
+const VIEW_EXCLUSIONS=Object.freeze({
+ "agent-login": "Standalone sign-in; not attributed CRM activity",
+ "login": "Authentication; staff login sessions are measured separately",
+ "layout": "Shared layout, not a screen",
+ "tk2m-login-layout": "Sign-in wrapper, not a screen",
+ "duplicate-number": "Business validation response; not a successful screen view",
+ "error": "Error response; not a successful screen view"
+});
 
 function isoDay(d){return d.toISOString().slice(0,10);}
 function addDays(day,n){const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return isoDay(d);}
@@ -118,7 +247,7 @@ function canonicalRoute(raw){
  route=route.replace(/\/\d+(?=\/|$)/g,'/:id');
  return route.slice(0,255);
 }
-function matchedKey(eventType,screenKey,routePath){
+function matchedKey(eventType,screenKey,routePath,viewKey){
  if(eventType==='feature_open' || eventType==='ui_action'){
    const feature=CATALOG.find(x=>x.feature===screenKey);
    if(feature)return feature.key;
@@ -126,12 +255,12 @@ function matchedKey(eventType,screenKey,routePath){
  }
  const route=canonicalRoute(routePath);
  const match=CATALOG.find(x=>x.match&&x.match.test(route));
- return match?.key||null;
+ return match?.key||(typeof viewKey==='string'&&Object.prototype.hasOwnProperty.call(VIEW_CATALOG,viewKey)?VIEW_CATALOG[viewKey]:null);
 }
 function safeNumber(x){return Number(x)||0;}
 function makeOverviewRow(staff){
  return {...staff,id:Number(staff.id),active:Number(staff.is_active)===1,
-  views:0,launches:0,windows:0,external:0,buttons:0,httpRequests:0,
+  views:0,launches:0,windows:0,external:0,buttons:0,documents:0,httpRequests:0,
   chatRefreshes:0,alertsAcknowledged:0,briefsReviewed:0,
   logins:0,logouts:0,firstLoginAt:null,lastLoginAt:null,lastLogoutAt:null,
   changes:0,messagesSent:0,reads:0,replies:0,tasksSeen:0,tasksCompleted:0,unclassified:0,firstRecordedActivityAt:null,lastRecordedActivityAt:null};
@@ -146,15 +275,16 @@ async function report(input={},options={}){
  const byId=new Map(visibleStaff.map(x=>[x.id,x]));
  const [events]=await db.query(
   "SELECT staff_id,event_type,COALESCE(route_path,'') route_path,COALESCE(screen_key,'') screen_key,"+
+  "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json,'$.rendered_view')),'') view_key,"+
   "COUNT(*) n,MIN(occurred_at) first_at,MAX(occurred_at) last_at FROM crm_usage_events WHERE occurred_at>=? AND occurred_at<? "+
-  "AND event_type IN ('screen_view','feature_open','window_open','external_open','ui_action','http_action','work_chat_opened','work_alert_acknowledged','communications_brief_reviewed') "+
-  "GROUP BY staff_id,event_type,route_path,screen_key",
+  "AND event_type IN ('screen_view','feature_open','window_open','external_open','ui_action','document_access','http_action','work_chat_opened','work_alert_acknowledged','communications_brief_reviewed') "+
+  "GROUP BY staff_id,event_type,route_path,screen_key,view_key",
   [filter.from,filter.to]);
- const screenMap=new Map(CATALOG.map(c=>[c.key,{...c,views:0,launches:0,windows:0,buttons:0,lastAt:null,users:new Map(),byStaff:new Map()}]));
- const unclassified={views:0,launches:0,windows:0,buttons:0,total:0};
- const unattributed={views:0,launches:0,windows:0,buttons:0,total:0};
- const deliberate=new Set(['screen_view','feature_open','window_open','ui_action']);
- const fields={screen_view:'views',feature_open:'launches',window_open:'windows',external_open:'external',ui_action:'buttons',http_action:'httpRequests',work_chat_opened:'chatRefreshes',work_alert_acknowledged:'alertsAcknowledged',communications_brief_reviewed:'briefsReviewed'};
+ const screenMap=new Map(CATALOG.map(c=>[c.key,{...c,views:0,launches:0,windows:0,buttons:0,documents:0,lastAt:null,users:new Map(),byStaff:new Map()}]));
+ const unclassified={views:0,launches:0,windows:0,buttons:0,documents:0,total:0};
+ const unattributed={views:0,launches:0,windows:0,buttons:0,documents:0,total:0};
+ const deliberate=new Set(['screen_view','feature_open','window_open','ui_action','document_access']);
+ const fields={screen_view:'views',feature_open:'launches',window_open:'windows',external_open:'external',ui_action:'buttons',document_access:'documents',http_action:'httpRequests',work_chat_opened:'chatRefreshes',work_alert_acknowledged:'alertsAcknowledged',communications_brief_reviewed:'briefsReviewed'};
  for(const event of events){
   const staff=byId.get(Number(event.staff_id));
   const count=safeNumber(event.n),field=fields[event.event_type];
@@ -167,7 +297,7 @@ async function report(input={},options={}){
   const first=event.first_at||event.last_at;
   if(first&&(!staff.firstRecordedActivityAt||new Date(first)<new Date(staff.firstRecordedActivityAt)))staff.firstRecordedActivityAt=first;
   staff.lastRecordedActivityAt=newest(staff.lastRecordedActivityAt,event.last_at);
-  const key=matchedKey(event.event_type,event.screen_key,event.route_path);
+  const key=matchedKey(event.event_type,event.screen_key,event.route_path,event.view_key);
   const screen=screenMap.get(key);
   if(!screen){
    // Never expose unknown route text: it might contain a business identifier.
@@ -177,7 +307,7 @@ async function report(input={},options={}){
   screen[field]+=count;
   screen.lastAt=newest(screen.lastAt,event.last_at);
   screen.users.set(staff.id,(screen.users.get(staff.id)||0)+count);
-  const person=screen.byStaff.get(staff.id)||{views:0,launches:0,windows:0,buttons:0};
+  const person=screen.byStaff.get(staff.id)||{views:0,launches:0,windows:0,buttons:0,documents:0};
   person[field]+=count;screen.byStaff.set(staff.id,person);
  }
  // Signed-in sessions are authoritative for login/logout times.
@@ -214,13 +344,13 @@ async function report(input={},options={}){
   for(const row of rows){const staff=byId.get(Number(row.staff_id));if(staff)staff[field]+=safeNumber(row.n);}
  }
  const screens=[...screenMap.values()].map(screen=>{
-  const tracked=screen.views+screen.launches+screen.windows+screen.buttons;
+  const tracked=screen.views+screen.launches+screen.windows+screen.buttons+screen.documents;
   const staffNames=[...screen.users.entries()].sort((a,b)=>b[1]-a[1]).map(([id,n])=>{
    const person=byId.get(id);return {name:person?.full_name||'Other staff',count:n};
   });
   const staffUsage=visibleStaff.map(p=>{
-   const counts=screen.byStaff.get(p.id)||{views:0,launches:0,windows:0,buttons:0};
-   return {id:p.id,name:p.full_name,role:p.role,active:p.active,...counts,tracked:counts.views+counts.launches+counts.windows+counts.buttons};
+   const counts=screen.byStaff.get(p.id)||{views:0,launches:0,windows:0,buttons:0,documents:0};
+   return {id:p.id,name:p.full_name,role:p.role,active:p.active,...counts,tracked:counts.views+counts.launches+counts.windows+counts.buttons+counts.documents};
   });
   return {...screen,tracked,status:tracked?'Observed':'No recorded use',staffNames,staffUsage,users:staffNames.length};
  }).sort((a,b)=>b.tracked-a.tracked||a.label.localeCompare(b.label));
@@ -229,9 +359,9 @@ async function report(input={},options={}){
   unobserved:screens.filter(s=>s.tracked===0).length,
   totalScreens:screens.length,
   summary:visibleStaff.reduce((acc,p)=>{
-   for(const key of ['views','launches','windows','external','buttons','httpRequests','chatRefreshes','alertsAcknowledged','briefsReviewed','logins','logouts','changes','messagesSent','reads','replies','tasksSeen','tasksCompleted','unclassified'])acc[key]=(acc[key]||0)+p[key];
+   for(const key of ['views','launches','windows','external','buttons','documents','httpRequests','chatRefreshes','alertsAcknowledged','briefsReviewed','logins','logouts','changes','messagesSent','reads','replies','tasksSeen','tasksCompleted','unclassified'])acc[key]=(acc[key]||0)+p[key];
    return acc;
   },{})
  };
 }
-module.exports={CATALOG,todaySast,selection,canonicalRoute,matchedKey,report};
+module.exports={CATALOG,VIEW_CATALOG,VIEW_EXCLUSIONS,todaySast,selection,canonicalRoute,matchedKey,report};
