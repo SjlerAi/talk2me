@@ -14,6 +14,7 @@ const { sendTaskEmail } = require('../services/mailer');
 const { hasPermission, requirePermission, requireRole } = require('../middleware/permissions');
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
+const {changeProspect,returnFilters}=require('../services/tk2m-prospect-row-actions');
 
 const router = express.Router();
 
@@ -767,7 +768,7 @@ router.get('/backoffice/staff/:staffId/documents/:documentId', requireAuth, requ
 router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
   try {
     const q=String(req.query.q||'').trim();
-    const view=['all','prospects','incomplete','unassigned','archived'].includes(String(req.query.view||'')) ? String(req.query.view) : 'all';
+    const view=['all','prospects','incomplete','unassigned','archived','won'].includes(String(req.query.view||'')) ? String(req.query.view) : 'all';
     let clients=[];
     const [staff]=await db.query(`SELECT id,full_name,email FROM staff_users WHERE is_active=1 ORDER BY full_name`);
     const where=[];
@@ -778,6 +779,7 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
     if(view==='unassigned') where.push(`c.is_active=1 AND NOT EXISTS (SELECT 1 FROM client_assignments ca WHERE ca.is_active=1 AND (ca.client_id=c.id OR (c.account_number IS NOT NULL AND c.account_number<>'' AND ca.account_number=c.account_number)))`);
     if(view==='archived') where.push(`(c.lifecycle_status='archived' OR c.is_active=0)`);
     if(view==='all') where.push(`c.is_active=1`);
+    if(view==='won') where.push(`c.is_active=1 AND c.lifecycle_status='client' AND c.lead_status='converted'`);
     const sqlWhere=where.length ? `WHERE ${where.join(' AND ')}` : '';
     [clients]=await db.execute(`SELECT
       c.id,c.account_number,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,
@@ -822,7 +824,7 @@ router.post('/backoffice/clients/:id/assign', requireAuth, requireRole('owner','
     const back=String(req.body.return_q||'').trim();
     const returnTo=String(req.body.return_to||'');
     if(returnTo==='customer360') return res.redirect(`${res.locals.basePath}/customers/${clientId}/360?assigned=1${String(req.body.panel||'')==='1'?'&panel=1':''}`);
-    const returnView=['all','prospects','incomplete','unassigned','archived'].includes(String(req.body.return_view||''))?String(req.body.return_view):'all';
+    const returnView=['all','prospects','incomplete','unassigned','archived','won'].includes(String(req.body.return_view||''))?String(req.body.return_view):'all';
     const returnScope=['all','mine','staff'].includes(String(req.body.return_scope||''))?String(req.body.return_scope):'';
     const returnStaffId=Number(req.body.return_staff_id||0)||null;
     const query=new URLSearchParams({view:returnView,saved:'1'});
@@ -1222,6 +1224,13 @@ async function saveAccountAuthority(clientId, accountNumber, data, verifiedBy) {
 }
 
 
+router.post('/backoffice/clients/:id/prospect-action',requireAuth,requireRole('owner','manager'),async(req,res,next)=>{
+  try{
+    const result=await changeProspect({db,user:req.session.user,clientId:Number(req.params.id),action:String(req.body.action||''),reason:req.body.reason,ip:req.ip,ua:req.get('user-agent')});
+    const filters=returnFilters(req.body.return_filters);filters.set('prospect_result',result);
+    return res.redirect(res.locals.basePath+'/backoffice/clients?'+filters.toString());
+  }catch(e){const status={DENIED:403,INVALID:400,NOT_FOUND:404,CONFLICT:409}[e.code];if(status)return res.status(status).render('error',{title:'Prospect action not completed',message:e.message});next(e);}
+});
 router.post('/backoffice/clients/:id/delete', requireAuth, requireRole('owner'), async (req,res,next) => {
   try {
     const id = Number(req.params.id);
@@ -1295,6 +1304,11 @@ router.post('/backoffice/clients/:id', requireAuth, requireRole('owner','manager
   try {
     const id=Number(req.params.id); const data=clientPayload(req.body);
     if(!data.client_name) return res.status(400).render('error',{title:'Client name required',message:'Enter a client or company name.'});
+    if(req.session.user.role==='manager'){
+      const [[old]]=await db.execute('SELECT is_active,lifecycle_status FROM clients WHERE id=:id LIMIT 1',{id});
+      if(!old)return res.status(404).render('error',{title:'Not found',message:'Client record not found.'});
+      if(Number(old.is_active)!==Number(data.is_active)||(['inactive','lost'].includes(data.lifecycle_status)&&data.lifecycle_status!==old.lifecycle_status))return res.status(409).render('error',{title:'Protected status change',message:'Use Archive prospect or Restore prospect on Customers. Contract closure remains protected.'});
+    }
     const [[beforeAssignment]]=await db.execute(`SELECT a.assigned_staff_id,s.full_name assigned_staff_name FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id WHERE a.is_active=1 AND (a.client_id=:id OR (:account<>'' AND a.account_number=:account)) ORDER BY (a.client_id=:id) DESC,a.updated_at DESC LIMIT 1`,{id,account:data.account_number||''});
     await db.execute(`UPDATE clients SET
       account_number=:account_number,first_name=:first_name,surname=:surname,company_name=:company_name,client_name=:client_name,

@@ -1,4 +1,4 @@
-<link rel="stylesheet" href="<%= basePath %>/public/css/uat-customer-filters.css?v=customer-grid-20261119b">
+<link rel="stylesheet" href="<%= basePath %>/public/css/uat-customer-filters.css?v=customer-grid-20261208-prospect-actions">
 <section class="page-head">
   <div><h1>Customers</h1><p>CRM customer and contract-line records linked to the One Master Customer Register. Each business can own several separate lines. Protected changes follow the approval workflow.</p></div>
   <% if(['owner','manager'].includes(currentUser.role)){ %>
@@ -9,6 +9,7 @@
   <% } %>
 </section>
 <% if(saved){ %><div class="success-box">Client assignment saved.</div><% } %>
+<% if(typeof prospectResult!=='undefined'&&prospectResult){ %><div class="success-box" role="status"><%= ({prospect_archived:'Prospect archived. History retained.',prospect_restored:'Prospect restored.',prospect_converted_to_client:'Won sale recorded. The same customer record and history were retained.'})[prospectResult] %></div><% } %>
 <%
 const staffScope=typeof staffVisibilityScope==='string'?staffVisibilityScope:'all';
 const staffScopeSelectedId=Number(typeof staffVisibilitySelectedId!=='undefined'?staffVisibilitySelectedId:0)||null;
@@ -43,6 +44,7 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
   <a class="<%= view==='prospects'?'active':'' %>" href="<%= basePath %>/backoffice/clients?<%= queryStringFor({view:'prospects',page:1}) %>">Prospects <span><%= counts.prospect_count||0 %></span></a>
   <a class="<%= view==='incomplete'?'active':'' %>" href="<%= basePath %>/backoffice/clients?<%= queryStringFor({view:'incomplete',page:1}) %>">Incomplete <span><%= counts.incomplete_count||0 %></span></a>
   <a class="<%= view==='unassigned'?'active':'' %>" href="<%= basePath %>/backoffice/clients?<%= queryStringFor({view:'unassigned',page:1}) %>">Unassigned <span><%= counts.unassigned_count||0 %></span></a>
+  <a class="<%= view==='won'?'active':'' %>" href="<%= basePath %>/backoffice/clients?<%= queryStringFor({view:'won',page:1}) %>">Won sales <span><%= counts.won_count||0 %></span></a>
   <a class="<%= view==='archived'?'active':'' %>" href="<%= basePath %>/backoffice/clients?<%= queryStringFor({view:'archived',page:1}) %>">Archived <span><%= counts.archived_count||0 %></span></a>
 </nav>
 <section class="customer-attention-launcher" aria-label="Daily customer attention">
@@ -183,14 +185,14 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
 </div>
 <div class="card table-card customer-results-card">
   <table class="data-table customer-admin-table">
-    <thead><tr><th>Client and account</th><th>Type</th><th>Contact</th><th>Latest inquiry</th><th>Town</th><th>Next Upgrade</th><% if(attention.focus==='birthdays'){ %><th>Birthday</th><% } %><% if(attention.focus!=='all'){ %><th>Attention needed</th><% } %><th>Assigned staff</th><th aria-label="Edit"></th></tr></thead>
+    <thead><tr><th>Client and account</th><th>Type</th><th>Contact</th><th>Latest inquiry</th><th>Town</th><th>Next Upgrade</th><% if(attention.focus==='birthdays'){ %><th>Birthday</th><% } %><% if(attention.focus!=='all'){ %><th>Attention needed</th><% } %><th>Assigned staff</th><th>Actions</th></tr></thead>
     <tbody>
     <% if(!clients.length){ %><tr class="customer-empty-row"><td colspan="<%= 8+(attention.focus==='birthdays'?1:0)+(attention.focus!=='all'?1:0) %>">No customers match the selected filters.</td></tr><% } %>
-    <% clients.forEach(c=>{ %><tr>
+    <% clients.forEach(c=>{ const rowActive=view!=='archived'&&Number(c.is_active??1)===1;const canManage=['owner','manager'].includes(currentUser.role);const prospect=c.lifecycle_status==='prospect'; %><tr>
       <td data-label="Customer"><a class="customer-name-link" href="<%= basePath %>/customers/<%= c.id %>/360"><strong><%= c.client_name %></strong><% if(c.account_number){ %><small>Account: <%= c.account_number %></small><% } %><% if(c.email){ %><small><%= c.email %></small><% } %></a>
         <% if(c.master_link_state==='needs_conflict_review'){ %><small style="color:#9b610f">Master review required</small><% } %>
         <% if(currentUser.role==='owner'&&c.master_customer_key){ %><small><a href="<%= basePath %>/master-register/customer/<%= encodeURIComponent(c.master_customer_key) %>">All lines under master account</a></small><% } %></td>
-      <td data-label="Type"><span class="client-status <%= c.lifecycle_status||'client' %>"><%= c.lifecycle_status||'client' %></span><% if(c.lead_status){ %><br><small><%= c.lead_status.replace('_',' ') %></small><% } %></td>
+      <td data-label="Type"><span class="client-status <%= c.lifecycle_status||'client' %>"><%= !rowActive?'Archived':c.lifecycle_status||'client' %></span><% if(c.lead_status){ %><br><small><%= c.lead_status==='converted'?'Won sale':c.lead_status.replace('_',' ') %></small><% } %></td>
       <td data-label="Contact"><%= c.cell_number||'—' %></td>
       <td data-label="Latest inquiry"><%= c.last_inquiry||'—' %><% if(c.last_action){ %><br><small><strong>Action:</strong> <%= c.last_action %></small><% } %></td>
       <td data-label="Town"><%= c.city_town||'—' %></td>
@@ -198,7 +200,7 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
       <% if(attention.focus==='birthdays'){ %><td data-label="Birthday"><strong><%= c.birthday?new Date(c.birthday).toLocaleDateString('en-ZA',{day:'2-digit',month:'short',timeZone:'Africa/Johannesburg'}):'—' %></strong></td><% } %>
       <% if(attention.focus!=='all'){ %><td data-label="Attention needed"><div class="customer-attention-badges"><% (c.attentionReasons||[]).forEach(reason=>{ %><span class="customer-attention-badge"><%= reason %></span><% }) %></div></td><% } %>
       <td data-label="Assigned staff">
-        <% if(['owner','manager'].includes(currentUser.role)){ %>
+        <% if(canManage&&rowActive){ %>
           <form method="post" action="<%= basePath %>/backoffice/clients/<%= c.id %>/assign" class="assignment-form compact-assignment-form" data-assignment-form>
             <input type="hidden" name="return_q" value="<%= q %>">
             <input type="hidden" name="return_view" value="<%= view %>">
@@ -213,7 +215,14 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
           </form>
         <% }else{ %><span><%= c.assigned_staff_name||'Unassigned' %></span><% } %>
       </td>
-      <td class="customer-row-edit" data-label="Edit"><% if(['owner','manager'].includes(currentUser.role)){ %><a class="customer-edit-icon" href="<%= basePath %>/backoffice/clients/<%= c.id %>/edit" aria-label="Edit <%= c.client_name %>" title="Edit line">✎</a><% } %></td>
+      <td class="customer-row-edit" data-label="Actions"><% if(canManage){ %><div class="prospect-row-actions">
+        <% if(rowActive){ %><a class="btn small" href="<%= basePath %>/backoffice/clients/<%= c.id %>/edit" aria-label="Edit <%= c.client_name %>">Edit</a><% } %>
+        <% if(prospect&&rowActive){ %>
+          <% if(c.assigned_staff_id){ %><form method="post" action="<%= basePath %>/backoffice/clients/<%= c.id %>/prospect-action" onsubmit="return confirm('Confirm this sale was won? The existing record will be kept.')"><input type="hidden" name="action" value="won_sale"><input type="hidden" name="return_filters" value="<%= queryStringFor({page:page}) %>"><button type="submit" class="btn small">Won sale</button></form><% }else{ %><small>Assign staff before confirming sale.</small><% } %>
+          <% if(c.archiveProtection||c.account_number||c.master_account_number||c.master_link_state==='needs_conflict_review'||c.next_upgrade_date||c.previous_upgrade_date||c.upgrade_date){ %><small class="prospect-protected"><%= c.archiveProtection||'Account or contract evidence — review first' %></small>
+          <% }else{ %><details class="prospect-archive-form"><summary>Archive prospect</summary><form method="post" action="<%= basePath %>/backoffice/clients/<%= c.id %>/prospect-action"><input type="hidden" name="action" value="archive"><input type="hidden" name="return_filters" value="<%= queryStringFor({page:page}) %>"><label>Reason<textarea name="reason" required maxlength="500" rows="2"></textarea></label><button class="btn small" type="submit">Confirm archive</button></form></details><% } %>
+        <% }else if(prospect&&!rowActive&&c.prospect_archive_action==='prospect_archived'){ %><form method="post" action="<%= basePath %>/backoffice/clients/<%= c.id %>/prospect-action"><input type="hidden" name="action" value="restore"><input type="hidden" name="return_filters" value="<%= queryStringFor({page:page}) %>"><button type="submit" class="btn small">Restore prospect</button></form>
+        <% }else if(!rowActive){ %><small>Archived — history retained</small><% } %></div><% } %></td>
     </tr><% }) %>
     </tbody>
   </table>

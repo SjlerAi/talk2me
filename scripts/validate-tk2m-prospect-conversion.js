@@ -28,7 +28,31 @@ function fakeDb({duplicate=[],existingLink=[],source={...lead,id:9,status:'quali
   };
   return {db:{async getConnection(){return conn;}},log};
 }
+
+const {changeProspect,protection,returnFilters}=require('../src/services/tk2m-prospect-row-actions');
+async function rowActionTests(){
+  const base={id:11,is_active:1,lifecycle_status:'prospect',lead_status:'new',line_status:'unknown',cell_number:'0820000000',cell_number_normalised:'27820000000'};
+  const manager={id:5,role:'manager'};
+  function fake({client=base,protectedSql='',assigned=[{assigned_staff_id:8}],last='prospect_archived',auditFail=false}={}){
+    const log=[];const conn={async beginTransaction(){log.push('BEGIN')},async commit(){log.push('COMMIT')},async rollback(){log.push('ROLLBACK')},release(){log.push('RELEASE')},async query(sql){return [[{id:1}]]},async execute(sql,params){log.push({sql,params});if(sql.startsWith('SELECT * FROM clients'))return [[client]];if(sql.startsWith('SELECT DISTINCT'))return [assigned];if(sql.startsWith('SELECT action_type'))return [[{action_type:last}]];if(sql.startsWith('SELECT'))return [protectedSql&&sql.includes(protectedSql)?[{id:2}]:[]];if(sql.startsWith('UPDATE clients'))return [{affectedRows:1}];if(sql.startsWith('INSERT INTO audit_log')){if(auditFail)throw Error('audit failed');return [{affectedRows:1}]}throw Error(sql);}};return {db:{async getConnection(){return conn}},log};
+  }
+  const run=(f,action='archive',user=manager,reason='Duplicate enquiry')=>changeProspect({db:f.db,user,clientId:11,action,reason});
+  const f=fake();assert.equal(await run(f),'prospect_archived');assert.ok(f.log.includes('COMMIT'));assert.equal(f.log.find(x=>x.sql?.startsWith('UPDATE clients')).params.is_active,0);assert.equal(f.log.find(x=>x.sql?.startsWith('INSERT INTO audit_log')).params.staffId,5);assert.ok(!f.log.some(x=>/DELETE FROM|UPDATE client_assignments/.test(x.sql||'')));
+  for(const protectedSql of ['mobile_base_current','mobile_events','fixed_accounts','crm_master_services','inquiries','staff_tasks','customer_followups','customer_callbacks']){const p=fake({protectedSql});await assert.rejects(run(p),e=>e.code==='CONFLICT');assert.ok(p.log.includes('ROLLBACK'));assert.ok(!p.log.some(x=>x.sql?.startsWith('UPDATE clients')));}
+  for(const field of [{account_number:'QA1'},{account_id:2},{next_upgrade_date:'2028-01-01'},{line_status:'active'},{lead_status:'converted'}]){const p=fake({client:{...base,...field}});assert.ok(protection({...base,...field}));await assert.rejects(run(p),e=>e.code==='CONFLICT');assert.ok(!p.log.some(x=>x.sql?.startsWith('UPDATE clients')));}
+  const staff=fake();await assert.rejects(run(staff,'archive',{id:7,role:'staff'}),e=>e.code==='DENIED');assert.equal(staff.log.length,0);
+  const noReason=fake();await assert.rejects(run(noReason,'archive',manager,''),e=>e.code==='INVALID');assert.equal(noReason.log.length,0);
+  const won=fake();assert.equal(await run(won,'won_sale'),'prospect_converted_to_client');assert.equal(won.log.find(x=>x.sql?.startsWith('UPDATE clients')).params.lead_status,'converted');
+  await assert.rejects(run(fake({assigned:[]}),'won_sale'),e=>e.code==='CONFLICT');
+  assert.equal(await run(fake({client:{...base,is_active:0}}),'restore'),'prospect_restored');
+  await assert.rejects(run(fake({client:{...base,is_active:0},last:'other'}),'restore'),e=>e.code==='CONFLICT');
+  const failed=fake({auditFail:true});await assert.rejects(run(failed),/audit failed/);assert.ok(failed.log.includes('ROLLBACK'));assert.ok(!failed.log.includes('COMMIT'));
+  assert.equal(returnFilters('view=prospects&scope=mine&return_to=https://example.org').toString(),'view=prospects&scope=mine');
+  console.log('TK2M_PROSPECT_ROW_ACTIONS_PASS');
+}
+
 (async()=>{
+  await rowActionTests();
   assert.equal(prospectFields(lead).phone,'27821234567');
   assert.throws(()=>prospectFields({prospect_name:'Test'}),/cellphone number or email/);
   assert.throws(()=>prospectFields({...lead,cell_number:'123'}),/valid South African mobile/);
