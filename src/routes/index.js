@@ -813,8 +813,9 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
 router.post('/backoffice/clients/:id/assign', requireAuth, requireRole('owner','manager'), async (req,res,next) => {
   try {
     const clientId=Number(req.params.id); const staffId=Number(req.body.assigned_staff_id||0)||null;
-    const [[client]]=await db.execute('SELECT id,account_number,client_name FROM clients WHERE id=:id LIMIT 1',{id:clientId});
+    const [[client]]=await db.execute('SELECT id,account_number,client_name,is_active FROM clients WHERE id=:id LIMIT 1',{id:clientId});
     if(!client) return res.status(400).render('error',{title:'Invalid assignment',message:'The selected client could not be found.'});
+    if(Number(client.is_active)===0)return res.status(409).render('error',{title:'Archived record',message:'Restore an eligible prospect before changing its assignment.'});
     const [[before]]=await db.execute(`SELECT a.assigned_staff_id,s.full_name assigned_staff_name FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id WHERE a.is_active=1 AND (a.client_id=:clientId OR (:accountNumber<>'' AND a.account_number=:accountNumber)) ORDER BY (a.client_id=:clientId) DESC,a.updated_at DESC LIMIT 1`,{clientId,accountNumber:client.account_number||''});
     let afterName='Unassigned';
     if(staffId){const [[staff]]=await db.execute('SELECT id,full_name FROM staff_users WHERE id=:id AND is_active=1 LIMIT 1',{id:staffId});if(!staff)return res.status(400).render('error',{title:'Invalid assignment',message:'Select a valid active staff member.'});afterName=staff.full_name;}

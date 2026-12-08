@@ -38,9 +38,10 @@ async function rowActionTests(){
   }
   const run=(f,action='archive',user=manager,reason='Duplicate enquiry')=>changeProspect({db:f.db,user,clientId:11,action,reason});
   const f=fake();assert.equal(await run(f),'prospect_archived');assert.ok(f.log.includes('COMMIT'));assert.equal(f.log.find(x=>x.sql?.startsWith('UPDATE clients')).params.is_active,0);assert.equal(f.log.find(x=>x.sql?.startsWith('INSERT INTO audit_log')).params.staffId,5);assert.ok(!f.log.some(x=>/DELETE FROM|UPDATE client_assignments/.test(x.sql||'')));
-  for(const protectedSql of ['mobile_base_current','mobile_events','fixed_accounts','crm_master_services','inquiries','staff_tasks','customer_followups','customer_callbacks']){const p=fake({protectedSql});await assert.rejects(run(p),e=>e.code==='CONFLICT');assert.ok(p.log.includes('ROLLBACK'));assert.ok(!p.log.some(x=>x.sql?.startsWith('UPDATE clients')));}
+  for(const protectedSql of ['mobile_base_current','mobile_events','fixed_accounts','monthly_import_rows','crm_master_services','inquiries','staff_tasks','customer_followups','customer_callbacks']){const p=fake({protectedSql});await assert.rejects(run(p),e=>e.code==='CONFLICT');assert.ok(p.log.includes('ROLLBACK'));assert.ok(!p.log.some(x=>x.sql?.startsWith('UPDATE clients')));}
   for(const field of [{account_number:'QA1'},{account_id:2},{next_upgrade_date:'2028-01-01'},{line_status:'active'},{lead_status:'converted'}]){const p=fake({client:{...base,...field}});assert.ok(protection({...base,...field}));await assert.rejects(run(p),e=>e.code==='CONFLICT');assert.ok(!p.log.some(x=>x.sql?.startsWith('UPDATE clients')));}
   const staff=fake();await assert.rejects(run(staff,'archive',{id:7,role:'staff'}),e=>e.code==='DENIED');assert.equal(staff.log.length,0);
+  const oversized=fake();await assert.rejects(run(oversized,'archive',manager,'x'.repeat(451)),e=>e.code==='INVALID');assert.equal(oversized.log.length,0);
   const noReason=fake();await assert.rejects(run(noReason,'archive',manager,''),e=>e.code==='INVALID');assert.equal(noReason.log.length,0);
   const won=fake();assert.equal(await run(won,'won_sale'),'prospect_converted_to_client');assert.equal(won.log.find(x=>x.sql?.startsWith('UPDATE clients')).params.lead_status,'converted');
   await assert.rejects(run(fake({assigned:[]}),'won_sale'),e=>e.code==='CONFLICT');

@@ -124,7 +124,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     params.offset=(page-1)*PAGE_SIZE;
 
     const [clients]=await db.execute(`SELECT
-      c.id,c.account_number,c.account_id,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,c.is_active,c.package_name,c.monthly_invoice_amount,c.cancellation_date,
+      c.id,c.account_number,rawClient.account_id,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,c.is_active,c.package_name,rawClient.monthly_invoice_amount,rawClient.cancellation_date,
       c.master_customer_key,c.master_service_key,c.master_link_state,c.master_account_number,
       COALESCE(c.city_town,NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.raw_import_json, '$.city_town'))), ''),'') AS city_town,
       c.handset,c.upgrade_date,c.previous_upgrade_date,c.next_upgrade_date,c.line_status,c.birthday,
@@ -138,7 +138,7 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
       (SELECT i.query_text FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_inquiry,
       (SELECT i.action_taken FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_action
       ${attentionSql.projection?', '+attentionSql.projection:''}
-      FROM crm_v_master_clients c ${work.join} ${sqlWhere} ORDER BY ${attention.focus==='needs_attention'&&filters.sort==='recent'?attentionSql.sort:work.sort} LIMIT :limit OFFSET :offset`,params);
+      FROM crm_v_master_clients c JOIN clients rawClient ON rawClient.id=c.id ${work.join} ${sqlWhere} ORDER BY ${attention.focus==='needs_attention'&&filters.sort==='recent'?attentionSql.sort:work.sort} LIMIT :limit OFFSET :offset`,params);
     for(const c of clients)if(c.lifecycle_status==='prospect')c.archiveProtection=protection(c);
     if(attention.focus!=='all')clients.forEach(client=>{client.attentionReasons=reasonLabels(client,attention);});
 
