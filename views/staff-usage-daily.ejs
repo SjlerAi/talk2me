@@ -115,11 +115,30 @@
     </div>
   </section>
   <section class="panel">
+    <h2>Audit coverage and data quality</h2>
+    <p class="subtle">Unclassified CRM activity: <strong><%= data.unclassified.total %></strong>. These recorded events could not be matched to the current screen inventory. Unattributed activity: <strong><%= data.unattributed.total %></strong>. Investigate any non-zero count before drawing conclusions about employees.</p>
+    <p class="subtle">Zero means no matching event was recorded, not proof of non-use. Account permissions and individual screen responsibilities must be confirmed before assessing compliance. Test and inactive accounts remain visible until explicitly classified.</p>
+  </section>
+  <section class="panel">
+    <h2>Employee-by-screen usage</h2>
+    <p class="subtle">All inventoried screens for each selected account, including zero recorded usage. Choose an individual above to focus the report. Counts are separate types of evidence and can overlap.</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Employee</th><th>Role</th><th>Account status</th><th>Screen or launcher</th><th>Recorded status</th><th class="num">Page views</th><th class="num">Launch clicks</th><th class="num">Windows</th><th class="num">Button attempts</th></tr></thead>
+        <tbody>
+          <% data.visibleStaff.forEach(function(person){ data.screens.forEach(function(screen){ const row=screen.staffUsage.find(function(u){return u.id===person.id;}); %>
+          <tr><td><%= person.full_name %></td><td><%= person.role %></td><td><%= person.active?'Active':'Inactive' %></td><td><%= screen.label %></td><td><%= row.tracked?'Observed':'No recorded use' %></td><td class="num"><%= row.views %></td><td class="num"><%= row.launches %></td><td class="num"><%= row.windows %></td><td class="num"><%= row.buttons %></td></tr>
+          <% }); }); %>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
     <h2>Staff activity and accountability</h2>
     <p class="subtle">Business actions are read from their own audit and workflow tables. A request is not the same as a completed or audited change.</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Staff member</th><th>Role</th><th class="num">Logins</th><th>First login (SAST)</th><th>Last login (SAST)</th><th class="num">Logouts</th><th>Last logout (SAST)</th><th class="num">Views</th><th class="num">Launches</th><th class="num">CRM windows</th><th class="num">Button attempts</th><th class="num">Successful requests</th><th class="num">Audited changes</th><th class="num">Alerts acknowledged</th><th class="num">Briefings reviewed</th><th class="num">Tasks seen</th><th class="num">Tasks completed</th><th class="num">Messages sent</th><th class="num">Read receipts</th><th class="num">Linked replies</th></tr></thead>
+        <thead><tr><th>Staff member</th><th>Role</th><th class="num">Logins</th><th>First login (SAST)</th><th>Last login (SAST)</th><th class="num">Logouts</th><th>Last logout (SAST)</th><th>First recorded activity</th><th>Last recorded activity</th><th class="num">Unclassified events</th><th class="num">Views</th><th class="num">Launches</th><th class="num">CRM windows</th><th class="num">Button attempts</th><th class="num">Successful requests</th><th class="num">Audited changes</th><th class="num">Alerts acknowledged</th><th class="num">Briefings reviewed</th><th class="num">Tasks seen</th><th class="num">Tasks completed</th><th class="num">Messages sent</th><th class="num">Read receipts</th><th class="num">Linked replies</th></tr></thead>
         <tbody>
         <% data.visibleStaff.forEach(function(p){ %><tr>
           <td><a class="person" href="<%= basePath %>/backoffice/staff-usage/daily?day=<%= data.filter.day %>&days=<%= data.filter.days %>&staff=<%= p.id %>"><%= p.full_name %></a><% if(!p.active){ %><div class="detail">Inactive</div><% } %></td>
@@ -129,6 +148,7 @@
           <td><%= p.lastLoginAt?new Date(p.lastLoginAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td>
           <td class="num"><%= p.logouts||0 %></td>
           <td><%= p.lastLogoutAt?new Date(p.lastLogoutAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td>
+          <td><%= p.firstRecordedActivityAt?new Date(p.firstRecordedActivityAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td><td><%= p.lastRecordedActivityAt?new Date(p.lastRecordedActivityAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false}):'—' %></td><td class="num"><%= p.unclassified %></td>
           <td class="num"><%= p.views %></td><td class="num"><%= p.launches %></td><td class="num"><%= p.windows %></td><td class="num"><%= p.buttons %></td><td class="num"><%= p.httpRequests %></td><td class="num"><%= p.changes %></td><td class="num"><%= p.alertsAcknowledged||0 %></td><td class="num"><%= p.briefsReviewed||0 %></td><td class="num"><%= p.tasksSeen %></td><td class="num"><%= p.tasksCompleted %></td><td class="num"><%= p.messagesSent %></td><td class="num"><%= p.reads %></td><td class="num"><%= p.replies %></td>
         </tr><% }) %>
         </tbody>
