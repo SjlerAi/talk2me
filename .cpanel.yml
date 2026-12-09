@@ -3,4 +3,4 @@
 # agent consumes an exact GitHub control, including owner-approved manual route.
 deployment:
   tasks:
-    - 'printf "%s\n" TK2M_NATIVE_TRIGGER_RETIRED >&2; exit 1'
+    - 'printf "%s\n" TK2M_NATIVE_DEPLOY_REFUSED: NATIVE_DEPLOY_REFUSED; TK2M_NATIVE_TRIGGER_RETIRED >&2; exit 1'
