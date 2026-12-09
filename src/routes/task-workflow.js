@@ -214,7 +214,7 @@ router.post('/tasks/:id/status',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
   try{
     await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id),isManager=management(req.session.user);
-    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);const upgradeList=await taskWorklistId(db,task);if(upgradeList)return res.redirect(res.locals.basePath+'/upgrade-worklists/'+upgradeList+panel(req));const status=String(req.body.status||'');
+    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);const upgradeList=await taskWorklistId(db,task);if(upgradeList)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeList+(panel(req)?'&panel=1':''));const status=String(req.body.status||'');
     const allowed=isManager?['seen','in_progress','completed','cancelled']:['seen','in_progress','completed'];
     if(!allowed.includes(status))return res.status(400).render('error',{title:'Invalid status',message:'Invalid task status.'});
     const completionNote=text(req.body.completion_note);if(status==='completed'&&task.type==='task'&&!completionNote)return res.status(400).render('error',{title:'Completion note required',message:'Explain what was completed before submitting the task.'});
@@ -258,7 +258,7 @@ router.post('/tasks/:id/accept',requireAuth,async(req,res,next)=>{
     }
     const upgradeList=await taskWorklistId(conn,task);
     if(upgradeList){
-      const [[pending]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[upgradeList]);
+      const [[pending]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status NOT IN ('upgraded','declined')",[upgradeList]);
       if(Number(pending.n)!==0){await conn.rollback();return res.status(409).render('error',{title:'Outstanding upgrades',message:'The worklist contains unfinished lines.'});}
     }
     const [changed]=await conn.execute(`UPDATE staff_task_workflow SET workflow_state='accepted',acknowledged_by=:userId,acknowledged_at=NOW(),return_reason=NULL
@@ -338,7 +338,7 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
     if(assignee&&task.status==='unread'){await workflow(taskId);await db.execute(`UPDATE staff_tasks SET status='seen',seen_at=COALESCE(seen_at,NOW()) WHERE id=:taskId`,{taskId});await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,'Opened / seen')`,{taskId,userId});await notify({taskId,recipientId:Number(task.created_by),actorId:userId,eventType:'seen',message:`${task.assigned_name} opened “${task.title}”.`});task=await getTask(taskId)}
     await db.execute(`UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id=:taskId AND recipient_staff_id=:userId AND action_required=0`,{taskId,userId});
     const upgradeWorklistId=await taskWorklistId(db,task);
-    if(upgradeWorklistId&&assignee)return res.redirect(res.locals.basePath+'/upgrade-worklists/'+upgradeWorklistId+panel(req));
+    if(upgradeWorklistId&&assignee)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeWorklistId+(panel(req)?'&panel=1':''));
     const [comments]=await db.execute(`SELECT c.*,s.full_name FROM staff_task_comments c JOIN staff_users s ON s.id=c.staff_id WHERE c.task_id=:taskId ORDER BY c.created_at DESC`,{taskId});
     const waitingApproval=task.status==='completed'&&task.workflow_state==='awaiting_sender_ack',archived=task.status==='cancelled'||(task.status==='completed'&&task.workflow_state==='accepted');
     const canUpdate=(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator)&&waitingApproval;
