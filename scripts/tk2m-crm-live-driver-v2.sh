@@ -437,8 +437,16 @@ function adopt(){
  checkRoots();clean();assert(git('rev-parse','HEAD')===sha,'adoption source differs');
  const permissionBaseline={trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
  recoveryCapability();
- git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
+ // Preserve the actual manual release provenance when integration advances.
+ // The pinned ref must match the exact live SHA; never relax worker or schema proof.
+ const integration=branch==='prep/crm-tk2m-subdomain-20261027';
+ const baselineRef=integration?'release/tk2m-adopt-'+sha:branch;
+ git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+baselineRef);
  assert(git('rev-parse','FETCH_HEAD')===sha,'adoption release ref differs');
+ if(integration){
+  git('fetch','--quiet','--no-tags',ORIGIN,'refs/heads/'+branch);
+  git('merge-base','--is-ancestor',sha,git('rev-parse','FETCH_HEAD'));
+ }
  const live=metadata();
  assert(live.commit===sha&&live.sourceBranch===branch&&/manual|one-time.*cpanel/i.test(live.deploymentMethod||''),'manual provenance missing');
  const boot=proof(sha,branch);

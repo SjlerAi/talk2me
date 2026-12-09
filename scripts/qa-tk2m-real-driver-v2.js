@@ -65,9 +65,11 @@ function exercise(options,body){
  if(options.migration)write(src+'/migrations/'+file,contents);
  if(options.historical)write(src+'/migrations/039_account_intelligence.sql','-- historical alteration must be refused\n');
  git('add','.');git('commit','-m','candidate');const next=git('rev-parse','HEAD');
+ const reportedOldBranch=options.integrationAdopt?'prep/crm-tk2m-subdomain-20261027':oldBranch;
+ if(options.integrationAdopt){git('branch',reportedOldBranch,next);git('branch','release/tk2m-adopt-'+old,options.wrongPin?next:old);}
  exec('git',['clone','--no-local','--branch',oldBranch,src,app]);
  fs.chmodSync(app,0o700);
- write(app+'/.talk2me-release.json',JSON.stringify({commit:old,sourceBranch:oldBranch,productionCutover:true,stagingOnly:false,ownerAcceptance:false,deploymentMethod:'one-time-owner-authorized-cpanel'}));
+ write(app+'/.talk2me-release.json',JSON.stringify({commit:old,sourceBranch:reportedOldBranch,productionCutover:true,stagingOnly:false,ownerAcceptance:false,deploymentMethod:'one-time-owner-authorized-cpanel'}));
  write(app+'/tmp/restart.txt','fixture restart marker\n',0o664);
  const dotenv=[
  "Object.assign(process.env,{CRM_LIVE_MODE:'true',CRM_STAGE_MODE:'false',DB_NAME:'talk_crm_stage',DB_USER:'talk_crmstg',APP_URL:'https://crm.tk2m.co.za'});"
@@ -96,7 +98,7 @@ function exercise(options,body){
  ].join('\n'));
  setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,badSchema:!!options.badSchema,cancelDuringBackup:!!options.cancelDuringBackup,migrationCalls:0});
  const man={schema:2,route:options.adopt?'none':options.manual?'manual':'automatic',environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
-  request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?oldBranch:newBranch,expected_previous_sha:old};
+  request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?reportedOldBranch:newBranch,expected_previous_sha:old};
  if(options.adopt)man.adoption={kind:'verified-manual-release',owner_approved:true,previous_receipt_sha:'a'.repeat(40)};
  if(options.migration&&!options.noMigrationApproval)man.migration={file,sha256:options.wrongMigrationSha?'b'.repeat(64):sha256(contents),owner_approved:true};
  git('checkout','-b',controlBranch,old);
@@ -243,6 +245,18 @@ try{
   f.ok('adopt');assert.equal(f.status(),'TK2M_DRIVER_V2_ADOPTED');assert.equal(f.head(),f.old);assert.equal(f.meta().commit,f.old);
   assert.equal(f.receipt(),f.request+' '+f.old+' '+oldBranch);assert.equal(f.journal().oldReceipt.trim(),f.priorReceipt);assert.equal(f.getState().worker,f.old);
   assert.equal(fs.statSync(f.app+'/tmp/restart.txt').mtimeMs,marker);assert.equal(f.getState().migrationCalls,0);f.no('adopt');
+ });
+ scenario('adopt an older live integration commit using the exact pinned SHA and preserve provenance',{adopt:true,integrationAdopt:true},f=>{
+  const marker=fs.statSync(f.app+'/tmp/restart.txt').mtimeMs;
+  f.ok('adopt');assert.equal(f.status(),'TK2M_DRIVER_V2_ADOPTED');assert.equal(f.head(),f.old);
+  assert.equal(f.receipt(),f.request+' '+f.old+' prep/crm-tk2m-subdomain-20261027');
+  assert.equal(f.meta().sourceBranch,'prep/crm-tk2m-subdomain-20261027');
+  assert.equal(f.getState().worker,f.old);assert.equal(fs.statSync(f.app+'/tmp/restart.txt').mtimeMs,marker);
+  assert.equal(f.getState().migrationCalls,0);
+ });
+ scenario('wrong immutable integration adoption pin refuses before mutation',{adopt:true,integrationAdopt:true,wrongPin:true},f=>{
+  assert.match(f.no('adopt'),/adoption release ref differs/);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');
+  assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.head(),f.old);
  });
  scenario('adoption schema proof missing, no receipt write',{adopt:true,badSchema:true},f=>{f.no('adopt');assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW')});
  scenario('actual poller and paired driver full release, restart, finalize and replay',{dependencies:true,migration:true},f=>{
