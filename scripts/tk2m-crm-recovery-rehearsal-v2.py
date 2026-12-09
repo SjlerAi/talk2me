@@ -285,7 +285,8 @@ CURRENT = rb"current_timestamp(?:\(\d*\))?"
 ATTRIBUTE = (rb"(?:unsigned|zerofill|NOT NULL|NULL|AUTO_INCREMENT|CHARACTER SET " + WORD
              + rb"|COLLATE " + WORD + rb"|DEFAULT (?:" + LITERAL + rb"|" + CURRENT
              + rb")|ON UPDATE " + CURRENT + rb"|COMMENT " + STRING
-             + rb"|CHECK \(json_valid\(" + IDENT + rb"\)\))")
+             + rb"|CHECK \(json_valid\(" + IDENT + rb"\)\)"
+             + rb"|CHECK \(" + IDENT + rb" IS NULL OR json_valid\(" + IDENT + rb"\)\))")
 COLUMN = re.compile(IDENT + rb"\s+" + TYPE + rb"(?:\s+" + ATTRIBUTE + rb")*", re.I)
 KEY_COLUMN = IDENT + rb"(?:\(\d+\))?(?:\s+(?:ASC|DESC))?"
 KEY_COLUMNS = rb"\(" + KEY_COLUMN + rb"(?:,\s*" + KEY_COLUMN + rb")*\)"
@@ -344,7 +345,15 @@ def allowed_session(line):
     # Do not accept arbitrary SET assignments or executable expressions.
     m = re.fullmatch(rb"/\*!(\d{5}) SET\s+([^;]+) \*/;", line, re.I)
     if not m:
-        return False
+        plain = re.fullmatch(rb"SET\s+([^;]+);", line, re.I)
+        if plain is None:
+            return False
+        value = re.sub(rb"\s*=\s*", b"=", plain[1].strip()).upper()
+        # MariaDB's temporary-view charset wrapper can be emitted without a
+        # versioned comment. Admit only the three known session assignments.
+        return value in {b"@SAVED_CS_CLIENT=@@CHARACTER_SET_CLIENT",
+                         b"CHARACTER_SET_CLIENT=UTF8MB4",
+                         b"CHARACTER_SET_CLIENT=@SAVED_CS_CLIENT"}
     version, value = m.groups()
     value = re.sub(rb"\s*=\s*", b"=", value.strip()).upper()
     value = re.sub(rb",\s*", b",", value)

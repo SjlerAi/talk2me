@@ -77,7 +77,7 @@ db("CREATE DATABASE " + qi(SOURCE) + "; CREATE DATABASE " + qi(TARGET) + "; CREA
    + qi(OTHER) + "; CREATE USER '" + USER + "'@'localhost' IDENTIFIED BY '" + PASSWORD + "';")
 grant("SELECT, INSERT, CREATE, DROP, REFERENCES, INDEX, ALTER, LOCK TABLES, CREATE VIEW, SHOW VIEW", TARGET)
 db("""
-CREATE TABLE customer_accounts (id INT PRIMARY KEY,label VARCHAR(120) NOT NULL) ENGINE=InnoDB;
+CREATE TABLE customer_accounts (id INT PRIMARY KEY,label VARCHAR(120) NOT NULL, nullable_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (nullable_json IS NULL OR JSON_VALID(nullable_json))) ENGINE=InnoDB;
 CREATE TABLE clients (id INT PRIMARY KEY,account_id INT NOT NULL,FOREIGN KEY(account_id) REFERENCES customer_accounts(id)) ENGINE=InnoDB;
 CREATE TABLE fixed_accounts (id INT PRIMARY KEY) ENGINE=InnoDB;
 CREATE TABLE staff_users (id INT PRIMARY KEY) ENGINE=InnoDB;
@@ -86,7 +86,7 @@ CREATE TABLE schema_migrations (
  migration_name VARCHAR(255) NOT NULL UNIQUE,checksum CHAR(64) NOT NULL,
  application_version VARCHAR(50),applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
-INSERT INTO customer_accounts VALUES (1,'synthetic, (a) and quote ''example'''),(2,'synthetic two');
+INSERT INTO customer_accounts(id,label) VALUES (1,'synthetic, (a) and quote ''example'''),(2,'synthetic two');
 INSERT INTO clients VALUES (10,1),(20,2);
 INSERT INTO staff_users VALUES (1);
 """, SOURCE)
@@ -293,7 +293,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     # Valid grammar but deliberate duplicate-key failure: retain and quarantine,
     # never assume partial import or a timed-out server operation is settled.
     duplicate = dump.replace(b"-- Dump completed",
-                             b"INSERT INTO \x60customer_accounts\x60 VALUES (1,'duplicate');\n-- Dump completed", 1)
+                             b"INSERT INTO \x60customer_accounts\x60 VALUES (1,'duplicate',NULL);\n-- Dump completed", 1)
     attempt(backup("partial-failure", duplicate), expected="isolated dump import failed", request=REQUEST + "-partial")
     assert (ops / "recovery-rehearsal.active").is_file()
     retained = db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='" + TARGET + "';")
