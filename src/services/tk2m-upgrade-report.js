@@ -89,6 +89,45 @@ function selectContact(rows){
     note:emails.length===1?'Confirmed contact':emails.length>1?'Conflicting contact emails - review':'Contact email not verified'};
 }
 
+// Show recorded evidence without silently promoting a line user to authorised owner.
+function resolveReportContact(rows,holders,account){
+  const confirmed=selectContact(rows);
+  if(confirmed.name||confirmed.note.startsWith('Conflicting'))return confirmed;
+  const blank=note=>({name:'',phone:'',email:'',note});
+  const validEmail=v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nonempty(v))?nonempty(v):'';
+  const pick=(candidates,note)=>{
+    const byIdentity=new Map();
+    for(const c of candidates){
+      const digits=nonempty(c.phone).replace(/\D/g,'');
+      if(!c.name||digits.length<9||digits.length>13)continue;
+      const k=nameKey(c.name)+'|'+(phone(c.phone)||digits);
+      if(!byIdentity.has(k))byIdentity.set(k,[]);
+      byIdentity.get(k).push(c);
+    }
+    if(byIdentity.size>1)return blank('Conflicting '+note+' - review');
+    if(!byIdentity.size)return null;
+    const a=[...byIdentity.values()][0],emails=[...new Set(a.map(c=>validEmail(c.email).toLowerCase()).filter(Boolean))];
+    return {name:a[0].name,phone:a[0].phone,email:emails.length===1?emails[0]:'',note:note+'; authority not confirmed'+(emails.length>1?'; conflicting emails - review':'')};
+  };
+  const recorded=pick(rows.filter(r=>r.account_authority_status!=='confirmed').map(r=>({
+    name:nonempty(r.main_contact_name),phone:nonempty(r.main_contact_number),
+    email:nameKey(r.main_contact_name)&&[nameKey(r.client_name),nameKey(text(r.first_name)+' '+text(r.surname))].includes(nameKey(r.main_contact_name))?r.email:''
+  })),'CRM-recorded contact');
+  if(recorded)return recorded;
+  const a=core(account);
+  const provider=pick(holders.filter(h=>a&&core(h.account_code_core||h.account_code)===a).map(h=>({
+    name:nonempty(text(h.first_name)+' '+text(h.surname))||nonempty(h.account_name),
+    phone:phone(h.msisdn_normalised)||phone(h.msisdn_original),email:h.email_address
+  })),'Supplier-recorded master holder (may be historical)');
+  if(provider)return provider;
+  if(rows.length===1){
+    const r=rows[0],p=phone(r.cell_number_normalised)||phone(r.cell_number);
+    if(p&&!(phone(r.cell_number_normalised)&&phone(r.cell_number)&&phone(r.cell_number_normalised)!==phone(r.cell_number)))
+      return {name:nonempty(r.client_name)||nonempty(text(r.first_name)+' '+text(r.surname)),phone:p,email:validEmail(r.email),note:'Single CRM line contact; authority not confirmed'};
+  }
+  return confirmed;
+}
+
 function buildReport(snapshot,query={}){
   const today=date(snapshot.today);
   if(!today)throw Error('The live reporting date is unavailable.');
@@ -98,7 +137,8 @@ function buildReport(snapshot,query={}){
   const staff=(snapshot.staff||[]).map(s=>({id:id(s.id),full_name:text(s.full_name,200)})).filter(s=>s.id);
   if(staffFilter!=='all'&&staffFilter!=='unassigned'&&!staff.some(s=>String(s.id)===staffFilter))throw Error('Choose an active staff member.');
   const q=text(query.q,180),search=q.toLowerCase();
-  const contacts=new Map();
+  const contacts=new Map(),holderGroups=new Map();
+  for(const h of snapshot.sourceHolders||[]){const k='master:'+text(h.master_customer_key);if(!holderGroups.has(k))holderGroups.set(k,[]);holderGroups.get(k).push(h);}
   for(const r of snapshot.clients||[]){
     if(!Number(r.is_active)||r.master_link_state==='needs_conflict_review')continue;
     const k=groupKey(r);if(!contacts.has(k))contacts.set(k,[]);
@@ -117,8 +157,7 @@ function buildReport(snapshot,query={}){
     if(!inWindow)continue;
     const assigned=staff.some(s=>s.id===id(r.assigned_staff_id))?id(r.assigned_staff_id):null;
     if(staffFilter==='unassigned'&&assigned||staffFilter!=='all'&&staffFilter!=='unassigned'&&String(assigned)!==staffFilter)continue;
-    const k=groupKey(r),contact=selectContact(contacts.get(k)||[]);
-    const owner=ownerName(r),account=accountRef(r);
+    const k=groupKey(r),owner=ownerName(r),account=accountRef(r),contact=resolveReportContact(contacts.get(k)||[],holderGroups.get(k)||[],account);
     if(search&&![owner,account,r.cell_number,r.client_name,r.package_name,r.handset,contact.name,contact.email].some(v=>text(v).toLowerCase().includes(search)))continue;
     if(!groups.has(k))groups.set(k,{key:k,name:owner,account,identity:r.master_verification==='account_reference'?'Verified account reference':id(r.linked_account_id||r.account_id)?'Linked CRM account - check contact':'Account identity requires review',contact,lines:[]});
     groups.get(k).lines.push({id:lineId,client_name:text(r.client_name,255),cell_number:text(r.cell_number,80),package_name:text(r.package_name,255),handset:text(r.handset,255),previous_date:date(r.previous_date),next_date:next,term:r.contract_term_months||'',status,assigned_staff_id:assigned,staff:staff.find(s=>s.id===assigned)?.full_name||'Unassigned',last_consultant:text(r.last_upgrade_consultant,180),line_status:text(r.line_status,50)});
@@ -138,8 +177,9 @@ async function snapshot(db){
     const [clients]=await conn.query("SELECT raw.id,raw.account_id,raw.client_name,raw.first_name,raw.surname,raw.cell_number,raw.cell_number_normalised,raw.account_number,raw.is_active,raw.lifecycle_status,raw.main_contact_name,raw.main_contact_number,raw.account_authority_status,raw.email,DATE_FORMAT(raw.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(raw.next_upgrade_date,'%Y-%m-%d') next_date,v.master_customer_key,v.master_link_state,v.master_account_number,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,ca.id linked_account_id,ca.account_number linked_account,ca.display_name linked_name FROM clients raw LEFT JOIN crm_v_master_clients v ON v.id=raw.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=v.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=raw.account_id ORDER BY raw.id");
     if(new Set(clients.map(r=>id(r.id))).size!==clients.length)throw Error('The customer register returned duplicate record identities.');
     const [actions]=await conn.query("SELECT c.id,c.master_customer_key,c.master_account_number,c.client_name,c.account_number,c.cell_number,c.package_name,c.handset,c.contract_term_months,DATE_FORMAT(c.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') next_date,c.last_upgrade_consultant,c.line_status,raw.account_id,ca.id linked_account_id,ca.display_name linked_name,ca.account_number linked_account,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,s.id assigned_staff_id FROM crm_v_master_actionable_upgrades c JOIN clients raw ON raw.id=c.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=c.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=COALESCE(mc.crm_account_id,raw.account_id) LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC,a2.id DESC LIMIT 1) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id AND s.is_active=1 WHERE c.line_status<>'cancelled' AND c.next_upgrade_date IS NOT NULL ORDER BY c.id");
+    const [sourceHolders]=await conn.query("SELECT v.master_customer_key,b.account_code,b.account_code_core,b.account_name,b.first_name,b.surname,b.msisdn_original,b.msisdn_normalised,b.email_address FROM crm_v_master_service_register v JOIN mobile_base_current b ON b.id=v.mobile_base_id WHERE v.master_customer_key IS NOT NULL AND v.link_state<>'needs_conflict_review' AND b.master_account_holder='Y'");
     await conn.rollback();
-    return {today:clock.today,staff,clients,actions};
+    return {today:clock.today,staff,clients,actions,sourceHolders};
   }finally{try{await conn.rollback();}finally{conn.release();}}
 }
 
@@ -203,4 +243,4 @@ function reconcile(source,snap){
   return {today:snap.today,summary,comparisons,crmOnly};
 }
 const reportFingerprint=report=>crypto.createHash('sha256').update(JSON.stringify([report.today,report.filters,report.groups])).digest('hex');
-module.exports={parseSupplier,date,position,groupKey,selectContact,buildReport,snapshot,reconcile,reportFingerprint};
+module.exports={parseSupplier,date,position,groupKey,selectContact,resolveReportContact,buildReport,snapshot,reconcile,reportFingerprint};
