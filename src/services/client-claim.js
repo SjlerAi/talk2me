@@ -352,7 +352,7 @@ async function claimClient(clientId, options, database = db) {
       // A closed management decision must not be recreated by a repeated old
       // claim while the same canonical account assignment is still current.
       // A fresh, explicit reason or a changed assignment allows a new dispute.
-      if(scope.account?.id && scope.account.assignment_confirmed_at &&
+      if(scope.account?.id && Number(scope.account.assigned_staff_id)===Number(current.staffId) && scope.account.assignment_confirmed_at &&
           !legacyClaims.some(r=>Number(r.requested_by)===claimantId)){
         const [history]=await conn.query(
           "SELECT r.id,r.status,r.proposed_data_json FROM data_change_requests r "+
