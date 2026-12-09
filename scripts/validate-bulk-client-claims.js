@@ -93,7 +93,7 @@ async function run() {
     bulkResult: { complete: true, claimed: 98, alreadyMine: 0, conflicts: 2, failed: 0 }
   });
   assert(resultHtml.includes('98 claimed immediately'));
-  assert(resultHtml.includes('2 conflicts sent to the Owner'));
+  assert(resultHtml.includes('2 conflicts sent to management'));
   assert(resultHtml.includes('Open My Accounts'));
 
   const route = read('src/routes/client-assignment-centre.js');
