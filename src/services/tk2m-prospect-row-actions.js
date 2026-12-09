@@ -35,7 +35,7 @@ function evidenceChecks(schema){
     ['id','mobile_events','client_id=:id OR msisdn_normalised IN (:phone,:localPhone)','Activation or upgrade history exists'],
     ['id','fixed_accounts',(schema.legacyFixedLink?'linked_client_id=:id OR ':'')+'contact_number_normalised IN (:phone,:localPhone)','Fixed account linked'],
     ['r.id','monthly_import_rows r JOIN monthly_import_batches b ON b.id=r.batch_id',"(r.matched_client_id=:id OR r.phone_normalised IN (:phone,:localPhone)) AND r.import_status='confirmed' AND b.import_type IN ('activation','upgrade','base_details')",'Supplier import evidence requires review'],
-    ['s.service_key','crm_master_services s LEFT JOIN crm_master_customers m ON m.run_id=s.run_id AND m.customer_key=s.master_customer_key',"s.run_id=:runId AND (s.crm_client_id=:id OR s.phone IN (:phone,:localPhone)) AND (s.mobile_base_id IS NOT NULL OR s.fixed_service_id IS NOT NULL OR s.crm_account_id IS NOT NULL OR m.crm_account_id IS NOT NULL OR NULLIF(TRIM(m.account_number),'') IS NOT NULL OR s.link_state='needs_conflict_review')",'Master Register account/service or conflict evidence exists'],
+    ['s.service_key','crm_master_services s LEFT JOIN crm_master_customers m ON m.run_id=s.run_id AND m.customer_key=s.master_customer_key',"s.run_id=:runId AND (s.crm_client_id=:id OR s.phone IN (:phone,:localPhone) OR EXISTS (SELECT 1 FROM crm_master_service_sources src WHERE src.run_id=s.run_id AND src.service_key=s.service_key AND src.source_type='client' AND src.source_id=CAST(:id AS CHAR))) AND (s.mobile_base_id IS NOT NULL OR s.fixed_service_id IS NOT NULL OR s.crm_account_id IS NOT NULL OR m.crm_account_id IS NOT NULL OR NULLIF(TRIM(m.account_number),'') IS NOT NULL OR s.link_state='needs_conflict_review')",'Master Register account/service or conflict evidence exists'],
     ['id','inquiries',"client_id=:id AND status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')",'Open inquiries must be resolved first'],
     ['id','staff_tasks',"related_client_id=:id AND status IN ('unread','seen','in_progress')",'Open tasks must be resolved first'],
     ['id','customer_followups',"client_id=:id AND status='open'",'Open follow-ups must be resolved first'],
@@ -46,7 +46,7 @@ const READY_SQL="SELECT r.id FROM crm_master_active a JOIN crm_master_runs r ON 
 async function lockedArchiveProtection(conn,c){
   const input=archiveInput(c);
   if(input.reason)return input.reason;
-  const [[ready]]=await conn.query(READY_SQL+' FOR UPDATE');
+  const [[ready]]=await conn.query(READY_SQL+' LOCK IN SHARE MODE');
   if(!ready)return 'Master Register unavailable for protection checks';
   const schema=await archiveSchema(conn);
   const params={...input,runId:ready.id};
