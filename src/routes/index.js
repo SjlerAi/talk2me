@@ -1036,6 +1036,7 @@ router.post('/tasks/:id/reopen',requireAuth,async(req,res,next)=>{
   try{
     const id=Number(req.params.id);const [[task]]=await db.execute('SELECT * FROM staff_tasks WHERE id=:id LIMIT 1',{id});
     if(!task)return res.sendStatus(404);
+    if(await require('../services/tk2m-upgrade-worklists').taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Recorded upgrade worklists cannot be reopened through the generic task status controls.'});
     if(!isOwnerRole(req.session.user)&&task.assigned_to!==req.session.user.id)return res.sendStatus(403);
     if(!['completed','cancelled'].includes(task.status))return res.redirect(`${res.locals.basePath}/tasks/${id}`);
     await db.execute("UPDATE staff_tasks SET status='seen',completed_at=NULL,completion_note=NULL WHERE id=:id",{id});
@@ -1576,6 +1577,7 @@ router.get('/customers/:id/360', requireAuth, async (req,res,next) => {
 
 // Account-grouped reporting, exports and supplier reconciliation.
 router.use(require('./upgrade-management'));
+router.use(require('./upgrade-worklists'));
 
 router.get('/work-centre', requireAuth, requireOwnerRole, async (req,res,next) => {
   try {
