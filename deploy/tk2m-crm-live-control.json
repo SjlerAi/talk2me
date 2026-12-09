@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-v41-hold-permission-review-20261209",
-  "release_branch": "prep/crm-tk2m-subdomain-20261027",
-  "release_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
+  "request_id": "tk2m-v41-auto-proof-20261209-02",
+  "release_branch": "release/tk2m-v41-auto-proof-02-20261209",
+  "release_sha": "6171f950aaa5c78aa78ce0038567014ed5d571f2",
   "expected_previous_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
