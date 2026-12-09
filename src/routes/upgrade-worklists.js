@@ -4,7 +4,7 @@ const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
 const {snapshot,buildReport,reportFingerprint}=require('../services/tk2m-upgrade-report');
-const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard}=require('../services/tk2m-upgrade-worklists');
+const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard,dailyActivity}=require('../services/tk2m-upgrade-worklists');
 const router=express.Router();
 const token=()=>crypto.randomBytes(32).toString('hex');
 const user=req=>req.session.user;
@@ -16,7 +16,7 @@ function reportCsrf(req){if(!safeToken(req.body.upgrade_csrf,req.session.upgrade
 function workCsrf(req){if(!req.session.upgradeWorklistCsrf)req.session.upgradeWorklistCsrf=token();return req.session.upgradeWorklistCsrf;}
 function handle(res,next,e){if(e.expose&&[400,403,404,409].includes(e.status))return res.status(e.status).render('error',{title:'Upgrade worklist',message:e.message});return next(e);}
 router.get('/upgrade-worklists',requireAuth,privatePage,async(req,res,next)=>{
- try{const data=await dashboard(db,user(req));return res.render('upgrade-worklists',{title:data.management?'Upgrade Work Management':'My Upgrades',...data,notice:req.query.existing==='1'?'These lines already have recorded worklists. No duplicate task was created.':'',created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0)});}catch(e){handle(res,next,e);}
+ try{const data=await dashboard(db,user(req));const activity=data.management?await dailyActivity(db,user(req),{day:req.query.activity_day,page:req.query.activity_page}):null;return res.render('upgrade-worklists',{title:data.management?'Upgrade Work Management':'My Upgrades',...data,activity,notice:req.query.existing==='1'?'These lines already have recorded worklists. No duplicate task was created.':'',created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0)});}catch(e){handle(res,next,e);}
 });
 router.post('/upgrade-worklists/preview',requireAuth,management,privatePage,async(req,res,next)=>{
  try{
