@@ -382,6 +382,9 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
           scope.fixedAccounts.some(f=>(f.account_id && Number(f.account_id)!==Number(account.id)) ||
             (f.linked_client_id && !allClientIds.has(Number(f.linked_client_id)))))
         throw decisionError('Linked records refer to different accounts. Review the account identity first.');
+      const proposedClaimant=positiveId(proposal.claimant_id||proposal.assigned_staff_id);
+      if(proposedClaimant && proposedClaimant!==Number(request.requested_by)) throw decisionError('The stored claimant identity differs from the request.');
+      if(proposal.account_id && Number(proposal.account_id)!==Number(account.id)) throw decisionError('The stored account identity differs from the current account.');
       const classification = classify(scope, request, proposal);
       if (classification.classification!=='ownership_conflict' && !require('./approval-proposal').ownershipConflict(proposal))
         throw decisionError('This is not an ownership conflict. Use ordinary claim approval.');
