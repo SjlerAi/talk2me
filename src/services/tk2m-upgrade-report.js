@@ -36,7 +36,9 @@ function parseSupplier(buffer,filename) {
     if(!/\.xlsx$/i.test(filename))throw Error('Choose the original .xlsx supplier workbook or prepared comparison CSV.');
     require('./quarterly-account-sheet').inspectZip(buffer);
   }
-  const wb=XLSX.read(buffer,{type:'buffer',raw:true,cellDates:true,cellFormula:false,cellHTML:false,bookVBA:false});
+  const csvText=csv?buffer.toString('utf8'):null;
+  if(csv&&(/[\u0000\uFFFD]/.test(csvText)||!csvText.includes(',')))throw Error('Choose a valid UTF-8 CSV file.');
+  const wb=XLSX.read(csv?csvText:buffer,{type:csv?'string':'buffer',raw:true,cellDates:true,cellFormula:false,cellHTML:false,bookVBA:false});
   const sheetName=wb.SheetNames.find(n=>n.trim().toLowerCase()==='all lines')||(wb.SheetNames.length===1?wb.SheetNames[0]:'');
   if(!sheetName)throw Error('Select the workbook with the All Lines worksheet. Summary and representative tabs must not be counted twice.');
   const sheet=wb.Sheets[sheetName];
