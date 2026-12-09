@@ -4,6 +4,7 @@ const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
 const { bulkClaimClients } = require('../services/bulk-client-claim');
+const { decodeProposal, ownershipConflict } = require('../services/approval-proposal');
 
 const router = express.Router();
 const MANAGEMENT_ROLES = ['owner', 'admin', 'manager'];
@@ -57,7 +58,8 @@ function selectMainRecord(rows) {
 
 function requestDetails(row) {
   try {
-    const proposed = JSON.parse(row.proposed_data_json || '{}');
+    const proposed = decodeProposal(row.proposed_data_json);
+    if (!proposed) throw new Error('Malformed proposal');
     return {
       ...row,
       linked_line_count: Number(proposed.linked_line_count || 1),
@@ -69,12 +71,7 @@ function requestDetails(row) {
 }
 
 function parseProposal(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (_) {
-    return {};
-  }
+  return decodeProposal(value) || {};
 }
 
 async function loadAccountGroups() {
@@ -396,11 +393,12 @@ router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, n
     const [[request]] = await conn.execute(`SELECT * FROM data_change_requests
       WHERE id=:requestId AND request_type='claim_client' FOR UPDATE`, { requestId });
     if (!request || !['pending_manager', 'pending_owner'].includes(request.status)) throw new Error('This claim request has already been reviewed.');
-    const proposedRequest = parseProposal(request.proposed_data_json);
-    if (!proposedRequest.ownership_conflict) {
+    const proposedRequest = decodeProposal(request.proposed_data_json);
+    if (!proposedRequest) throw new Error('The stored claim details are invalid. No decision was made.');
+    if (!ownershipConflict(proposedRequest)) {
       throw new Error('This route is only for owner resolution of an ownership conflict.');
     }
-    if (proposedRequest.ownership_conflict && String(req.session.user.role || '').toLowerCase() !== 'owner') {
+    if (String(req.session.user.role || '').toLowerCase() !== 'owner') {
       await conn.rollback();
       return res.status(403).render('error', { title: 'Owner decision required', message: 'Only an owner can resolve a client ownership conflict.' });
     }
