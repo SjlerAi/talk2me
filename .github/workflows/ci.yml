@@ -201,3 +201,8 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-upgrade-worklists-mariadb.js
+      - name: Prove Approval Centre owner decisions and completed-task archive
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-approval-centre-mariadb.js
