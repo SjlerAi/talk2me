@@ -110,7 +110,7 @@ async function run(){
     const card=queue.locals.items.find(x=>x.id===1);
     assert.equal(card.actionUrl,'/client-claims/1/owner-decision');assert.equal(card.ownershipConflict,true);assert.equal(card.canReview,true);
     assert.equal(queue.locals.items.find(x=>x.id===6).canReview,false);
-    const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner});
+    const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner,appVersion:'synthetic-ci'});
     assert.match(html,/action="\/client-claims\/1\/owner-decision"/);assert.match(html,/Keep current assignment/);
     const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
