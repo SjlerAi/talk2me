@@ -403,7 +403,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       const related=allClaims.filter(r=>PENDING.has(r.status));
       if (!related.some(r=>Number(r.id)===Number(request.id))) throw decisionError('The pending conflict has changed. Reload.');
       // Refuse conflicting relational evidence rather than applying a broad account-number update.
-      for (const r of allClaims) {
+      for (const r of related) {
         if (r.client_id && !allClientIds.has(Number(r.client_id))) throw decisionError('A competing claim links to a different account.');
         if (r.request_type==='claim_account' && r.record_id && Number(r.record_id)!==Number(account.id))
           throw decisionError('A competing account claim links to a different account.');
@@ -420,6 +420,8 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
         'ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',
         [c.id,account.account_number,staffId,actorId]);
       await conn.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=?',[staffId,actorId,account.id]);
+      const [[assignmentProof]]=await conn.execute('SELECT assignment_confirmed_at FROM customer_accounts WHERE id=?',[account.id]);
+      const assignmentTime=new Date(assignmentProof.assignment_confirmed_at).toISOString();
       const fixedIds=scope.fixedAccounts.filter(f=>!['inactive','cancelled'].includes(String(f.account_status||'').toLowerCase())).map(f=>Number(f.id));
       if(fixedIds.length) await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+marks(fixedIds)+')',[staffId,...fixedIds]);
       const claimIds=related.map(r=>Number(r.id));
@@ -429,7 +431,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
         // An invalid historical proposal is retained verbatim in the row; it is not interpreted.
         const outcome=Number(r.requested_by)===staffId?'applied':'rejected';
         const resolved=original?JSON.stringify({...original,management_ownership_resolution:{
-          account_id:Number(account.id),staff_id:staffId,staff_name:staff.full_name,reviewed_by:actorId,reason
+          account_id:Number(account.id),staff_id:staffId,staff_name:staff.full_name,reviewed_by:actorId,assignment_confirmed_at:assignmentTime,reason
         }}):r.proposed_data_json;
         await conn.execute('UPDATE data_change_requests SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=?,applied_at=CASE WHEN ?=\'applied\' THEN COALESCE(applied_at,NOW()) ELSE applied_at END,proposed_data_json=? WHERE id=?',
           [outcome,actorId,comment,outcome,resolved,r.id]);
@@ -438,7 +440,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       // Match only the exact system-generated claim references, never unrelated tasks.
       const [messages]=await conn.query("SELECT id,title,message,status,related_client_id FROM staff_tasks WHERE type='notification' AND title IN ('Client ownership conflict','Client claim awaiting approval') AND related_client_id IN ("+
         marks([...allClientIds])+") ORDER BY id FOR UPDATE",[...allClientIds]);
-      const claimSet=new Set(allClaims.map(r=>Number(r.id)));
+      const claimSet=new Set(allClaims.filter(r=>(!r.client_id||allClientIds.has(Number(r.client_id)))&&(r.request_type!=='claim_account'||!r.record_id||Number(r.record_id)===Number(account.id))).map(r=>Number(r.id)));
       const messageIds=messages.filter(t=>{
         const ref=t.title==='Client ownership conflict'?String(t.message||'').match(/\bResolve conflict #(\d+):/i):String(t.message||'').match(/\brequest\s*#(\d+)\b/i);
         return ref&&claimSet.has(Number(ref[1]));
