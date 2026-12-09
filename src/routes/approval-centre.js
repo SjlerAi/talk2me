@@ -397,7 +397,7 @@ router.post('/approvals/client-claims/resolve', requireAuth, async (req,res,next
   if(!['owner','manager'].includes(String(req.session.user?.role||'').toLowerCase()))
     return res.status(403).render('error',{title:'Access denied',message:'Only an Owner or Manager can resolve ownership conflicts.'});
   const expected=String(req.session.claimResolutionToken||''), supplied=String(req.body.claim_resolution_token||'');
-  if(!/^[a-f0-9]{64}$/.test(expected)||supplied.length!==expected.length||
+  if(!/^[a-f0-9]{64}$/.test(expected)||! /^[a-f0-9]{64}$/.test(supplied)||
       !crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)))
     return res.status(403).render('error',{title:'Form expired',message:'Reload Client Claims before resolving.'});
   if(req.body.confirm_resolution!=='yes')
