@@ -155,7 +155,7 @@ async function run(){
   const waitCount=async n=>staff.p.waitForFunction(expected=>[...document.querySelectorAll('[data-my-upgrade-count]')].length===2&&[...document.querySelectorAll('[data-my-upgrade-count]')].every(e=>e.textContent===String(expected)),n);
   await waitCount(3);assert.equal(await staff.p.locator('[data-home-quick-send]').count(),1);
   assert.equal(await staff.p.locator('[data-os-app="messages"]').first().isVisible(),true);
-  await staff.p.locator('[data-home-priority-open]').filter({hasText:'QA Owner'}).first().click();
+  await staff.p.locator('[data-home-priority-open]').filter({hasText:'1 upgrade lines are ready'}).first().click();
   await root.waitFor({state:'visible'});await has(staff.p,'Synthetic Line 103');
   assert.equal(new URL(staff.p.url()).pathname,'/workspace');
   await root.getByRole('button',{name:'Back to My Day'}).click();
