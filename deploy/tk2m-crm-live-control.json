@@ -1,11 +1,17 @@
 {
-  "schema": 1,
+  "schema": 2,
   "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
-  "request_id": "tk2m-native-hold-proof-20261130",
-  "release_branch": "release/tk2m-reply-and-fixed-capture-20261126",
-  "release_sha": "42d81ded5aabad255d1bb74da59f98a46f61180a",
-  "expected_previous_sha": "42d81ded5aabad255d1bb74da59f98a46f61180a",
+  "request_id": "tk2m-v41-adopt-51ffe4bc-20261209",
+  "release_branch": "prep/crm-tk2m-subdomain-20261027",
+  "release_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
+  "expected_previous_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": false,
+  "adoption": {
+    "kind": "verified-manual-release",
+    "owner_approved": true,
+    "previous_receipt_sha": "42d81ded5aabad255d1bb74da59f98a46f61180a"
+  }
 }
