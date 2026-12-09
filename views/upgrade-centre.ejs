@@ -25,6 +25,7 @@
   <div><div class="eyebrow">Customer intelligence</div><h1>Upgrade Centre</h1><p>Live overdue, today and future upgrade opportunities, grouped by account holder. Conflicting or superseded service records remain in the existing review register.</p></div>
   <div class="upgrade-actions">
     <% if(currentUser.role==='owner'){ %><a class="btn" href="<%= basePath %>/master-register/upgrade-holds">Held upgrade records</a><% } %>
+    <a class="btn primary" href="<%= basePath %>/upgrade-worklists">Upgrade work management</a>
     <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a>
   </div>
 </section>
@@ -46,13 +47,17 @@
     <a class="btn primary" href="<%= basePath %>/upgrade-centre.xlsx?<%= queryFor() %>">Export grouped Excel</a>
     <a class="btn" href="<%= basePath %>/upgrade-centre.csv?<%= queryFor() %>">Export CSV</a>
     <% if(report.staff.some(s=>String(s.id)===report.filters.staff_id)&&report.selected>0&&!confirmation){ %>
+      <form method="post" action="<%= basePath %>/upgrade-worklists/preview">
+        <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
+        <button class="btn primary" type="submit">Review and send CRM worklist</button>
+      </form>
       <form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview">
         <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
-        <button class="btn" type="submit">Review staff Excel delivery</button>
+        <button class="btn" type="submit">Review staff Excel delivery (optional reminder)</button>
       </form>
     <% } %>
   </div>
-  <p class="muted">The Excel export includes all matching account groups, not only this page. Select one staff member and run the report before exporting or sending that employee's allocation.</p>
+  <p class="muted">Use the CRM worklist for operational allocation, recorded outcomes and completion tracking. Excel is an optional report or reminder; it cannot record staff progress. Select one staff member and run the report before sending.</p>
 </section>
 <% if(confirmation){ %>
 <section class="panel" aria-label="Confirm staff report delivery">
