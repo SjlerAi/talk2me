@@ -67,7 +67,7 @@
     preview.textContent = String(item.preview || 'Open to see the details.');
     const stamp = item.createdAt && new Date(item.createdAt);
     meta.textContent = stamp && !Number.isNaN(stamp.getTime()) ? 'Received: ' + stamp.toLocaleString('en-ZA') : 'New work received';
-    openButton.textContent = 'Received';
+    openButton.textContent = item.worklistId?'Open My Upgrades':'Received';
     completeButton.hidden = true;
     errorNode.hidden = true;
     backdrop.hidden = false;
@@ -112,6 +112,10 @@
       return;
     }
     const id = Number(item.taskId);
+    if(Number(item.worklistId)>0){
+      if(window.Talk2MeMyDayUpgrades?.open){window.Talk2MeMyDayUpgrades.open({worklist:item.worklistId});return;}
+      window.location.assign(base+'/my-upgrades?worklist='+Number(item.worklistId));return;
+    }
     if (typeof window.Talk2MeQuickTaskThread?.open === 'function') {
       window.Talk2MeQuickTaskThread.open(id);
     } else if (typeof window.Talk2MeWidgets?.openTask === 'function') {
@@ -194,7 +198,7 @@
   }
   completeButton.addEventListener('click',completeNow);
   closeButton.addEventListener('click', () => acknowledge('dismiss'));
-  openButton.addEventListener('click', () => acknowledge('dismiss'));
+  openButton.addEventListener('click', () => acknowledge(current?.worklistId?'open':'dismiss'));
   document.addEventListener('keydown', event => {
     if (backdrop.hidden) return;
     if (event.key === 'Escape') {
