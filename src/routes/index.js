@@ -1574,35 +1574,8 @@ router.get('/customers/:id/360', requireAuth, async (req,res,next) => {
   } catch(e){next(e);}
 });
 
-router.get('/upgrade-centre', requireAuth, requireOwnerRole, async (req,res,next) => {
-  try {
-    const window=String(req.query.window||'overdue'); const q=String(req.query.q||'').trim();
-    const where=["c.line_status<>'cancelled'",'c.next_upgrade_date IS NOT NULL']; const params={q:`%${q}%`};
-    if(window==='today') where.push('c.next_upgrade_date=CURRENT_DATE()');
-    else if(window==='week') where.push('c.next_upgrade_date BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY)');
-    else if(window==='month') where.push('YEAR(c.next_upgrade_date)=YEAR(CURRENT_DATE()) AND MONTH(c.next_upgrade_date)=MONTH(CURRENT_DATE())');
-    else if(window==='future') where.push('c.next_upgrade_date>CURRENT_DATE()');
-    else where.push('c.next_upgrade_date<CURRENT_DATE()');
-    if(q) where.push('(c.cell_number LIKE :q OR c.account_number LIKE :q OR c.client_name LIKE :q OR c.package_name LIKE :q)');
-    const [rows]=await db.execute(`SELECT c.*,DATEDIFF(c.next_upgrade_date,CURRENT_DATE()) days_until,
-      (SELECT COUNT(*) FROM crm_v_master_service_register x WHERE x.master_customer_key=c.master_customer_key AND x.link_state<>'needs_conflict_review') line_count,
-      COALESCE(s.full_name,'Unassigned') assigned_name FROM crm_v_master_actionable_upgrades c
-      LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC LIMIT 1)
-      LEFT JOIN staff_users s ON s.id=a.assigned_staff_id WHERE ${where.join(' AND ')} ORDER BY c.next_upgrade_date,c.client_name LIMIT 2000`,params);
-    res.render('upgrade-centre',{title:'Upgrade Centre',rows,filters:{window,q}});
-  } catch(e){next(e);}
-});
-
-router.get('/upgrade-centre.csv', requireAuth, requireOwnerRole, async (req,res,next) => {
-  try {
-    const window=String(req.query.window||'overdue'),q=String(req.query.q||'').trim(); const where=["line_status<>'cancelled'",'next_upgrade_date IS NOT NULL']; const params={q:`%${q}%`};
-    if(window==='today')where.push('next_upgrade_date=CURRENT_DATE()');else if(window==='week')where.push('next_upgrade_date BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY)');else if(window==='month')where.push('YEAR(next_upgrade_date)=YEAR(CURRENT_DATE()) AND MONTH(next_upgrade_date)=MONTH(CURRENT_DATE())');else if(window==='future')where.push('next_upgrade_date>CURRENT_DATE()');else where.push('next_upgrade_date<CURRENT_DATE()');
-    if(q)where.push('(cell_number LIKE :q OR account_number LIKE :q OR client_name LIKE :q OR package_name LIKE :q)');
-    const [rows]=await db.execute(`SELECT client_name,account_number,cell_number,package_name,handset,previous_upgrade_date,contract_term_months,next_upgrade_date,last_upgrade_consultant,line_status FROM crm_v_master_actionable_upgrades WHERE ${where.join(' AND ')} ORDER BY next_upgrade_date,client_name`,params);
-    const esc=v=>`"${String(v??'').replace(/"/g,'""')}"`; const lines=[['Client','Account','Cellphone','Package','Handset','Previous Upgrade','Term Months','Next Upgrade','Previous Consultant','Line Status'].map(esc).join(',')]; rows.forEach(x=>lines.push(Object.values(x).map(esc).join(',')));
-    res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="talk2me-upgrades.csv"');res.send('\ufeff'+lines.join('\n'));
-  }catch(e){next(e)}
-});
+// Account-grouped reporting, exports and supplier reconciliation.
+router.use(require('./upgrade-management'));
 
 router.get('/work-centre', requireAuth, requireOwnerRole, async (req,res,next) => {
   try {
