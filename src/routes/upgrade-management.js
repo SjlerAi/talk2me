@@ -36,7 +36,7 @@ function render(req,res,report,confirmation=null){
   const size=50,pages=Math.max(1,Math.ceil(report.groups.length/size));
   const page=Math.min(pages,Math.max(1,parseInt(req.query?.page,10)||1));
   const queryFor=(changes={})=>new URLSearchParams({...report.filters,...changes}).toString();
-  return res.render('upgrade-management',{title:'Upgrade Centre',report,groups:report.groups.slice((page-1)*size,page*size),page,pages,queryFor,upgradeCsrf:csrf(req),confirmation,sent:req.query?.sent==='1'});
+  return res.render('upgrade-centre',{title:'Upgrade Centre',report,groups:report.groups.slice((page-1)*size,page*size),page,pages,queryFor,upgradeCsrf:csrf(req),confirmation,sent:req.query?.sent==='1'});
 }
 router.get('/upgrade-centre',requireAuth,authorised,async(req,res,next)=>{
   try{return render(req,res,await load(req.query));}catch(e){next(e);}
