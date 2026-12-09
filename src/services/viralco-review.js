@@ -100,10 +100,10 @@ async function ensureReviewSchema(db){
 }
 async function loadDecisions(conn,accountId,previewId){
   const [rows]=await conn.execute(
-    'SELECT id,issue_key,issue_number,issue_type,choice,status,note,decided_by,updated_at '+
+    'SELECT id,issue_key,issue_number,issue_type,choice,status,note,decided_by,updated_at,detail_json '+
     'FROM viralco_review_issues WHERE account_id=:accountId AND preview_id=:previewId',
     {accountId,previewId});
-  return new Map(rows.map(row=>[row.issue_key,row]));
+  return new Map(rows.map(row=>[row.issue_key,{...row,persistentResolution:parseIssue(row.detail_json)?.persistentResolution||null}]));
 }
 // A management exception is reusable only for the same canonical account and
 // unchanged identity evidence, never for a new identity, line creation or rename.
@@ -143,11 +143,11 @@ function resolveRememberedIssues(accountId,issues,decisions,history){
     // or non-persistent choice, supersedes the old exception.
     const matching=history.find(row=>{
       const stored=parseIssue(row.detail_json);
-      return stored&&stored.type===issue.type&&evidenceHash(accountId,stored)===hash;
+      return stored&&stored.type===issue.type&&str(stored.phone)===str(issue.phone);
     });
     if(!matching)continue;
     const prior=parseIssue(matching.detail_json),approval=prior.persistentResolution;
-    if(matching.status!=='resolved'||!reusableChoice(issue,matching.choice)||!approval||
+    if(evidenceHash(accountId,prior)!==hash||matching.status!=='resolved'||!reusableChoice(issue,matching.choice)||!approval||
       approval.schema!==1||approval.evidenceHash!==hash||Number(approval.approvedBy)!==Number(matching.decided_by)||
       !Number.isSafeInteger(Number(approval.approvedBy))||Number(approval.approvedBy)<=0)continue;
     result.set(issue.key,{choice:matching.choice,status:'resolved',note:matching.note,
@@ -160,7 +160,7 @@ async function loadEffectiveDecisions(conn,accountId,previewId,issues){
   if(!issues.some(issue=>!decisions.has(issue.key)))return decisions;
   const [history]=await conn.execute(
     'SELECT id,choice,status,note,decided_by,detail_json FROM viralco_review_issues '+
-    'WHERE account_id=:accountId AND version_id IS NOT NULL ORDER BY version_id DESC,updated_at DESC,id DESC LIMIT 2000',
+    'WHERE account_id=:accountId AND version_id=(SELECT id FROM viralco_import_versions WHERE account_id=:accountId AND is_current=1 ORDER BY version_no DESC LIMIT 1) ORDER BY updated_at DESC,id DESC LIMIT 2000',
     {accountId});
   return resolveRememberedIssues(accountId,issues,decisions,history);
 }
