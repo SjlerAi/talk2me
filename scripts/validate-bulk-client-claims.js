@@ -68,13 +68,14 @@ async function run() {
       await Promise.resolve();
       active -= 1;
       if (clientId === 40) return { status: 'conflict', currentAssigneeName: 'Another Agent' };
+      if (clientId === 41) return { status: 'conflict', alreadyResolved:true };
       if (clientId === 75) return { status: 'claimed', idempotent: true };
       if (clientId === 88) throw new Error('Simulated bad record');
       return { status: 'claimed', idempotent: false };
     }
   });
 
-  assert.deepStrictEqual(summary, { selected: 100, claimed: 97, alreadyMine: 1, conflicts: 1, failed: 1 });
+  assert.deepStrictEqual(summary, { selected: 100, claimed: 96, alreadyMine: 1, conflicts: 1, resolvedConflicts:1, failed: 1 });
   assert.strictEqual(attempted.length, 100, 'Every unique selected account must be attempted');
   assert.strictEqual(maxActive, 1, 'Bulk claims must run in sequence to avoid connection spikes and isolate results');
   await assert.rejects(() => bulkClaimClients([], { claimant: { id: 7 } }, { claimClient: async () => ({}) }),
@@ -90,10 +91,11 @@ async function run() {
 
   const resultHtml = renderAssignmentCentre({
     clients: [],
-    bulkResult: { complete: true, claimed: 98, alreadyMine: 0, conflicts: 2, failed: 0 }
+    bulkResult: { complete: true, claimed: 98, alreadyMine: 0, conflicts: 2, resolvedConflicts:1, failed: 0 }
   });
   assert(resultHtml.includes('98 claimed immediately'));
   assert(resultHtml.includes('2 conflicts sent to management'));
+  assert(resultHtml.includes('1 previously resolved — no new notification'));
   assert(resultHtml.includes('Open My Accounts'));
 
   const route = read('src/routes/client-assignment-centre.js');
