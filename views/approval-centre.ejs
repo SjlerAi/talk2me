@@ -83,7 +83,7 @@
               <div><span>Requested by</span><strong><%= item.requestedBy %></strong></div>
               <div><span>Waiting since</span><strong><%= item.createdAt ? new Date(item.createdAt).toLocaleString('en-ZA') : 'Unknown' %></strong></div>
               <div><span>Records affected</span><strong><%= item.affectedCount %></strong></div>
-              <% if(item.ownershipConflict){ %><div><span>Assignment when claim was raised</span><strong><%= item.currentAssigneeName||'See current account' %></strong></div><% } %>
+              <% if(item.ownershipConflict){ %><div><span>Assignment when claim was raised</span><strong><%= item.currentAssigneeName||'See current account' %></strong></div><% if(item.competingCount){ %><div><span>Competing claims (<%= item.competingCount %>)</span><strong><%= item.competingClaimants.join(', ') %></strong></div><% } %><% } %>
             <% } %>
           </div>
 
