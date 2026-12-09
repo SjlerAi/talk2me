@@ -4,7 +4,7 @@ const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
 const {snapshot,buildReport,reportFingerprint}=require('../services/tk2m-upgrade-report');
-const {manager,id,fail,createAllocation,recordOutcome,readWorklist,dashboard}=require('../services/tk2m-upgrade-worklists');
+const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard}=require('../services/tk2m-upgrade-worklists');
 const router=express.Router();
 const token=()=>crypto.randomBytes(32).toString('hex');
 const user=req=>req.session.user;
@@ -54,6 +54,7 @@ router.get('/upgrade-worklists/:id',requireAuth,privatePage,async(req,res,next)=
  try{
   const worklistId=id(req.params.id);if(!worklistId)throw fail(404,'Worklist not found.');
   const data=await readWorklist(db,user(req),worklistId);
+  await markOpened(db,user(req),data.list);
   return res.render('upgrade-worklist-detail',{title:'CRM Upgrade Worklist',...data,csrf:workCsrf(req),management:manager(user(req)),created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0),saved:req.query.saved==='1'});
  }catch(e){handle(res,next,e);}
 });
