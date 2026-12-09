@@ -349,7 +349,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
   const reason = clean(options.reason, 1000);
   if (!actorId || !['owner','manager'].includes(String(user.role||'').toLowerCase()))
     throw decisionError('Only an authorised Owner or Manager can resolve ownership conflicts.',403);
-  if (!staffId || !ids.length || ids.length > 50 || rawIds.some(v=>!positiveId(v)) || !reason)
+  if (!staffId || !Number.isSafeInteger(staffId) || !ids.length || rawIds.length > 50 || rawIds.some(v=>!positiveId(v)||!Number.isSafeInteger(Number(v))) || !reason)
     throw decisionError('Select 1 to 50 conflict requests, an active staff member and a reason.',400);
   const conn = await database.getConnection();
   const marks = values=>values.map(()=>'?').join(',');
