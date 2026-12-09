@@ -160,6 +160,36 @@ async function run(){
   await goto(owner.p,'/upgrade-worklists?panel=1');
   const summary=await owner.p.locator('tbody tr').filter({hasText:'QA Staff A'}).last().innerText();assert.match(summary,/2\s+2\s+0\s+Yes/);
   await shot(owner.p,'12-owner-final-dashboard');
+  // Daily reporting is based on recorded event time, not the contract date or
+  // only the latest outcome. The same line can have several legitimate actions.
+  const rowValues=async p=>p.locator('#daily-upgrade-summary tr[data-staff-id="10"] td').allTextContents();
+  await has(owner.p,'Daily staff upgrade activity');
+  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['6','2','1','1','1','1','2']);
+  assert.deepEqual((await owner.p.locator('#daily-upgrade-summary tr[data-staff-id="20"] td').allTextContents()).slice(0,7),['0','0','0','0','0','0','0']);
+  assert.equal(await owner.p.locator('#daily-upgrade-events tbody tr').count(),6);
+  await has(owner.p,'Synthetic outcome: contacted');await has(owner.p,'Synthetic outcome: follow_up');
+  await shot(owner.p,'14-owner-daily-all-responses');
+  await goto(manager.p,'/upgrade-worklists?panel=1');assert.deepEqual((await rowValues(manager.p)).slice(0,7),['6','2','1','1','1','1','2']);
+  await goto(staff.p,'/upgrade-worklists?panel=1&activity_day='+d.today);
+  assert.equal(await staff.p.locator('#daily-upgrade-activity').count(),0);
+  // Only on disposable CI data: move one historical event across midnight to
+  // prove date selection and separation from today's later outcome.
+  const yesterday=new Date(Date.parse(d.today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+  await db.execute("UPDATE tk2m_upgrade_worklist_events SET recorded_at=CONCAT(?,' 23:59:59') WHERE item_id=? AND outcome='contacted'",[yesterday,a]);
+  await goto(owner.p,'/upgrade-worklists?panel=1');
+  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['5','2','0','1','1','1','2']);
+  await owner.p.locator('#activity-day').fill(yesterday);
+  await owner.p.getByRole('button',{name:'View activity'}).click();
+  await owner.p.waitForURL(u=>u.searchParams.get('activity_day')===yesterday);
+  assert.equal(new URL(owner.p.url()).searchParams.get('panel'),'1');
+  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['1','1','1','0','0','0','0']);
+  assert.equal(await owner.p.locator('#daily-upgrade-events tbody tr').count(),1);
+  await has(owner.p,'23:59:59');
+  await shot(owner.p,'15-owner-previous-day-activity');
+  const invalid=await owner.p.goto(base+'/upgrade-worklists?activity_day=2099-01-01');assert.equal(invalid.status(),400);
+  await goto(owner.p,'/upgrade-worklists?activity_day=2000-01-01');await has(owner.p,'No upgrade responses recorded on this date.');
+  console.log('TK2M_DAILY_UPGRADE_ACTIVITY_PASS: management date filter, all outcomes, repeat attempts vs unique lines, actual actor, zero activity, historical midnight boundary and staff privacy.');
+
   assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_events'),6);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='upgrade_worklist_contract_completed'"),2);
   // Reopen current report for already-finished lines; no second send of old cycle.
