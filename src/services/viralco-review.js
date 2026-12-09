@@ -1,4 +1,5 @@
 'use strict';
+const crypto=require('node:crypto');
 
 // Conflicts are numbered *review items*: their number is independent of MSISDN and Excel row.
 const OPTIONS={
@@ -16,7 +17,7 @@ const str=x=>String(x||'');
 function buildIssues(result,report,account){
   const list=[];
   const add=(key,type,label,info)=>list.push({
-    key,type,label,number:list.length+1,choices:OPTIONS[type],...info
+    key,type,label,number:list.length+1,choices:OPTIONS[type],sourceAccount:report.accountNumber,sourceCompany:report.customerName,...info
   });
   if(result.nameMismatch){
     add('account-name','account_name','Business account identity',{
@@ -99,12 +100,86 @@ async function ensureReviewSchema(db){
 }
 async function loadDecisions(conn,accountId,previewId){
   const [rows]=await conn.execute(
-    'SELECT id,issue_key,issue_number,issue_type,choice,status,note,decided_by,updated_at '+
+    'SELECT id,issue_key,issue_number,issue_type,choice,status,note,decided_by,updated_at,detail_json '+
     'FROM viralco_review_issues WHERE account_id=:accountId AND preview_id=:previewId',
     {accountId,previewId});
-  return new Map(rows.map(row=>[row.issue_key,row]));
+  return new Map(rows.map(row=>[row.issue_key,{...row,persistentResolution:parseIssue(row.detail_json)?.persistentResolution||null}]));
 }
-async function saveDecision(conn,{accountId,previewId,issue,choice,status,note,actorId}){
+// A management exception is reusable only for the same canonical account and
+// unchanged identity evidence, never for a new identity, line creation or rename.
+const canonical=value=>str(value).trim().replace(/\s+/g,' ').toUpperCase();
+function evidenceHash(accountId,issue){
+  const matches=(issue.crmMatches||[]).map(record=>({
+    id:Number(record.id)||null,accountId:Number(record.accountId)||null,
+    accountNumber:canonical(record.accountNumber),clientName:canonical(record.clientName)
+  })).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  return crypto.createHash('sha256').update(JSON.stringify({
+    schema:1,accountId:Number(accountId),type:issue.type,phone:str(issue.phone),
+    sourceAccount:canonical(issue.sourceAccount),sourceCompany:canonical(issue.sourceCompany),
+    clientId:Number(issue.clientId)||null,crmName:canonical(issue.crmName),
+    crmAccount:canonical(issue.crmAccount),viralcoValue:canonical(issue.viralcoValue),
+    crmValue:canonical(issue.crmValue),subscriber:canonical(issue.subscriber),matches
+  })).digest('hex');
+}
+function reusableChoice(issue,choice){
+  return !!issue && (issue.type==='account_name'?choice==='verify_account':
+    ['cross_account','duplicate','new_number','missing_number'].includes(issue.type)&&choice==='keep_crm');
+}
+function rememberedIssue(accountId,issue,choice,user,note){
+  if(!['owner','manager'].includes(str(user?.role).toLowerCase())||!Number.isSafeInteger(Number(user.id))||Number(user.id)<=0)
+    throw Error('Only an active owner or manager can remember a verified conflict decision.');
+  if(!reusableChoice(issue,choice)||!str(note).trim())throw Error('Remember only a verified keep-CRM or same-business decision with an explanation.');
+  return {...issue,persistentResolution:{schema:1,evidenceHash:evidenceHash(accountId,issue),approvedBy:Number(user.id)}};
+}
+function parseIssue(raw){
+  try{return typeof raw==='string'?JSON.parse(raw):Buffer.isBuffer(raw)?JSON.parse(raw.toString('utf8')):raw||null;}catch(_){return null;}
+}
+function resolveRememberedIssues(accountId,issues,decisions,history){
+  const result=new Map(decisions);
+  for(const issue of issues){
+    if(result.has(issue.key))continue;
+    const hash=evidenceHash(accountId,issue);
+    // Ordered newest first. A later decision on the same evidence, even a hold
+    // or non-persistent choice, supersedes the old exception.
+    const matching=history.find(row=>{
+      const stored=parseIssue(row.detail_json);
+      return stored&&stored.type===issue.type&&str(stored.phone)===str(issue.phone);
+    });
+    if(!matching)continue;
+    const prior=parseIssue(matching.detail_json),approval=prior.persistentResolution;
+    if(evidenceHash(accountId,prior)!==hash||matching.status!=='resolved'||!reusableChoice(issue,matching.choice)||!approval||
+      approval.schema!==1||approval.evidenceHash!==hash||Number(approval.approvedBy)!==Number(matching.decided_by)||
+      !Number.isSafeInteger(Number(approval.approvedBy))||Number(approval.approvedBy)<=0)continue;
+    result.set(issue.key,{choice:matching.choice,status:'resolved',note:matching.note,
+      decided_by:Number(matching.decided_by),carriedFrom:Number(matching.id),persistentResolution:approval});
+  }
+  return result;
+}
+async function loadEffectiveDecisions(conn,accountId,previewId,issues){
+  const decisions=await loadDecisions(conn,accountId,previewId);
+  const stale=new Set();
+  // A saved decision on this preview is valid only while its own issue evidence
+  // still matches. Changes in a foreign account may not change the owned-line
+  // baseline digest. Do not resurrect an earlier remembered decision here.
+  for(const issue of issues){
+    const existing=decisions.get(issue.key);
+    if(!existing)continue;
+    const stored=parseIssue(existing.detail_json);
+    const prior=stored?{...stored,sourceAccount:stored.sourceAccount??issue.sourceAccount,
+      sourceCompany:stored.sourceCompany??issue.sourceCompany}:null;
+    if(!prior||evidenceHash(accountId,prior)!==evidenceHash(accountId,issue)){
+      decisions.delete(issue.key);stale.add(issue.key);
+    }
+  }
+  const candidates=issues.filter(issue=>!stale.has(issue.key));
+  if(!candidates.some(issue=>!decisions.has(issue.key)))return decisions;
+  const [history]=await conn.execute(
+    'SELECT id,choice,status,note,decided_by,detail_json FROM viralco_review_issues '+
+    'WHERE account_id=:accountId AND version_id=(SELECT id FROM viralco_import_versions WHERE account_id=:accountId AND is_current=1 ORDER BY version_no DESC LIMIT 1) ORDER BY updated_at DESC,id DESC LIMIT 2000',
+    {accountId});
+  return resolveRememberedIssues(accountId,candidates,decisions,history);
+}
+async function saveDecision(conn,{accountId,previewId,issue,choice,status,note,actorId,auditActorId=actorId}){
   const key=issue.key;
   const [[old]]=await conn.execute(
     'SELECT id,choice FROM viralco_review_issues WHERE account_id=:accountId AND preview_id=:previewId AND issue_key=:key FOR UPDATE',
@@ -124,7 +199,7 @@ async function saveDecision(conn,{accountId,previewId,issue,choice,status,note,a
   await conn.execute(
     'INSERT INTO viralco_review_audit (issue_id,account_id,preview_id,issue_key,previous_choice,new_choice,note,actor_id) '+
     'VALUES (:id,:accountId,:previewId,:key,:old,:choice,:note,:actorId)',
-    {id:current.id,accountId,previewId,key,old:old?.choice||null,choice,note,actorId});
+    {id:current.id,accountId,previewId,key,old:old?.choice||null,choice,note,actorId:auditActorId});
 }
 module.exports={OPTIONS,STATUSES,MANAGER_ONLY,buildIssues,issueByKey,validateChoice,assessIssues,
-  ensureReviewSchema,loadDecisions,saveDecision};
+  ensureReviewSchema,loadDecisions,saveDecision,evidenceHash,reusableChoice,rememberedIssue,resolveRememberedIssues,loadEffectiveDecisions,parseIssue};

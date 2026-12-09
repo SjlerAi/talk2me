@@ -303,6 +303,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       claimed: req.query.claimed,
       conflict: req.query.conflict,
       conflictOwner: clean(req.query.owner, 255),
+      conflictAlreadyResolved: req.query.conflict_resolved==='1',
       reviewed: req.query.reviewed,
       bulkResult: {
         complete: String(req.query.bulk_complete || '') === '1',
@@ -310,6 +311,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         claimed: Number(req.query.claimed_count || 0),
         alreadyMine: Number(req.query.already_mine || 0),
         conflicts: Number(req.query.conflicts || 0),
+        resolvedConflicts: Number(req.query.resolved_conflicts || 0),
         failed: Number(req.query.failed || 0),
         error: clean(req.query.bulk_error, 255)
       },
@@ -335,6 +337,7 @@ router.post('/clients/bulk-claim', requireAuth, async (req, res, next) => {
       claimed_count: String(summary.claimed),
       already_mine: String(summary.alreadyMine),
       conflicts: String(summary.conflicts),
+      resolved_conflicts: String(summary.resolvedConflicts),
       failed: String(summary.failed)
     });
     const q = clean(req.body.q, 200);
@@ -359,6 +362,7 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
   try {
     const result = await claimClient(requestedClientId, {
       claimant: { id: req.session.user.id, name: req.session.user.full_name },
+      newDisputeReason: req.body.new_dispute_reason,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
       basePath: res.locals.basePath
@@ -369,6 +373,7 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
         conflict: '1',
         owner: result.currentAssigneeName
       });
+      if(result.alreadyResolved)query.set('conflict_resolved','1');
       if (String(req.body.panel || '') === '1') query.set('panel', '1');
       return res.redirect(`${res.locals.basePath}/clients/assignment-centre?${query.toString()}`);
     }

@@ -38,6 +38,24 @@
     </form>
   </section>
 
+  <% const ownershipBatch = typeof ownershipReview !== 'undefined' && ownershipReview && items.some(item=>item.canResolveOwnership); %>
+  <% if(ownershipBatch){ %>
+  <section class="panel approval-centre-filter">
+    <form id="resolve-ownership" method="post" action="<%= basePath %>/approvals/client-claims/resolve" data-approval-action data-return-tab="client_claims">
+      <input type="hidden" name="claim_resolution_token" value="<%= claimResolutionToken %>">
+      <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
+      <div><h2>Resolve ownership conflicts</h2><p>Tick one or more accounts below, choose the staff member who will look after them, and confirm. All open competing claims for each selected account will be closed together. Linked lines, contracts and history stay intact.</p></div>
+      <label>Assign selected accounts to
+        <select name="staff_id" required><option value="">Select staff member</option>
+          <% batchConflictStaff.forEach(person=>{ %><option value="<%= person.id %>"><%= person.full_name %></option><% }) %>
+        </select>
+      </label>
+      <label>Reason for the decision<textarea name="reason" required maxlength="1000" rows="2" placeholder="Confirmed current account consultant"></textarea></label>
+      <label><input type="checkbox" name="confirm_resolution" value="yes" required> Confirm reassignment and closure of all existing competing claims on the selected accounts.</label>
+      <button type="submit" class="btn primary">Assign selected accounts &amp; resolve conflicts</button>
+    </form>
+  </section>
+  <% } %>
   <section class="approval-centre-list">
     <% items.forEach(item=>{ %>
       <article class="approval-card <%= item.kind==='history'?'is-history':'' %> <%= item.category %>">
@@ -45,12 +63,13 @@
           <div>
             <span class="approval-type"><%= item.typeLabel %></span>
             <h2><%= item.title %></h2>
+            <% if(ownershipBatch && item.canResolveOwnership){ %><label><input type="checkbox" form="resolve-ownership" name="request_ids[]" value="<%= item.id %>"> Select this account for resolution</label><% } %>
             <p><%= [item.customerName,item.cellphone,item.accountNumber,item.town].filter(Boolean).join(' · ') || 'No linked customer details' %></p>
           </div>
           <% if(item.kind==='history'){ %>
             <span class="approval-decision <%= String(item.decision||'').toLowerCase().includes('reject')?'rejected':'approved' %>"><%= item.decision %></span>
           <% } else { %>
-            <span class="approval-role"><%= item.requiredRole %></span>
+            <span class="approval-role"><%= item.canResolveOwnership?'Owner / Manager':item.requiredRole %></span>
           <% } %>
         </header>
 
@@ -64,6 +83,7 @@
               <div><span>Requested by</span><strong><%= item.requestedBy %></strong></div>
               <div><span>Waiting since</span><strong><%= item.createdAt ? new Date(item.createdAt).toLocaleString('en-ZA') : 'Unknown' %></strong></div>
               <div><span>Records affected</span><strong><%= item.affectedCount %></strong></div>
+              <% if(item.ownershipConflict){ %><div><span>Assignment when claim was raised</span><strong><%= item.currentAssigneeName||'See current account' %></strong></div><% if(item.competingCount){ %><div><span>Competing claims (<%= item.competingCount %>)</span><strong><%= item.competingClaimants.join(', ') %></strong></div><% } %><% } %>
             <% } %>
           </div>
 
@@ -85,7 +105,9 @@
             <% if(item.openUrl){ %><a class="btn" href="<%= item.openUrl %>">Open related record</a><% } %>
           </div>
 
-          <% if(item.kind==='change'&&item.canReview){ %>
+          <% if(item.kind==='change' && item.canResolveOwnership){ %>
+            <% if(ownershipBatch){ %><strong>Select above to resolve this account individually or in a batch.</strong><% }else{ %><a class="btn primary" href="<%= basePath %>/approvals?tab=client_claims&amp;q=<%= item.id %><%= panel %>">Resolve in Client Claims</a><% } %>
+          <% } else if(item.kind==='change'&&item.canReview){ %>
             <form method="post" action="<%= item.actionUrl %>" class="approval-decision-form" data-approval-action data-return-tab="<%= item.category %>">
               <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
               <% if(item.needsAccountNumber){ %>

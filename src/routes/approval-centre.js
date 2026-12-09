@@ -1,4 +1,6 @@
 const express = require('express');
+const crypto = require('node:crypto');
+const { resolveOwnershipConflicts } = require('../services/legacy-client-claim-decision');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { taskWorklistId } = require('../services/tk2m-upgrade-worklists');
@@ -91,7 +93,7 @@ async function loadPendingCount(user) {
 async function loadPendingChanges(basePath, user) {
   const [rows] = await db.query(`SELECT r.id,r.request_type,r.entity_type,r.record_id,r.client_id,r.account_number,
       r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,
-      requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,
+      requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
       COALESCE(r.account_number,c.account_number) display_account_number
     FROM data_change_requests r
     LEFT JOIN staff_users requester ON requester.id=r.requested_by
@@ -136,6 +138,9 @@ async function loadPendingChanges(basePath, user) {
         ? `${basePath}/client-claims/${row.id}/${conflict ? 'owner-decision' : 'decision'}`
         : `${basePath}/approvals/${row.id}/decision`,
       ownershipConflict: conflict,
+      ownershipGroup: String(row.display_account_number || proposed.account_number || '').replace(/\s+/g,'').toUpperCase() || ('id:'+(row.client_account_id || (row.request_type==='claim_account'?row.record_id:'client-'+row.client_id))),
+      currentAssigneeName: conflict ? (proposed.current_assignee_name || proposed.previous_assignee_name || 'See current account') : null,
+      canResolveOwnership: conflict && ['claim_client','claim_account'].includes(row.request_type) && decodeProposal(row.proposed_data_json)!==null && ['owner','manager'].includes(String(user?.role||'').toLowerCase()),
       needsAccountNumber: row.request_type === 'assign_account_number',
       provisionalAccountApproval
     };
@@ -339,7 +344,27 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     }
     if (q) items = items.filter(item => searchable(item).includes(q));
 
+    const ownershipReview = tab==='client_claims' && ['owner','manager'].includes(String(req.session.user.role||'').toLowerCase());
+    // One selectable account per canonical account number; retain individual requests in history.
+    if(ownershipReview){
+      const shown=new Map(), grouped=[];
+      for(const item of items){
+        if(!item.canResolveOwnership){grouped.push(item);continue;}
+        const key=item.ownershipGroup||('request:'+item.id);
+        if(shown.has(key))continue;
+        const related=pending.filter(other=>other.canResolveOwnership&&other.ownershipGroup===key);
+        const card={...item,competingCount:related.length,competingClaimants:[...new Set(related.map(other=>other.requestedBy))]};
+        shown.set(key,card);grouped.push(card);
+      }
+      items=grouped;
+    }
+    let batchConflictStaff=[];
+    if(ownershipReview && items.some(item=>item.canResolveOwnership)){
+      [batchConflictStaff]=await db.query("SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id");
+      if(!req.session.claimResolutionToken) req.session.claimResolutionToken=crypto.randomBytes(32).toString('hex');
+    }
     res.render('approval-centre', {
+      ownershipReview, batchConflictStaff, claimResolutionToken:req.session.claimResolutionToken||'',
       title: 'Approval Centre',
       tab,
       q: clean(req.query.q, 200),
@@ -367,4 +392,29 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
   }
 });
 
+// Scoped management authority: this route handles only actual client ownership conflicts.
+router.post('/approvals/client-claims/resolve', requireAuth, async (req,res,next)=>{
+  if(!['owner','manager'].includes(String(req.session.user?.role||'').toLowerCase()))
+    return res.status(403).render('error',{title:'Access denied',message:'Only an Owner or Manager can resolve ownership conflicts.'});
+  const expected=String(req.session.claimResolutionToken||''), supplied=String(req.body.claim_resolution_token||'');
+  if(!/^[a-f0-9]{64}$/.test(expected)||! /^[a-f0-9]{64}$/.test(supplied)||
+      !crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)))
+    return res.status(403).render('error',{title:'Form expired',message:'Reload Client Claims before resolving.'});
+  if(req.body.confirm_resolution!=='yes')
+    return res.status(400).render('error',{title:'Confirmation required',message:'Confirm the account reassignment and closure of competing claims.'});
+  try{
+    const result=await resolveOwnershipConflicts(req.body.request_ids,req.body.staff_id,{
+      user:req.session.user,reason:req.body.reason,ipAddress:req.ip,userAgent:req.headers['user-agent']
+    });
+    if(req.xhr)return res.json({ok:true,result});
+    return res.redirect((res.locals.basePath||'')+'/approvals?tab=client_claims&updated=1'+(req.body.panel==='1'?'&panel=1':''));
+  }catch(e){
+    if(e.statusCode || e.code==='ER_LOCK_DEADLOCK' || e.code==='ER_LOCK_WAIT_TIMEOUT'){
+      const message=e.statusCode?e.message:'The account changed while being reviewed. Reload and try again.';
+      if(req.xhr)return res.status(e.statusCode||409).json({ok:false,message});
+      return res.status(e.statusCode||409).render('error',{title:'Conflict not resolved',message});
+    }
+    return next(e);
+  }
+});
 module.exports = router;

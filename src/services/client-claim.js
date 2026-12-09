@@ -97,7 +97,7 @@ async function loadLockedLegacyClaims(conn, scope) {
   const params = [...ids];
   let where = `r.client_id IN (${placeholders(ids)})`;
   if (scope.account?.id) {
-    where += ' OR r.record_id=?';
+    where += " OR (r.request_type='claim_account' AND r.record_id=?)";
     params.push(Number(scope.account.id));
   }
   if (scope.normalised) {
@@ -151,6 +151,7 @@ function conflictProposal(scope, context, current, currentName, requestedAt, ori
     current_assignee_id: Number(current.staffId),
     current_assignee_name: currentName,
     current_assignment_timestamp: current.assignedAt || null,
+    new_dispute_reason: context.newDisputeReason || null,
     links: claimLinks(context.basePath, main.id)
   };
 }
@@ -212,7 +213,7 @@ async function createOrReuseConflict(conn, scope, context, current, legacyClaims
     await conn.execute(`INSERT INTO staff_tasks
       (type,title,message,priority,status,assigned_to,created_by,due_at,related_client_id,email_status)
       SELECT 'notification','Client ownership conflict',:message,'high','unread',s.id,:createdBy,NOW(),:clientId,'not_configured'
-      FROM staff_users s WHERE s.is_active=1 AND s.role='owner'`, {
+      FROM staff_users s WHERE s.is_active=1 AND s.role IN ('owner','manager')`, {
       message: `${context.claimant.name} attempted to claim ${displayName}${accountNumber ? ` (${accountNumber})` : ''}, currently assigned to ${currentName}. Claim: ${requestedAt}. Current assignment: ${current.assignedAt || 'timestamp unavailable'}. Resolve conflict #${conflict.id}: ${proposal.links.owner_resolution}`,
       createdBy: claimantId,
       clientId: main.id
@@ -273,7 +274,7 @@ async function markLegacyAfterClaim(conn, legacyClaims, context, scope, resultin
         await conn.execute(`INSERT INTO staff_tasks
           (type,title,message,priority,status,assigned_to,created_by,due_at,related_client_id,email_status)
           SELECT 'notification','Client ownership conflict',:message,'high','unread',s.id,:createdBy,NOW(),:clientId,'not_configured'
-          FROM staff_users s WHERE s.is_active=1 AND s.role='owner'`, {
+          FROM staff_users s WHERE s.is_active=1 AND s.role IN ('owner','manager')`, {
           message: `${proposal.claimant_name}'s legacy claim for ${main.client_name || `client #${main.id}`} conflicts with the active assignment to ${context.claimant.name}. Resolve conflict #${request.id}: ${proposal.links.owner_resolution}`,
           createdBy: claimantId,
           clientId: main.id
@@ -332,7 +333,8 @@ async function claimClient(clientId, options, database = db) {
     ipAddress: options.ipAddress,
     userAgent: options.userAgent,
     basePath: options.basePath,
-    claimTimestamp: options.claimTimestamp || new Date().toISOString()
+    claimTimestamp: options.claimTimestamp || new Date().toISOString(),
+    newDisputeReason: clean(options.newDisputeReason,1000)
   };
   const conn = await database.getConnection();
   try {
@@ -347,6 +349,32 @@ async function claimClient(clientId, options, database = db) {
     const main = scope.clients[0];
 
     if (current && Number(current.staffId) !== claimantId) {
+      // A closed management decision must not be recreated by a repeated old
+      // claim while the same canonical account assignment is still current.
+      // A fresh, explicit reason or a changed assignment allows a new dispute.
+      if(scope.account?.id && Number(scope.account.assigned_staff_id)===Number(current.staffId) && scope.account.assignment_confirmed_at &&
+          !legacyClaims.some(r=>Number(r.requested_by)===claimantId)){
+        const [history]=await conn.query(
+          "SELECT r.id,r.status,r.proposed_data_json FROM data_change_requests r "+
+          "WHERE r.request_type IN ('claim_client','claim_account') AND r.status='rejected' AND r.requested_by=? AND "+
+          "(r.client_id IN ("+placeholders(scope.clients)+") OR (r.request_type='claim_account' AND r.record_id=?) OR "+
+          "UPPER(REPLACE(TRIM(COALESCE(r.account_number,'')),' ',''))=?) ORDER BY r.reviewed_at DESC,r.id DESC LIMIT 20",
+          [claimantId,...scope.clients.map(c=>c.id),scope.account.id,scope.normalised||normaliseAccount(scope.account.account_number)]);
+        const currentTime=new Date(scope.account.assignment_confirmed_at).toISOString();
+        const old=history.find(row=>{
+          const p=require('./approval-proposal').decodeProposal(row.proposed_data_json);
+          const d=p?.management_ownership_resolution;
+          return row.status==='rejected'&&d&&Number(d.account_id)===Number(scope.account.id)&&Number(d.staff_id)===Number(current.staffId)&&d.assignment_confirmed_at===currentTime;
+        });
+        if(old){
+          const p=require('./approval-proposal').decodeProposal(old.proposed_data_json);
+          if(!context.newDisputeReason||context.newDisputeReason===clean(p.new_dispute_reason,1000)){
+            const name=current.staffName||(await staffName(conn,current.staffId))?.full_name||'the assigned staff member';
+            await conn.commit();
+            return {status:'conflict',conflictId:Number(old.id),alreadyResolved:true,currentAssigneeName:name};
+          }
+        }
+      }
       const result = await createOrReuseConflict(conn, scope, context, current, legacyClaims);
       await conn.commit();
       return result;

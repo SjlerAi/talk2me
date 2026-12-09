@@ -12,6 +12,8 @@ const DB='tk2m_approval_centre_qa';
 const owner={id:1,role:'owner',full_name:'Synthetic Owner'};
 const manager={id:2,role:'manager',full_name:'Synthetic Manager'};
 const staff={id:3,role:'staff',full_name:'Synthetic Staff'};
+const admin={id:6,role:'admin',full_name:'Synthetic Admin'};
+const token='a'.repeat(64);
 const claimant={id:4,role:'staff',full_name:'Synthetic Claimant'};
 const old={id:5,role:'staff',full_name:'Synthetic Current Staff'};
 const fixtureSecret='synthetic-ci-only-not-a-production-secret';
@@ -23,7 +25,7 @@ function route(router,method,pattern){
 }
 async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const reply={status:200};
-  const req={params:{id:String(id)},body,query,session:{user},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
+  const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
   const res={locals:{basePath:''},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
     redirect(url){reply.status=302;reply.redirect=url;return this;},
@@ -67,14 +69,14 @@ async function run(){
     await fixture.query(`
       CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT NOT NULL) ENGINE=InnoDB;
       CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(80),client_name VARCHAR(100),cell_number VARCHAR(30),email VARCHAR(120),city_town VARCHAR(80),is_active TINYINT NOT NULL,account_authority_status VARCHAR(20),lifecycle_status VARCHAR(20),line_status VARCHAR(20),main_contact_name VARCHAR(80)) ENGINE=InnoDB;
-      CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),account_number_normalised VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,assignment_confirmed_at DATETIME) ENGINE=InnoDB;
-      CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY(client_id,assigned_staff_id)) ENGINE=InnoDB;
-      CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),linked_mobile_account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+      CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),account_number_normalised VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,assignment_confirmed_at DATETIME,display_name VARCHAR(100),account_status VARCHAR(20) DEFAULT 'active') ENGINE=InnoDB;
+      CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,is_active TINYINT,assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY(client_id,assigned_staff_id)) ENGINE=InnoDB;
+      CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),linked_mobile_account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(80),linked_client_id BIGINT UNSIGNED,account_status VARCHAR(20) DEFAULT 'active') ENGINE=InnoDB;
       CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
-      CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
-      INSERT INTO staff_users VALUES(1,'Synthetic Owner','owner',1),(2,'Synthetic Manager','manager',1),(3,'Synthetic Staff','staff',1),(4,'Synthetic Claimant','staff',1),(5,'Synthetic Current Staff','staff',1);
+      CREATE TABLE data_change_requests(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+      INSERT INTO staff_users VALUES(1,'Synthetic Owner','owner',1),(2,'Synthetic Manager','manager',1),(3,'Synthetic Staff','staff',1),(4,'Synthetic Claimant','staff',1),(5,'Synthetic Current Staff','staff',1),(6,'Synthetic Admin','admin',1),(7,'Inactive Staff','staff',0);
       INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(1,1,'QA-ONE','Synthetic Line One',1,'client','active'),(2,1,'QA-ONE','Synthetic Line Two',1,'client','active'),(3,2,'QA-TWO','Synthetic Unrelated',1,'client','active');
-      INSERT INTO customer_accounts VALUES(1,'QA-ONE','QA-ONE',5,1,NULL),(2,'QA-TWO','QA-TWO',5,1,NULL);
+      INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,assigned_by,assignment_confirmed_at,display_name) VALUES(1,'QA-ONE','QA-ONE',5,1,NULL,'Synthetic One'),(2,'QA-TWO','QA-TWO',5,1,NULL,'Synthetic Two');
       INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(1,'QA-ONE',5,1,1),(2,'QA-ONE',5,1,1),(3,'QA-TWO',5,1,1);
       INSERT INTO fixed_accounts(id,account_number,linked_mobile_account_number,assigned_staff_id) VALUES(1,'QA-ONE','QA-ONE',5),(2,'QA-TWO','QA-TWO',5);
     `);
@@ -95,8 +97,8 @@ async function run(){
       if(request==='../middleware/auth'&&parent?.filename?.includes(path.sep+'src'+path.sep))return {requireAuth:()=>{}};
       return original.apply(this,arguments);
     };
-    let ar,cr,tr;
-    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');}finally{Module._load=original;}
+    let ar,cr,tr,claim,viralco;
+    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
     const get=route(ar,'get','/approvals'),decide=route(cr,'post','/client-claims/:id/owner-decision');
     const accept=route(tr,'post','/tasks/:id/accept'),sendBack=route(tr,'post','/tasks/:id/return');
     const status=async id=>(await fixture.execute('SELECT status FROM data_change_requests WHERE id=?',[id]))[0][0].status;
@@ -111,9 +113,11 @@ async function run(){
     assert.equal(card.actionUrl,'/client-claims/1/owner-decision');assert.equal(card.ownershipConflict,true);assert.equal(card.canReview,true);
     assert.equal(queue.locals.items.find(x=>x.id===6).canReview,false);
     const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner,appVersion:'synthetic-ci'});
-    assert.match(html,/action="\/client-claims\/1\/owner-decision"/);assert.match(html,/Keep current assignment/);
+    assert.match(html,/action="\/approvals\/client-claims\/resolve"/);assert.match(html,/Assign selected accounts &amp; resolve conflicts/);assert.match(html,/name="request_ids\[\]" value="1"/);
     const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
+    assert.equal(managerQueue.locals.items.find(x=>x.id===1).canResolveOwnership,true);
+    assert.equal(managerQueue.locals.items.filter(x=>x.canResolveOwnership).length,1);
     assert.equal((await invoke(decide,{id:1,user:manager,body:{decision:'reject'}})).status,403);
     assert.equal((await invoke(decide,{id:1,user:staff,body:{decision:'approve'}})).status,403);
     assert.equal(await status(1),'pending_owner');
@@ -136,6 +140,99 @@ async function run(){
     assert.equal((await invoke(decide,{id:5,body:{decision:'approve'}})).status,409);
     const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
     assert.equal(Number(claimAudit.n),4);
+    // New management route: independent scope, all competing requests, exact task references.
+    const bulk=route(ar,'post','/approvals/client-claims/resolve');
+    const selection=(ids,staffId=3)=>({request_ids:ids,staff_id:staffId,reason:'Verified current account consultant',
+      confirm_resolution:'yes',claim_resolution_token:token});
+    const addClaim=async(id,clientId,accountId,accountNumber,claimantId)=>{
+      const p=JSON.stringify({ownership_conflict:true,claimant_id:claimantId,account_id:accountId,
+        current_assignee_id:4,linked_line_count:clientId===1?2:1});
+      await fixture.execute("INSERT INTO data_change_requests(id,request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) VALUES(?,'claim_client','clients',?,?,?,'Synthetic ownership conflict','Synthetic reason',?,'owner','pending_owner',?)",[id,clientId,clientId,accountNumber,p,claimantId]);
+    };
+    // Earlier owner path left malformed historical rows; isolate this test's new requests.
+    await fixture.execute("UPDATE data_change_requests SET status='cancelled' WHERE id IN (6,7)");
+    await addClaim(21,1,1,'QA-ONE',5);await addClaim(22,2,1,'QA-ONE',3);
+    await addClaim(23,3,2,'QA-TWO',4);
+    await fixture.execute("UPDATE fixed_accounts SET account_id=1,account_number_normalised='QA-ONE',linked_client_id=1 WHERE id=1");
+    await fixture.execute("UPDATE fixed_accounts SET account_id=2,account_number_normalised='QA-TWO',linked_client_id=3 WHERE id=2");
+    const addNotification=async(title,message,clientId)=>{
+      const [r]=await fixture.execute("INSERT INTO staff_tasks(type,title,message,priority,status,assigned_to,created_by,related_client_id,email_status) VALUES('notification',?,?,'normal','unread',1,4,?,'not_configured')",[title,message,clientId]);
+      return r.insertId;
+    };
+    const n1=await addNotification('Client ownership conflict','Synthetic. Resolve conflict #21: /approvals',1);
+    const n2=await addNotification('Client claim awaiting approval','Synthetic request #22.',2);
+    const unrelated=await addNotification('Client ownership conflict','Synthetic. Resolve conflict #230: /approvals',3);
+    assert.equal((await invoke(bulk,{user:staff,body:selection([21])})).status,403);
+    assert.equal((await invoke(bulk,{user:admin,body:selection([21])})).status,403);
+    assert.equal((await invoke(bulk,{user:manager,body:{...selection([21]),claim_resolution_token:'bad'}})).status,403);
+    assert.equal((await invoke(bulk,{user:manager,body:selection([21],7)})).status,409);
+    assert.equal((await invoke(bulk,{user:manager,body:selection([21,99999])})).status,409);
+    const beforeBatch=await assignments();
+    failAudit=true;
+    await assert.rejects(()=>invoke(bulk,{user:manager,body:selection([21,23])}),/synthetic audit failure/);
+    failAudit=false;assert.deepEqual(await assignments(),beforeBatch);
+    assert.equal(await status(21),'pending_owner');assert.equal(await status(22),'pending_owner');
+    const result=await invoke(bulk,{user:manager,body:selection([21,22,23])});
+    assert.equal(result.status,200);assert.equal(result.data.ok,true);
+    assert.equal(result.data.result.accounts,2);assert.equal(result.data.result.closedClaims,3);
+    assert.equal(await status(21),'rejected');assert.equal(await status(22),'applied');assert.equal(await status(23),'rejected');
+    assert.deepEqual(await assignments(),[[1,3],[2,3],[3,3]]);
+    const [fixed]=await fixture.query('SELECT assigned_staff_id FROM fixed_accounts ORDER BY id');
+    assert.deepEqual(fixed.map(x=>Number(x.assigned_staff_id)),[3,3]);
+    const [notices]=await fixture.query('SELECT id,status FROM staff_tasks WHERE id IN (?,?,?) ORDER BY id',[n1,n2,unrelated]);
+    assert.deepEqual(notices.map(x=>x.status),['completed','completed','unread']);
+    assert.equal((await invoke(bulk,{user:manager,body:selection([21],4)})).status,409);
+    assert.deepEqual(await assignments(),[[1,3],[2,3],[3,3]]);
+    const originalCount=(await fixture.query("SELECT COUNT(*) n FROM data_change_requests"))[0][0].n;
+    const repeated=await claim(1,{claimant:{id:5,name:'Synthetic Current Staff'},basePath:''},db);
+    assert.equal(repeated.status,'conflict');assert.equal(repeated.alreadyResolved,true);
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM data_change_requests"))[0][0].n),Number(originalCount));
+    const fresh=await claim(1,{claimant:{id:5,name:'Synthetic Current Staff'},basePath:'',newDisputeReason:'New verified information'},db);
+    assert.equal(fresh.status,'conflict');assert.notEqual(fresh.conflictId,21);
+    assert.equal(await status(fresh.conflictId),'pending_owner');
+    const [[freshRow]]=await fixture.execute('SELECT proposed_data_json FROM data_change_requests WHERE id=?',[fresh.conflictId]);
+    assert.equal(JSON.parse(freshRow.proposed_data_json).new_dispute_reason,'New verified information');
+    console.log('TK2M_MANAGEMENT_OWNERSHIP_BATCH_REAL_MARIADB_PASS');
+    // Real stored report-review decisions: prior version, exact evidence, audit,
+    // changed identity and report version all exercise the production service.
+    await fixture.query('CREATE TABLE viralco_import_versions(id BIGINT PRIMARY KEY,account_id BIGINT,version_no INT,is_current TINYINT) ENGINE=InnoDB');
+    await viralco.ensureReviewSchema(db);
+    await fixture.execute('INSERT INTO viralco_import_versions VALUES(1,1,1,1)');
+    const account={id:1,account_number:'QA-ONE',display_name:'Synthetic One'};
+    const report={accountNumber:'QA-ONE',customerName:'Synthetic Provider'};
+    const resultRows={nameMismatch:true,rows:[{action:'conflict',sourceRow:3,phone:'27820000001',subscriberName:'Synthetic Subscriber',packDesc:'QA Package',crmMatches:[{id:3,accountId:2,accountNumber:'QA-TWO',clientName:'Synthetic Unrelated'}]}],missingLines:[]};
+    const issues=viralco.buildIssues(resultRows,report,account);
+    const oldPreview='1'.repeat(36),newPreview='2'.repeat(36);
+    const conn=await db.getConnection();
+    try{
+      await conn.beginTransaction();
+      for(const [issue,choice] of [[issues[0],'verify_account'],[issues[1],'keep_crm']]){
+        const stored=viralco.rememberedIssue(1,issue,choice,manager,'Verified source evidence');
+        await viralco.saveDecision(conn,{accountId:1,previewId:oldPreview,issue:stored,choice,status:'resolved',note:'Verified source evidence',actorId:2});
+      }
+      await conn.execute('UPDATE viralco_review_issues SET version_id=1 WHERE preview_id=?',[oldPreview]);
+      await conn.commit();
+    }finally{conn.release();}
+    const moved=viralco.buildIssues({...resultRows,rows:resultRows.rows.map(r=>({...r,sourceRow:99}))},report,account);
+    const reused=await viralco.loadEffectiveDecisions(db,1,newPreview,moved);
+    assert.equal(reused.get('line-99').choice,'keep_crm');assert.equal(reused.get('line-99').decided_by,2);assert.equal(viralco.assessIssues(moved,reused).ready,true);
+    const changed=viralco.buildIssues({...resultRows,rows:resultRows.rows.map(r=>({...r,crmMatches:[{...r.crmMatches[0],accountId:9,accountNumber:'NEW-ACCOUNT'}]}))},report,account);
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,changed)).has('line-3'),false);
+    // A current preview decision can also become stale if an external account
+    // changes between review and publish. Never fall back to the earlier rule.
+    const staleConn=await db.getConnection();
+    try{
+      await staleConn.beginTransaction();
+      await viralco.saveDecision(staleConn,{accountId:1,previewId:newPreview,issue:moved[1],choice:'keep_crm',status:'resolved',note:'Reviewed',actorId:2});
+      await staleConn.commit();
+    }finally{staleConn.release();}
+    const changedCurrent=moved.map(i=>i.type==='cross_account'?{...i,crmMatches:[{...i.crmMatches[0],accountId:9,accountNumber:'NEW-ACCOUNT'}]}:i);
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,changedCurrent)).has('line-99'),false);
+    await fixture.execute('DELETE FROM viralco_review_issues WHERE preview_id=?',[newPreview]);
+    await fixture.query('UPDATE viralco_import_versions SET is_current=0 WHERE id=1');
+    await fixture.execute('INSERT INTO viralco_import_versions VALUES(2,1,2,1)');
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,moved)).size,0);
+    console.log('TK2M_VIRALCO_REMEMBERED_DECISIONS_REAL_MARIADB_PASS');
     // First accept request initializes the existing workflow tables and refuses
     // an absent task. No production DDL or data is involved.
     assert.equal((await invoke(accept,{id:99999})).status,404);

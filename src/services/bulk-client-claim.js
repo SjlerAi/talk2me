@@ -38,6 +38,7 @@ async function bulkClaimClients(values, context, options = {}) {
     claimed: 0,
     alreadyMine: 0,
     conflicts: 0,
+    resolvedConflicts: 0,
     failed: 0
   };
 
@@ -47,7 +48,8 @@ async function bulkClaimClients(values, context, options = {}) {
   for (const clientId of clientIds) {
     try {
       const result = await claim(clientId, context, database);
-      if (result?.status === 'conflict') summary.conflicts += 1;
+      if (result?.alreadyResolved) summary.resolvedConflicts += 1;
+      else if (result?.status === 'conflict') summary.conflicts += 1;
       else if (result?.idempotent) summary.alreadyMine += 1;
       else summary.claimed += 1;
     } catch (_) {

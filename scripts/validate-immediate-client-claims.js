@@ -179,7 +179,7 @@ async function run() {
   const approvalTemplate = read('views/approval-centre.ejs');
   const schemaSql = read('sql/ONE_OFF_089_immediate_client_claims.sql');
   assert(service.includes('await conn.beginTransaction()') && service.includes('ORDER BY id FOR UPDATE'));
-  assert(service.includes("s.role='owner'") && service.includes('conflict_notification_created'));
+  assert(service.includes("s.role IN ('owner','manager')") && service.includes('conflict_notification_created'));
   assert(!assignmentRoute.includes("VALUES ('claim_client','clients',:clientId,:clientId,:account,:summary,:reason,:json,'manager','pending_manager'"));
   assert(!indexRoute.includes("VALUES ('claim_account','customer_accounts',:accountId,:clientId,:accountNumber,:summary,:reason,:json,'manager','pending_manager'"));
   assert(assignmentRoute.includes('claimClient(requestedClientId'));

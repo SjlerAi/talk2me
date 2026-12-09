@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const ejs=require('ejs');
 const {
   OPTIONS,buildIssues,issueByKey,validateChoice,assessIssues,
-  ensureReviewSchema,loadDecisions,saveDecision
+  ensureReviewSchema,loadDecisions,saveDecision,rememberedIssue,resolveRememberedIssues,evidenceHash
 }=require('../src/services/viralco-review');
 
 const account={id:1511,account_number:'NM000904',display_name:'ROELOF DEDNAM'};
@@ -65,6 +65,20 @@ assert.equal(assessIssues(issues,withMissing).unresolved,1);
 assert.equal(assessIssues(issues,withMissing).ready,false);
 const invalidChoice=new Map(decisions);invalidChoice.set('line-11',{choice:'create_line'});
 assert.equal(assessIssues(issues,invalidChoice).ready,false);
+
+// Reuse a deliberate management decision only for the same account and evidence.
+const owner={id:5,role:'owner'};
+const remembered=rememberedIssue(account.id,issues[1],'keep_crm',owner,'Verified other account');
+const history=[{id:901,choice:'keep_crm',status:'resolved',note:'Verified other account',decided_by:5,detail_json:JSON.stringify(remembered)}];
+const reordered={...issues[1],key:'line-77',sourceRow:77,number:7};
+assert.equal(evidenceHash(account.id,reordered),evidenceHash(account.id,issues[1]));
+assert.equal(resolveRememberedIssues(account.id,[reordered],new Map(),history).get('line-77').carriedFrom,901);
+assert.equal(resolveRememberedIssues(account.id,[{...reordered,crmMatches:[{...reordered.crmMatches[0],accountId:99}]}],new Map(),history).size,0);
+assert.equal(resolveRememberedIssues(account.id+1,[reordered],new Map(),history).size,0);
+assert.equal(resolveRememberedIssues(account.id,[reordered],new Map(),[{...history[0],status:'held'},...history]).size,0);
+assert.equal(resolveRememberedIssues(account.id,[reordered],new Map([['line-77',{choice:'hold'}]]),history).get('line-77').choice,'hold');
+assert.throws(()=>rememberedIssue(account.id,issues[1],'keep_crm',{id:2,role:'staff'},'No'),/owner or manager/);
+assert.throws(()=>rememberedIssue(account.id,issues[3],'create_line',owner,'No'),/Remember only/);
 
 // The review state is stored independently from CRM clients; decisions are version-linked at publication.
 (async()=>{
