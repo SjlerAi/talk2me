@@ -311,6 +311,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         claimed: Number(req.query.claimed_count || 0),
         alreadyMine: Number(req.query.already_mine || 0),
         conflicts: Number(req.query.conflicts || 0),
+        resolvedConflicts: Number(req.query.resolved_conflicts || 0),
         failed: Number(req.query.failed || 0),
         error: clean(req.query.bulk_error, 255)
       },
@@ -336,6 +337,7 @@ router.post('/clients/bulk-claim', requireAuth, async (req, res, next) => {
       claimed_count: String(summary.claimed),
       already_mine: String(summary.alreadyMine),
       conflicts: String(summary.conflicts),
+      resolved_conflicts: String(summary.resolvedConflicts),
       failed: String(summary.failed)
     });
     const q = clean(req.body.q, 200);
