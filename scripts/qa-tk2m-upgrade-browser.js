@@ -237,7 +237,10 @@ async function run(){
   await goto(staff.p,'/tasks?view=archive&panel=1');await has(staff.p,'Accepted And Archived');await shot(staff.p,'11-staff-archive');
   await goto(owner.p,'/upgrade-worklists?panel=1');
   const summary=(await require('../src/services/tk2m-upgrade-worklists').dashboard(db,users.owner)).staff.find(x=>x.id===10);
-  assert.equal(summary.total,3);assert.equal(summary.completed,2);assert.equal(summary.declined,1);assert.equal(summary.outstanding,0);assert.equal(summary.not_sent,0);
+  assert.equal(summary.total,3);assert.equal(summary.completed,2);assert.equal(summary.declined,1);assert.equal(summary.outstanding,0);
+  // The all-dates dashboard includes the next verified 24/36-month cycles.
+  // They are new future opportunities; only the declined current cycle is excluded.
+  assert.equal(summary.not_sent,2);assert.equal(summary.overdue_not_sent,0);
   await shot(owner.p,'12-owner-final-dashboard');
   console.log('TK2M_MY_DAY_UPGRADES_BROWSER_PASS: both inline buttons, notification shortcut, two allocations, live counters, retry/follow-up calendar projection, decline resolution and 24/36-month successful outcomes.');
   // Daily reporting is based on recorded event time, not the contract date or
