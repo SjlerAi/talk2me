@@ -57,8 +57,7 @@
     try{
      await api('/api/tk2m/my-upgrades/'+num(savedList)+'/'+num(savedId)+'/outcome',{method:'POST',body:JSON.stringify(values)});
      dirty=false;item=null;area.innerHTML='';busy=false;say('Response saved. Loading the next customer…');
-     onSaved();
-     window.parent!==window&&window.parent.postMessage({type:'talk2me:upgrade-outcome-saved'},location.origin);
+     try{onSaved();window.parent!==window&&window.parent.postMessage({type:'talk2me:upgrade-outcome-saved'},location.origin);}catch(_){}
      await load({after:savedId},{saved:true});
     }catch(error){busy=false;disableActions(false);fields();say(error.message+' Your response has not been confirmed. Refresh before retrying if the connection was interrupted.',true);}
    });
