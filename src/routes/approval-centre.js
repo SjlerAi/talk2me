@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const { taskWorklistId } = require('../services/tk2m-upgrade-worklists');
 const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
 const {
   canAccessGeneralApprovals,
@@ -157,7 +158,7 @@ async function loadTaskApprovals(basePath, user) {
         COALESCE(w.completed_at,t.completed_at,t.created_at),t.id
       LIMIT 1000`);
 
-    return rows.map(row => ({
+    return Promise.all(rows.map(async row => ({
       kind: 'task',
       category: 'tasks',
       id: Number(row.id),
@@ -180,8 +181,8 @@ async function loadTaskApprovals(basePath, user) {
       clientId: row.related_client_id ? Number(row.related_client_id) : null,
       openUrl: `${basePath}/tasks/${row.id}`,
       acceptUrl: `${basePath}/tasks/${row.id}/accept`,
-      returnUrl: `${basePath}/tasks/${row.id}/return`
-    }));
+      returnUrl: await taskWorklistId(db,row) ? null : `${basePath}/tasks/${row.id}/return`
+    })));
   } catch (error) {
     if (error.code === 'ER_NO_SUCH_TABLE') return [];
     throw error;
