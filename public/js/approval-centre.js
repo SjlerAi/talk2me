@@ -40,8 +40,9 @@
 
   document.addEventListener('submit', async event => {
     const form = event.target.closest('form[data-approval-action]');
-    if (!form || busy) return;
+    if (!form) return;
     event.preventDefault();
+    if (busy) return;
 
     const submitter = event.submitter;
     const params = new URLSearchParams();
@@ -68,6 +69,12 @@
       });
 
       if (!response.ok) throw new Error(await responseError(response));
+      const type=String(response.headers.get('content-type')||'');
+      if (type.includes('application/json')) {
+        const data=await response.json();
+        if (data.ok===false || data.result?.status==='conflict') throw new Error(data.result?.message||data.message||'The request is still awaiting owner resolution.');
+      }
+      if (response.redirected && /\\/login(?:[/?]|$)/.test(new URL(response.url).pathname)) throw new Error('Your session expired. Sign in and try again.');
 
       notifyParent();
       const next = new URL(`${basePath}/approvals`, window.location.origin);

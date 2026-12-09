@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
+const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
 const { resolveCustomerAccountForWrite } = require('../services/customer-account-link');
 const {
   applyProvisionalAccountApproval,
@@ -28,11 +29,9 @@ function positiveId(value) {
 }
 
 function parseProposal(value) {
-  if (value == null || value === '') return {};
-  if (typeof value === 'object' && !Buffer.isBuffer(value)) return value;
-  const text = Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
-  const parsed = JSON.parse(text);
-  return parsed && typeof parsed === 'object' ? parsed : {};
+  const parsed=decodeProposal(value);
+  if (!parsed) throw new Error('The stored request details are invalid. No decision was made.');
+  return parsed;
 }
 
 function normaliseAccount(value) {
@@ -158,11 +157,11 @@ router.post('/approvals/:id/decision', requireAuth, async (req, res, next) => {
     const comment = clean(req.body.comment, 2000) || null;
     const proposed = parseProposal(request.proposed_data_json);
     const provisionalAccountApproval = isProvisionalAccountRequest(request, proposed);
-    if (proposed.ownership_conflict && String(req.session.user.role || '').toLowerCase() !== 'owner') {
+    if (requiresOwner(request,proposed) && String(req.session.user.role || '').toLowerCase() !== 'owner') {
       await conn.rollback();
       return res.status(403).render('error', {
         title: 'Owner decision required',
-        message: 'Only an owner can resolve a client ownership conflict.'
+        message: 'Only an owner can resolve this request.'
       });
     }
     if (!provisionalAccountApproval && !canAccessGeneralApprovals(req.session.user)) {
@@ -189,13 +188,13 @@ router.post('/approvals/:id/decision', requireAuth, async (req, res, next) => {
       });
       await conn.commit();
       await safeAudit(req, {
-        actionType: proposed.ownership_conflict ? 'client_claim_conflict_resolved' : 'change_rejected',
+        actionType: ownershipConflict(proposed) ? 'client_claim_conflict_resolved' : 'change_rejected',
         entityType: 'data_change_requests',
         entityId: request.id,
         description: proposed.ownership_conflict
           ? 'Ownership conflict resolved by keeping the current assignment'
           : `${request.request_type || 'Change'} rejected`,
-        after: proposed.ownership_conflict ? { ...proposed, comment, decision: 'keep_current_assignment' } : { comment }
+        after: ownershipConflict(proposed) ? { ...proposed, comment, decision: 'keep_current_assignment' } : { comment }
       });
       return redirectBack(req, res, 'all', 'rejected');
     }
@@ -219,10 +218,10 @@ router.post('/approvals/:id/decision', requireAuth, async (req, res, next) => {
     if (request.request_type === 'claim_account') {
       const result = await approveLegacyAccountClaim(conn, request, proposed, req);
       auditPayload = {
-        actionType: proposed.ownership_conflict ? 'client_claim_conflict_resolved' : 'account_claim_approved',
+        actionType: ownershipConflict(proposed) ? 'client_claim_conflict_resolved' : 'account_claim_approved',
         entityType: 'customer_accounts',
         entityId: result.account.id,
-        description: `${proposed.ownership_conflict ? 'Ownership conflict resolved; claim applied' : 'Claim approved'} for account ${result.account.account_number} and ${result.clients.length} linked line${result.clients.length === 1 ? '' : 's'}`,
+        description: `${ownershipConflict(proposed) ? 'Ownership conflict resolved; claim applied' : 'Claim approved'} for account ${result.account.account_number} and ${result.clients.length} linked line${result.clients.length === 1 ? '' : 's'}`,
         after: result.appliedProposal
       };
       await conn.commit();

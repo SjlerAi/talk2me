@@ -239,21 +239,74 @@ router.post('/tasks/:id/status',requireAuth,async(req,res,next)=>{
 
 router.post('/tasks/:id/accept',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
-  try{await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id);
-    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack')return redirectTask(req,res,taskId);const upgradeList=await taskWorklistId(db,task);if(upgradeList){const [[pending]]=await db.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[upgradeList]);if(Number(pending.n)!==0)return res.status(409).render('error',{title:'Outstanding upgrades',message:'The worklist contains unfinished lines.'});}
-    await db.execute(`UPDATE staff_task_workflow SET workflow_state='accepted',acknowledged_by=:userId,acknowledged_at=NOW(),return_reason=NULL WHERE task_id=:taskId`,{taskId,userId});await resolveActions(taskId,Number(task.created_by));
-    await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`${task.type==='notification'?'Message':'Task'} accepted and archived`});
-    await notify({taskId,recipientId:Number(task.assigned_to),actorId:userId,eventType:'accepted',message:`${req.session.user.full_name} accepted “${task.title}”. It is now archived.`});return redirectTask(req,res,taskId)}catch(error){next(error)}
+  let conn;
+  try{
+    await ensureSchema();
+    conn=await db.getConnection();
+    await conn.beginTransaction();
+    const [[task]]=await conn.execute(`SELECT t.id,t.title,t.type,t.status,t.created_by,t.assigned_to,
+      w.workflow_state FROM staff_tasks t LEFT JOIN staff_task_workflow w ON w.task_id=t.id
+      WHERE t.id=:taskId FOR UPDATE`,{taskId});
+    const userId=Number(req.session.user.id);
+    if(!task){await conn.rollback();return res.sendStatus(404);}
+    if(!management(req.session.user)&&!same(task.created_by,userId)){await conn.rollback();return res.sendStatus(403);}
+    if(task.status==='completed'&&task.workflow_state==='accepted'){
+      await conn.rollback();return redirectTask(req,res,taskId);
+    }
+    if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack'){
+      await conn.rollback();return res.status(409).render('error',{title:'Task not ready',message:'Only completed work awaiting acceptance can be archived. Refresh the queue.'});
+    }
+    const upgradeList=await taskWorklistId(conn,task);
+    if(upgradeList){
+      const [[pending]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[upgradeList]);
+      if(Number(pending.n)!==0){await conn.rollback();return res.status(409).render('error',{title:'Outstanding upgrades',message:'The worklist contains unfinished lines.'});}
+    }
+    const [changed]=await conn.execute(`UPDATE staff_task_workflow SET workflow_state='accepted',acknowledged_by=:userId,acknowledged_at=NOW(),return_reason=NULL
+      WHERE task_id=:taskId AND workflow_state='awaiting_sender_ack'`,{taskId,userId});
+    if(changed.affectedRows!==1)throw new Error('The task changed. Refresh the queue.');
+    await conn.execute(`UPDATE staff_task_notifications SET resolved_at=NOW(),is_read=1,read_at=COALESCE(read_at,NOW())
+      WHERE task_id=:taskId AND recipient_staff_id=:recipientId AND action_required=1 AND resolved_at IS NULL`,{taskId,recipientId:Number(task.created_by)});
+    await conn.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`${task.type==='notification'?'Message':'Task'} accepted and archived`});
+    if(Number(task.assigned_to)&&!same(task.assigned_to,userId)){
+      await conn.execute(`INSERT INTO staff_task_notifications
+        (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required)
+        VALUES (:taskId,:recipientId,:userId,'accepted',:message,0)`,
+        {taskId,recipientId:Number(task.assigned_to),userId,message:text(`${req.session.user.full_name} accepted “${task.title}”. It is now archived.`,500)});
+    }
+    await conn.commit();
+    return redirectTask(req,res,taskId);
+  }catch(error){if(conn)await conn.rollback();next(error)}
+  finally{if(conn)conn.release();}
 });
 
 router.post('/tasks/:id/return',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
-  try{await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id);
-    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);if(await taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Use the recorded line outcomes; returning a generic task cannot undo completed contracts.'});const reason=text(req.body.reason,2000);if(!reason)return res.status(400).render('error',{title:'Reason required',message:'Explain what still needs to be completed.'});
-    await db.execute(`UPDATE staff_tasks SET status='in_progress',completed_at=NULL,completion_note=NULL WHERE id=:taskId`,{taskId});await workflow(taskId,'returned');
-    await db.execute(`UPDATE staff_task_workflow SET workflow_state='returned',returned_by=:userId,returned_at=NOW(),return_reason=:reason,acknowledged_by=NULL,acknowledged_at=NULL WHERE task_id=:taskId`,{taskId,userId,reason});await resolveActions(taskId,Number(task.created_by));
-    await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`Returned for more work — ${reason}`});
-    await notify({taskId,recipientId:Number(task.assigned_to),actorId:userId,eventType:'returned',actionRequired:true,message:`${req.session.user.full_name} returned “${task.title}”: ${reason}`});return redirectTask(req,res,taskId)}catch(error){next(error)}
+  let conn;
+  try{
+    await ensureSchema();conn=await db.getConnection();await conn.beginTransaction();
+    const [[task]]=await conn.execute(`SELECT t.id,t.title,t.type,t.status,t.created_by,t.assigned_to,w.workflow_state
+      FROM staff_tasks t LEFT JOIN staff_task_workflow w ON w.task_id=t.id WHERE t.id=:taskId FOR UPDATE`,{taskId});
+    const userId=Number(req.session.user.id);
+    if(!task){await conn.rollback();return res.sendStatus(404);}
+    if(!management(req.session.user)&&!same(task.created_by,userId)){await conn.rollback();return res.sendStatus(403);}
+    if(await taskWorklistId(conn,task)){await conn.rollback();return res.status(409).render('error',{title:'Upgrade worklist',message:'Use the recorded line outcomes; returning a generic task cannot undo completed contracts.'});}
+    if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack'){
+      await conn.rollback();return res.status(409).render('error',{title:'Task changed',message:'Only completed work awaiting acceptance can be returned. Refresh the queue.'});
+    }
+    const reason=text(req.body.reason,2000);
+    if(!reason){await conn.rollback();return res.status(400).render('error',{title:'Reason required',message:'Explain what still needs to be completed.'});}
+    await conn.execute(`UPDATE staff_tasks SET status='in_progress',completed_at=NULL,completion_note=NULL WHERE id=:taskId`,{taskId});
+    await conn.execute(`UPDATE staff_task_workflow SET workflow_state='returned',returned_by=:userId,returned_at=NOW(),return_reason=:reason,acknowledged_by=NULL,acknowledged_at=NULL WHERE task_id=:taskId`,{taskId,userId,reason});
+    await conn.execute(`UPDATE staff_task_notifications SET resolved_at=NOW(),is_read=1,read_at=COALESCE(read_at,NOW())
+      WHERE task_id=:taskId AND recipient_staff_id=:recipientId AND action_required=1 AND resolved_at IS NULL`,{taskId,recipientId:Number(task.created_by)});
+    await conn.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`Returned for more work — ${reason}`});
+    if(Number(task.assigned_to)&&!same(task.assigned_to,userId)){
+      await conn.execute(`INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required)
+        VALUES (:taskId,:recipientId,:userId,'returned',:message,1)`,{taskId,recipientId:Number(task.assigned_to),userId,message:text(`${req.session.user.full_name} returned “${task.title}”: ${reason}`,500)});
+    }
+    await conn.commit();return redirectTask(req,res,taskId);
+  }catch(error){if(conn)await conn.rollback();next(error)}
+  finally{if(conn)conn.release();}
 });
 
 router.post('/tasks/:id/comments',requireAuth,async(req,res,next)=>{

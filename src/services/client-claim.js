@@ -14,12 +14,9 @@ function normaliseAccount(value) {
 }
 
 function parseJson(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (_) {
-    return {};
-  }
+  const parsed = require('./approval-proposal').decodeProposal(value);
+  if (!parsed) throw new Error('The stored claim details are invalid. No decision was made.');
+  return parsed;
 }
 
 function placeholders(values) {
