@@ -299,7 +299,11 @@ async function decideLegacyClaim(requestIdValue, decisionValue, options = {}, da
     if (classification.classification === 'ownership_conflict') {
       const after = { ...before, request_status: request.status, decision_user: { id: decisionUserId, name: context.user.full_name },
         decision_timestamp: new Date().toISOString(), result_classification: 'ownership_conflict', result: classification.reason };
-      await auditDecision(conn, context, request, scope, before, after, 'legacy_client_claim_conflict_review_required');
+      // The legacy safe-approval route has now positively detected competing ownership.
+      // Route it to the same management conflict queue without changing the assignment.
+      await conn.execute("UPDATE data_change_requests SET required_approval_role='owner',status='pending_owner',proposed_data_json=:proposal WHERE id=:id",
+        {id:request.id,proposal:JSON.stringify({...proposal,ownership_conflict:true,detected_legacy_conflict:true})});
+      await auditDecision(conn, context, request, scope, before, {...after,request_status:'pending_owner'}, 'legacy_client_claim_conflict_review_required');
       await conn.commit();
       return { status: 'conflict', classification: 'ownership_conflict', message: 'Ownership conflict - review required', requestId };
     }
@@ -388,10 +392,18 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       const classification = classify(scope, request, proposal);
       if (classification.classification!=='ownership_conflict' && !require('./approval-proposal').ownershipConflict(proposal))
         throw decisionError('This is not an ownership conflict. Use ordinary claim approval.');
-      const related = scope.pendingClaims;
+      // Include old and inactive linked-line claims by exact relational identity as well as
+      // canonical account number. This also repairs stale notification records left by
+      // earlier decisions, without changing those historical decisions.
+      const [allClaims]=await conn.query(
+        "SELECT * FROM data_change_requests WHERE request_type IN ('claim_client','claim_account') AND ("+
+        "client_id IN ("+marks([...allClientIds])+") OR (request_type='claim_account' AND record_id=?) OR "+
+        "UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=?) ORDER BY id FOR UPDATE",
+        [...allClientIds,account.id,scope.accountNumber]);
+      const related=allClaims.filter(r=>PENDING.has(r.status));
       if (!related.some(r=>Number(r.id)===Number(request.id))) throw decisionError('The pending conflict has changed. Reload.');
       // Refuse conflicting relational evidence rather than applying a broad account-number update.
-      for (const r of related) {
+      for (const r of allClaims) {
         if (r.client_id && !allClientIds.has(Number(r.client_id))) throw decisionError('A competing claim links to a different account.');
         if (r.request_type==='claim_account' && r.record_id && Number(r.record_id)!==Number(account.id))
           throw decisionError('A competing account claim links to a different account.');
@@ -402,7 +414,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
         claims:related.map(r=>({id:r.id,status:r.status,requested_by:r.requested_by}))};
       // Keep existing account/line records and history; only change active ownership.
       await conn.query('UPDATE client_assignments SET is_active=0,updated_at=NOW() WHERE is_active=1 AND client_id IN ('+
-        marks(scope.clientIds)+')',scope.clientIds);
+        marks([...allClientIds])+')',[...allClientIds]);
       for (const c of scope.activeClients) await conn.execute(
         'INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES (?,?,?,?,1) '+
         'ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',
@@ -426,7 +438,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       // Match only the exact system-generated claim references, never unrelated tasks.
       const [messages]=await conn.query("SELECT id,title,message,status,related_client_id FROM staff_tasks WHERE type='notification' AND title IN ('Client ownership conflict','Client claim awaiting approval') AND related_client_id IN ("+
         marks([...allClientIds])+") ORDER BY id FOR UPDATE",[...allClientIds]);
-      const claimSet=new Set(claimIds);
+      const claimSet=new Set(allClaims.map(r=>Number(r.id)));
       const messageIds=messages.filter(t=>{
         const ref=t.title==='Client ownership conflict'?String(t.message||'').match(/\bResolve conflict #(\d+):/i):String(t.message||'').match(/\brequest\s*#(\d+)\b/i);
         return ref&&claimSet.has(Number(ref[1]));
