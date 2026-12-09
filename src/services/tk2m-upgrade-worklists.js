@@ -138,10 +138,11 @@ async function recordOutcome(db,{actor,worklistId,itemId,input}){
   const [[remaining]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[listId]);
   const done=Number(remaining.n)===0;
   await conn.execute("UPDATE staff_tasks SET status=?,seen_at=COALESCE(seen_at,NOW()),started_at=COALESCE(started_at,NOW()),completed_at="+(done?'NOW()':'NULL')+",completion_note=? WHERE id=?",[done?'completed':'in_progress',done?'All individual upgrade lines have verified contract updates.':null,list.task_id]);
-  await conn.execute("UPDATE staff_task_workflow SET workflow_state=?,completed_by=?,completed_at="+(done?'NOW()':'NULL')+" WHERE task_id=?",[done?'awaiting_sender_ack':'in_progress',done?actorId:null,list.task_id]);
+  await conn.execute("UPDATE staff_task_workflow SET workflow_state=?,completed_by=?,completed_at="+(done?'NOW()':'NULL')+" WHERE task_id=?",[done?(actorId===id(list.created_by)?'accepted':'awaiting_sender_ack'):'in_progress',done?actorId:null,list.task_id]);
   if(done){
    await conn.execute("INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (?,?,?)",[list.task_id,actorId,'All worklist lines have verified upgrade completions.']);
-   await conn.execute("INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES (?,?,?,'completed',?,1)",[list.task_id,list.created_by,actorId,'All lines in the CRM upgrade worklist are completed. Review the recorded results.']);
+   await conn.execute("UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()),resolved_at=COALESCE(resolved_at,NOW()) WHERE task_id=? AND recipient_staff_id=?",[list.task_id,actorId]);
+   if(actorId!==id(list.created_by))await conn.execute("INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES (?,?,?,'completed',?,1)",[list.task_id,list.created_by,actorId,'All lines in the CRM upgrade worklist are completed. Review the recorded results.']);
   }
   return {status:data.outcome,next,outstanding:Number(remaining.n),done};
  });
@@ -156,6 +157,17 @@ async function listHeader(db,user,worklistId){
  if(!r)throw fail(404,'Worklist not found.');
  if(!manager(user)&&id(r.recipient_staff_id)!==id(user.id))throw fail(403,'This worklist is not assigned to you.');
  return r;
+}
+async function markOpened(db,user,list){
+ const actor=id(user?.id);if(actor!==id(list.recipient_staff_id))return;
+ return tx(db,async conn=>{
+  const [seen]=await conn.execute("UPDATE staff_tasks SET status='seen',seen_at=COALESCE(seen_at,NOW()) WHERE id=? AND assigned_to=? AND status='unread'",[list.task_id,actor]);
+  await conn.execute("UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id=? AND recipient_staff_id=? AND action_required=0",[list.task_id,actor]);
+  if(seen.affectedRows===1){
+   await conn.execute("INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (?,?,?)",[list.task_id,actor,'Opened CRM upgrade worklist']);
+   if(actor!==id(list.created_by))await conn.execute("INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES (?,?,?,'seen',?,0)",[list.task_id,list.created_by,actor,'The assigned staff member opened the CRM upgrade worklist.']);
+  }
+ });
 }
 async function readWorklist(db,user,worklistId){
  const list=await listHeader(db,user,worklistId);
@@ -175,14 +187,14 @@ async function dashboard(db,user){
  const all=manager(user),params=all?[]:[id(user.id)];
  const [lists]=await db.execute("SELECT w.id,w.task_id,w.recipient_staff_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,s.full_name staff_name,t.status task_status,t.seen_at,COUNT(i.id) total,SUM(i.status='upgraded') completed,SUM(i.status<>'upgraded') outstanding,SUM(i.status='upgraded' AND DATE(i.completed_at)=CURRENT_DATE()) completed_today FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id LEFT JOIN staff_users s ON s.id=w.recipient_staff_id LEFT JOIN staff_tasks t ON t.id=w.task_id "+(all?'':'WHERE w.recipient_staff_id=? ')+"GROUP BY w.id,w.task_id,w.recipient_staff_id,w.report_date,w.window_filter,s.full_name,t.status,t.seen_at ORDER BY w.id DESC",params);
  const byStaff=new Map();
- function staff(k,name){const key=id(k)||0;if(!byStaff.has(key))byStaff.set(key,{id:key,name:name||'Unassigned',actionable:0,overdue:0,total:0,completed:0,outstanding:0,completed_today:0,not_sent:0,review:0});return byStaff.get(key);}
+ function staff(k,name){const key=id(k)||0;if(!byStaff.has(key))byStaff.set(key,{id:key,name:name||'Unassigned',actionable:0,overdue:0,total:0,completed:0,outstanding:0,completed_today:0,not_sent:0,overdue_not_sent:0,review:0});return byStaff.get(key);}
  for(const l of lists){const row=staff(l.recipient_staff_id,l.staff_name);for(const key of ['total','completed','outstanding','completed_today'])row[key]+=Number(l[key]||0);}
  if(all){
   const snap=await snapshot(db),report=buildReport(snap),[open]=await db.query("SELECT i.client_id,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE i.status<>'upgraded'");
   const action=new Map(snap.actions.map(r=>[id(r.id),r])),raw=new Map(snap.clients.map(r=>[id(r.id),r])),allocated=new Set(open.map(r=>id(r.client_id)));
   for(const r of open){const a=action.get(id(r.client_id)),c=raw.get(id(r.client_id));if(!a||!c||id(a.assigned_staff_id)!==id(r.recipient_staff_id)||!eq(a.next_date,r.due)||!eq(c.previous_date,r.old_previous)||!eq(c.next_date,r.old_next))staff(r.recipient_staff_id).review++;}
-  for(const g of report.groups)for(const l of g.lines){const row=staff(l.assigned_staff_id,l.staff);row.actionable++;if(l.status==='Overdue')row.overdue++;if(!allocated.has(id(l.id)))row.not_sent++;}
+  for(const g of report.groups)for(const l of g.lines){const row=staff(l.assigned_staff_id,l.staff);row.actionable++;if(l.status==='Overdue')row.overdue++;if(!allocated.has(id(l.id))){row.not_sent++;if(l.status==='Overdue')row.overdue_not_sent++;}}
  }
  return {management:all,lists,staff:[...byStaff.values()].sort((a,b)=>a.name.localeCompare(b.name))};
 }
-module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,readWorklist,dashboard};
+module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard};
