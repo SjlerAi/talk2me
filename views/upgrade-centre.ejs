@@ -1,3 +1,4 @@
+<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; %>
 <style>
   .upgrade-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:12px 0}
   .upgrade-kpis .panel{margin:0;min-width:0}
@@ -47,11 +48,11 @@
     <a class="btn primary" href="<%= basePath %>/upgrade-centre.xlsx?<%= queryFor() %>">Export grouped Excel</a>
     <a class="btn" href="<%= basePath %>/upgrade-centre.csv?<%= queryFor() %>">Export CSV</a>
     <% if(report.staff.some(s=>String(s.id)===report.filters.staff_id)&&report.selected>0&&!confirmation){ %>
-      <form method="post" action="<%= basePath %>/upgrade-worklists/preview">
+      <form method="post" action="<%= basePath %>/upgrade-worklists/preview<%= workPanelSuffix %>">
         <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
         <button class="btn primary" type="submit">Review and send CRM worklist</button>
       </form>
-      <form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview">
+      <form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>">
         <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
         <button class="btn" type="submit">Review staff Excel delivery (optional reminder)</button>
       </form>
@@ -62,7 +63,7 @@
 <% if(confirmation){ %>
 <section class="panel" aria-label="Confirm staff report delivery">
   <h2>Confirm CRM delivery</h2><p><strong><%= confirmation.staffName %></strong> will receive a private Excel attachment containing <strong><%= confirmation.lines %> upgrade lines</strong> across <%= confirmation.accounts %> accounts. Only the selected employee's assigned lines are included. The snapshot will be checked again before sending.</p>
-  <form class="upgrade-actions" method="post" action="<%= basePath %>/upgrade-centre/dispatch/confirm"><input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="dispatch_token" value="<%= confirmation.token %>"><button class="btn primary" type="submit">Confirm and send Excel through CRM</button><a class="btn" href="<%= basePath %>/upgrade-centre?<%= queryFor() %>">Cancel</a></form>
+  <form class="upgrade-actions" method="post" action="<%= basePath %>/upgrade-centre/dispatch/confirm<%= workPanelSuffix %>"><input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="dispatch_token" value="<%= confirmation.token %>"><button class="btn primary" type="submit">Confirm and send Excel through CRM</button><a class="btn" href="<%= basePath %>/upgrade-centre?<%= queryFor() %>">Cancel</a></form>
 </section>
 <% } %>
 <section class="panel">
