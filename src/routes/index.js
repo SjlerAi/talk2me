@@ -1618,11 +1618,13 @@ router.post('/customers/:id/request-claim',requireAuth,async(req,res,next)=>{
     if(req.session.user.role!=='staff')return res.status(403).render('error',{title:'Claim not available',message:'Owners and managers assign clients directly.'});
     const clientId=Number(req.params.id);
     const result=await claimClient(clientId,{
+      newDisputeReason:req.body.new_dispute_reason,
       claimant:{id:req.session.user.id,name:req.session.user.full_name},
       ipAddress:req.ip,userAgent:req.headers['user-agent'],basePath:res.locals.basePath
     });
     if(result.status==='conflict'){
       const query=new URLSearchParams({claim_conflict:'1',claim_owner:result.currentAssigneeName});
+      if(result.alreadyResolved)query.set('claim_conflict_resolved','1');
       if(String(req.body.panel||'')==='1')query.set('panel','1');
       return res.redirect(`${res.locals.basePath}/customers/${clientId}/360?${query.toString()}`);
     }
