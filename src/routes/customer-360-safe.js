@@ -314,7 +314,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
          FROM data_change_requests r
          JOIN staff_users u ON u.id=r.requested_by
          WHERE r.request_type IN ('claim_account','claim_client')
-           AND (r.record_id=? OR r.client_id IN (${lineIds.map(() => '?').join(',')}))
+           AND ((r.request_type='claim_account' AND r.record_id=?) OR r.client_id IN (${lineIds.map(() => '?').join(',')}))
            AND r.status IN ('pending_manager','pending_owner')
          ORDER BY r.created_at LIMIT 1`,
         [accountRecord.id, ...lineIds]
@@ -322,6 +322,12 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       return row || null;
     });
 
+    const viralcoOpenIssues = accountRecord ? await optionalSection('ViralCo outstanding count', id, null, async ()=>{
+      const [[present]]=await db.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='viralco_review_issues'");
+      if(!Number(present?.n))return 0;
+      const [[row]]=await db.execute("SELECT COUNT(*) n FROM viralco_review_issues WHERE account_id=:id AND status IN ('held','referred') AND version_id IS NOT NULL",{id:accountRecord.id});
+      return Number(row?.n||0);
+    }):null;
     const pendingAccountRequest = await optionalSection('pending account request', id, null, async () => {
       const [[row]] = await db.execute(
         `SELECT r.id,r.created_at,r.status,u.full_name requested_by_name
@@ -416,6 +422,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       assignment,
       assignmentStaff,
       accountRecord,
+      viralcoOpenIssues,
       pendingClaim,
       pendingAccountRequest,
       fixedAccounts,
@@ -429,6 +436,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       noteSaved: String(req.query.note_saved || '') === '1',
       claimRequested: req.query.claim_requested,
       claimConflict: req.query.claim_conflict,
+      claimConflictResolved: req.query.claim_conflict_resolved==='1',
       claimOwner: String(req.query.claim_owner || '').trim().slice(0, 255),
       changeRequested: req.query.change_requested,
       detailsSaved: String(req.query.details_saved || '') === '1',
