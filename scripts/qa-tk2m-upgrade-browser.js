@@ -26,8 +26,14 @@ async function run(){
   const [[identity]]=await db.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,DB);assert.match(identity.version,/MariaDB/i);
   await db.query(`
    CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT,email VARCHAR(120)) ENGINE=InnoDB;
-   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
-   CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,client_name VARCHAR(100),cell_number VARCHAR(30),query_text TEXT,action_taken TEXT,follow_up_at DATETIME,status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,staff_id BIGINT UNSIGNED) ENGINE=InnoDB;
+   CREATE TABLE calendar_personal_items(id BIGINT UNSIGNED PRIMARY KEY,item_type VARCHAR(30),title VARCHAR(200),details TEXT,starts_at DATETIME,assigned_to BIGINT UNSIGNED,client_id BIGINT UNSIGNED,status VARCHAR(30));
+   CREATE TABLE customer_followups(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,customer_name VARCHAR(100),contact_number VARCHAR(40),reason TEXT,notes TEXT,scheduled_at DATETIME,assigned_to BIGINT UNSIGNED,status VARCHAR(30));
+   CREATE TABLE customer_callbacks LIKE customer_followups;
+   CREATE TABLE staff_attention_acknowledgments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,source_kind VARCHAR(40),source_id BIGINT UNSIGNED,source_key VARCHAR(100),acknowledged_at DATETIME DEFAULT CURRENT_TIMESTAMP,ack_method VARCHAR(20));
+   CREATE TABLE staff_chat_messages(id BIGINT UNSIGNED PRIMARY KEY,body TEXT,message_type VARCHAR(30),conversation_key VARCHAR(100),sender_staff_id BIGINT UNSIGNED,created_at DATETIME);
+   CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED);
+   CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),birthday DATE,id_number VARCHAR(30),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
    CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,display_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
    CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
@@ -49,7 +55,8 @@ async function run(){
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
   await db.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
-  for(const n of [101,102]){await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);}
+  const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
+  for(const n of [101,102])await addLine(n);
   // Use actual auth/authorization, routes, report snapshot, database and templates.
   // Attachment storage/external dispatch is outside the operational CRM-list test.
   inject('../src/config/db',db);
@@ -65,6 +72,19 @@ async function run(){
   app.get('/api/session/status',(req,res)=>res.json({ok:true,active:true}));
   app.get('/api/tasks/unread-latest',(req,res)=>res.json({task:null}));
   app.post('/api/usage/events',(req,res)=>res.json({ok:true}));
+  // The actual My Day component mounts in this minimal shell, without the
+  // unrelated OS window manager. Calendar and communication services are
+  // real queries against the synthetic database; no live endpoints are used.
+  app.get('/workspace',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   const u=req.session.user,config={basePath:'',isStaging:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
+   res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
+    ['calendar-home-uat.css','tk2m-workspace-preview.css','tk2m-my-upgrades.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
+    '</head><body><div id="talk2me-os" class="t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><aside class="t2m-os-sidebar"></aside><main id="os-workspace"></main></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script><script defer src="/public/js/tk2m-my-upgrades.js"></script><script defer src="/public/js/calendar-home-uat.js"></script></body></html>');
+  });
+  app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
+   try{const u=req.session.user;res.json(await require('../src/services/tk2m-myday-communications').myDayCommunications(db,u.id,{scope:req.query.scope==='team'&&u.role!=='staff'?'team':'mine',now:new Date(d.today+'T12:00:00Z')}));}catch(error){next(error);}
+  });
+  app.use(require('../src/routes/calendar-productivity'));
   app.use(require('../src/middleware/task-return-navigation'));
   app.use(require('../src/routes/upgrade-worklists'));app.use(require('../src/routes/upgrade-management'));app.use(require('../src/routes/task-workflow'));app.use(require('../src/routes/approval-centre'));
   app.use((err,req,res,next)=>{console.error('Browser fixture route error:',req.path,err.message);res.status(500).send(err.message);});
@@ -107,69 +127,129 @@ async function run(){
   const denied=await other.p.goto(base+'/upgrade-worklists/'+listId+'?panel=1');assert.equal(denied.status(),403);
   const deniedTask=await other.p.goto(base+'/tasks/'+taskId+'?panel=1');assert.equal(deniedTask.status(),403);
   const denyManage=await staff.p.goto(base+'/upgrade-centre?panel=1');assert.equal(denyManage.status(),403);
+  // Dispatch a second allocation after the first, retaining the existing
+  // worklist and deduplicating the original two opportunities.
+  await addLine(103);
+  await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'3 upgrade lines in 1 account groups');
+  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await owner.p.waitForURL(u=>/^\/upgrade-worklists\/\d+$/.test(u.pathname)&&u.pathname!=='/upgrade-worklists/'+listId);
+  const list2=Number(new URL(owner.p.url()).pathname.split('/').pop());
+  const [[second]]=await db.execute('SELECT task_id FROM tk2m_upgrade_worklists WHERE id=?',[list2]);const task2=Number(second.task_id);
+  await has(owner.p,'1 new lines sent');assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);
+  const alerts=await require('../src/services/tk2m-staff-attention').pendingAlerts(db,10);
+  assert.ok(alerts.some(x=>x.worklistId===listId&&x.title==='New upgrade worklist'));
+  assert.ok(alerts.some(x=>x.worklistId===list2));
+  // The actual legacy inbox shortcut goes straight to the same component,
+  // not a task detail or a spreadsheet.
   await goto(staff.p,'/tasks?view=notifications&panel=1');
   await has(staff.p,'New CRM upgrade worklist: 2 lines');await shot(staff.p,'04-staff-received-notification');
   await staff.p.locator('.task-notification-card').filter({hasText:'New CRM upgrade worklist: 2 lines'}).click();
-  await wait(staff.p,'/upgrade-worklists/'+listId);assert.equal(new URL(staff.p.url()).searchParams.get('panel'),'1');
-  await has(staff.p,'Upgrade Worklist #'+listId);assert.equal(await staff.p.getByRole('button',{name:'Save outcome to CRM'}).count(),2);
-  await shot(staff.p,'05-staff-open-worklist');
+  await wait(staff.p,'/my-upgrades');assert.equal(new URL(staff.p.url()).searchParams.get('panel'),'1');
+  await has(staff.p,'Synthetic Line 101');
   assert.equal(await count("SELECT COUNT(*) n FROM staff_tasks WHERE id=? AND seen_at IS NOT NULL",[taskId]),1);
+  // Both My Day buttons open one inline section; no new page or popup.
+  await goto(staff.p,'/workspace');
+  const root=staff.p.locator('[data-home-upgrade-panel]');
+  const top=staff.p.locator('[data-home-upgrades]'),right=staff.p.locator('[data-home-upgrades-carry]');
+  const waitCount=async n=>staff.p.waitForFunction(expected=>[...document.querySelectorAll('[data-my-upgrade-count]')].length===2&&[...document.querySelectorAll('[data-my-upgrade-count]')].every(e=>e.textContent===String(expected)),n);
+  await waitCount(3);assert.equal(await staff.p.locator('[data-home-quick-send]').count(),1);
+  assert.equal(await staff.p.locator('[data-os-app="messages"]').first().isVisible(),true);
+  await staff.p.locator('[data-home-priority-open]').filter({hasText:'QA Owner'}).first().click();
+  await root.waitFor({state:'visible'});await has(staff.p,'Synthetic Line 103');
+  assert.equal(new URL(staff.p.url()).pathname,'/workspace');
+  await root.getByRole('button',{name:'Back to My Day'}).click();
+  await root.waitFor({state:'hidden'});
+  await right.click();await has(staff.p,'Synthetic Line 101');await root.getByRole('button',{name:'Back to My Day'}).click();
+  await top.click();await has(staff.p,'Synthetic Line 101');await shot(staff.p,'05-staff-myday-inline-upgrades');
+  assert.equal(staff.c.pages().length,1);
   await goto(manager.p,'/upgrade-worklists?panel=1');await has(manager.p,'Upgrade Work Management');
-  assert.match(await manager.p.locator('tbody tr').filter({hasText:'QA Staff A'}).last().innerText(),/Yes/);
-  const items=(await db.execute('SELECT id,client_id FROM tk2m_upgrade_worklist_items WHERE worklist_id=? ORDER BY client_id',[listId]))[0];
-  const a=Number(items[0].id),b=Number(items[1].id);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_tasks WHERE id IN (?,?) AND seen_at IS NOT NULL",[taskId,task2]),2);
+  const items=(await db.execute('SELECT id,client_id,worklist_id FROM tk2m_upgrade_worklist_items ORDER BY client_id'))[0];
+  const a=Number(items[0].id),b=Number(items[1].id),c=Number(items[2].id);
   await goto(manager.p,'/upgrade-worklists/'+listId+'?panel=1');assert.equal(await manager.p.getByRole('button',{name:'Save outcome to CRM'}).count(),0);
-  // Actual visible staff controls, not direct service calls.
-  const save=async(item,outcome,extra={})=>{
-   const form=staff.p.locator('#item-'+item+' form');
+  const deniedQueue=await other.p.request.get(base+'/api/tk2m/my-upgrades?item='+a);assert.equal(deniedQueue.status(),404);
+  const otherSummary=await (await other.p.request.get(base+'/api/tk2m/my-upgrades/summary')).json();assert.equal(otherSummary.summary.outstanding,0);
+  const managerSummary=await (await manager.p.request.get(base+'/api/tk2m/my-upgrades/summary')).json();assert.equal(managerSummary.summary.outstanding,0);
+  // Actual inline staff forms. Follow-up dates are projected into the existing
+  // calendar, not copied into a separate task table.
+  const tomorrow=new Date(Date.parse(d.today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  const save=async(outcome,expectedName,extra={})=>{
+   const form=root.locator('[data-upgrade-form]');
    await form.locator('[name=outcome]').selectOption(outcome);
    await form.locator('[name=note]').fill('Synthetic outcome: '+outcome);
    for(const [key,value] of Object.entries(extra)){const input=form.locator('[name='+key+']');if(key==='term_months')await input.selectOption(value);else await input.fill(value);}
-   await form.getByRole('button',{name:'Save outcome to CRM'}).click();
-   await staff.p.waitForURL(u=>u.searchParams.get('saved')==='1'&&u.hash==='#item-'+item);
-   await has(staff.p,'Outcome saved in the CRM database.');
+   await form.getByRole('button',{name:'Save & Next Customer'}).click();
+   await has(staff.p,'Response saved in the CRM.');
+   if(expectedName)await has(staff.p,expectedName);
+   else await root.locator('.my-upgrades-empty').waitFor({state:'visible'});
+   assert.equal(new URL(staff.p.url()).pathname,'/workspace');
   };
-  for(const outcome of ['contacted','no_answer','follow_up','declined']){
-   // Clear saved URL before each submit so every navigation is observed.
-   await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');
-   await save(a,outcome,outcome==='follow_up'?{follow_up_date:d.today}:{});
-   assert.deepEqual(await contract(101),{old:d.old,next:d.due,term:24});
-   assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status='upgraded'",[listId]),0);
-   if(outcome==='follow_up')await shot(staff.p,'06-staff-follow-up-saved');
-  }
-  await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');
-  await save(a,'upgraded',{actual_upgrade_date:d.today,term_months:'24'});
-  assert.deepEqual(await contract(101),{old:d.today,next:d.next24,term:24});
+  const schedule=async(day,p=staff.p)=>{
+   const res=await p.request.get(base+'/api/calendar/events?start='+day+'&end='+day+'&scope=mine');
+   assert.equal(res.status(),200,await res.text());return (await res.json()).events.filter(e=>e.source==='upgrade-followup');
+  };
+  await save('contacted','Synthetic Line 102');
+  assert.deepEqual(await contract(101),{old:d.old,next:d.due,term:24});await waitCount(3);
+  assert.equal((await schedule(tomorrow)).filter(e=>e.sourceId===a).length,1);
+  await save('no_answer','Synthetic Line 103');
   assert.deepEqual(await contract(102),{old:d.old,next:d.due,term:24});
-  await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');
-  assert.equal(await staff.p.locator('#item-'+a+' form').count(),0);
-  await shot(staff.p,'07-staff-first-contract-confirmed');
-  await save(b,'upgraded',{actual_upgrade_date:d.today,term_months:'36'});
+  assert.equal((await schedule(tomorrow)).length,2);
+  // Mobile while there is a real customer response form to use.
+  await staff.p.setViewportSize({width:390,height:844});await shot(staff.p,'06-staff-mobile-active-queue');
+  assert.equal(await root.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+  await staff.p.setViewportSize({width:1280,height:900});
+  await save('declined',null);await waitCount(2);
+  assert.deepEqual(await contract(103),{old:d.old,next:d.due,term:24});
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id=? AND workflow_state='awaiting_sender_ack'",[task2]),1);
+  await root.locator('[data-upgrade-queue="retry"]').click();await has(staff.p,'Synthetic Line 101');
+  await save('follow_up','Synthetic Line 102',{follow_up_date:d.today});
+  assert.equal((await schedule(d.today)).filter(e=>e.sourceId===a).length,1);
+  assert.equal((await schedule(tomorrow)).filter(e=>e.sourceId===a).length,0);
+  assert.equal((await schedule(d.today,other.p)).length,0);
+  await shot(staff.p,'07-staff-followup-saved');
+  await root.locator('[data-upgrade-queue="follow_up"]').click();await has(staff.p,'Synthetic Line 101');
+  await save('upgraded',null,{actual_upgrade_date:d.today,term_months:'24'});await waitCount(1);
+  assert.deepEqual(await contract(101),{old:d.today,next:d.next24,term:24});
+  assert.equal((await schedule(d.today)).length,0);
+  assert.deepEqual(await contract(102),{old:d.old,next:d.due,term:24});
+  await root.locator('[data-upgrade-queue="retry"]').click();await has(staff.p,'Synthetic Line 102');
+  await save('upgraded',null,{actual_upgrade_date:d.today,term_months:'36'});await waitCount(0);
   assert.deepEqual(await contract(102),{old:d.today,next:d.next36,term:36});
-  assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id=? AND workflow_state='awaiting_sender_ack'",[taskId]),1);
-  await shot(staff.p,'08-staff-all-contracts-confirmed');
+  assert.equal((await schedule(tomorrow)).length,0);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id IN (?,?) AND workflow_state='awaiting_sender_ack'",[taskId,task2]),2);
+  await shot(staff.p,'08-staff-all-allocations-resolved');
+  await root.getByRole('button',{name:'Back to My Day'}).click();await root.waitFor({state:'hidden'});await waitCount(0);
+  // A closed decline cannot be edited or dispatched again for the same cycle.
+  const closedLine=await staff.p.request.get(base+'/api/tk2m/my-upgrades?item='+c);assert.equal(closedLine.status(),404);
   await goto(owner.p,'/approvals?tab=tasks&panel=1');
   await has(owner.p,'All individual upgrade lines have verified contract updates.');
+  await has(owner.p,'All individual upgrade lines resolved: 0 successful, 1 declined.');
   assert.equal(await owner.p.getByRole('button',{name:'Return for More Work'}).count(),0);
   await shot(owner.p,'09-owner-review-completion');
-  await owner.p.getByRole('button',{name:'Accept & Archive'}).click();
-  await owner.p.waitForURL(u=>u.pathname==='/approvals'&&u.searchParams.get('updated')==='1');
-  assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id=? AND workflow_state='accepted'",[taskId]),1);
+  for(let k=0;k<2;k++){
+   await owner.p.getByRole('button',{name:'Accept & Archive'}).first().click();
+   await owner.p.waitForURL(u=>u.pathname==='/approvals'&&u.searchParams.get('updated')==='1');
+   if(k===0)await goto(owner.p,'/approvals?tab=tasks&panel=1');
+  }
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id IN (?,?) AND workflow_state='accepted'",[taskId,task2]),2);
   await goto(owner.p,'/approvals?tab=history&panel=1');await has(owner.p,'Accepted & Archived');await shot(owner.p,'10-owner-history');
   await goto(staff.p,'/tasks?view=archive&panel=1');await has(staff.p,'Accepted And Archived');await shot(staff.p,'11-staff-archive');
   await goto(owner.p,'/upgrade-worklists?panel=1');
-  const summary=await owner.p.locator('tbody tr').filter({hasText:'QA Staff A'}).last().innerText();assert.match(summary,/2\s+2\s+0\s+Yes/);
+  const summary=(await require('../src/services/tk2m-upgrade-worklists').dashboard(db,users.owner)).staff.find(x=>x.id===10);
+  assert.equal(summary.total,3);assert.equal(summary.completed,2);assert.equal(summary.declined,1);assert.equal(summary.outstanding,0);assert.equal(summary.not_sent,0);
   await shot(owner.p,'12-owner-final-dashboard');
+  console.log('TK2M_MY_DAY_UPGRADES_BROWSER_PASS: both inline buttons, notification shortcut, two allocations, live counters, retry/follow-up calendar projection, decline resolution and 24/36-month successful outcomes.');
   // Daily reporting is based on recorded event time, not the contract date or
   // only the latest outcome. The same line can have several legitimate actions.
   const rowValues=async p=>p.locator('#daily-upgrade-summary tr[data-staff-id="10"] td').allTextContents();
   await has(owner.p,'Daily staff upgrade activity');
-  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['6','2','1','1','1','1','2']);
+  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['6','3','1','1','1','1','2']);
   assert.deepEqual((await owner.p.locator('#daily-upgrade-summary tr[data-staff-id="20"] td').allTextContents()).slice(0,7),['0','0','0','0','0','0','0']);
   assert.equal(await owner.p.locator('#daily-upgrade-events tbody tr').count(),6);
   await has(owner.p,'Synthetic outcome: contacted');await has(owner.p,'Synthetic outcome: follow_up');
   await shot(owner.p,'14-owner-daily-all-responses');
-  await goto(manager.p,'/upgrade-worklists?panel=1');assert.deepEqual((await rowValues(manager.p)).slice(0,7),['6','2','1','1','1','1','2']);
+  await goto(manager.p,'/upgrade-worklists?panel=1');assert.deepEqual((await rowValues(manager.p)).slice(0,7),['6','3','1','1','1','1','2']);
   await goto(staff.p,'/upgrade-worklists?panel=1&activity_day='+d.today);
   assert.equal(await staff.p.locator('#daily-upgrade-activity').count(),0);
   // Only on disposable CI data: move one historical event across midnight to
@@ -177,7 +257,7 @@ async function run(){
   const yesterday=new Date(Date.parse(d.today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
   await db.execute("UPDATE tk2m_upgrade_worklist_events SET recorded_at=CONCAT(?,' 23:59:59') WHERE item_id=? AND outcome='contacted'",[yesterday,a]);
   await goto(owner.p,'/upgrade-worklists?panel=1');
-  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['5','2','0','1','1','1','2']);
+  assert.deepEqual((await rowValues(owner.p)).slice(0,7),['5','3','0','1','1','1','2']);
   await owner.p.locator('#activity-day').fill(yesterday);
   await owner.p.getByRole('button',{name:'View activity'}).click();
   await owner.p.waitForURL(u=>u.searchParams.get('activity_day')===yesterday);
@@ -192,9 +272,12 @@ async function run(){
 
   assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_events'),6);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='upgrade_worklist_contract_completed'"),2);
-  // Reopen current report for already-finished lines; no second send of old cycle.
-  await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'0 upgrade lines in 0 account groups');
-  assert.equal(await owner.p.locator('form[action^="/upgrade-worklists/preview"]').count(),0);
+  // The declined contract is still contractually due, but its current
+  // allocated opportunity is closed and must not be sent again.
+  await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'1 upgrade lines in 1 account groups');
+  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();await owner.p.waitForURL(u=>u.pathname==='/upgrade-worklists'&&u.searchParams.get('existing')==='1');
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),2);
   await staff.p.setViewportSize({width:390,height:844});await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');await shot(staff.p,'13-staff-mobile-completed');
   assert.equal(await staff.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   assert.deepEqual(failures,[],'No unhandled browser script errors');
