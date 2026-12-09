@@ -15,7 +15,7 @@ const {
 
 const {
   buildIssues,issueByKey,validateChoice,assessIssues,ensureReviewSchema,
-  loadDecisions,saveDecision,MANAGER_ONLY
+  loadEffectiveDecisions,saveDecision,MANAGER_ONLY,rememberedIssue,evidenceHash,parseIssue
 }=require('../services/viralco-review');
 
 const router=express.Router();
@@ -139,7 +139,7 @@ async function draw(req,res,ctx,extra={}){
       const report=parseViralCo(staged.file_data,staged.filename);
       const values=await annotate(db,report,ctx);
       const issues=buildIssues(values.result,report,ctx.account);
-      const decisions=await loadDecisions(db,ctx.account.id,staged.id);
+      const decisions=await loadEffectiveDecisions(db,ctx.account.id,staged.id,issues);
       const review=assessIssues(issues,decisions);
       const displayIssues=issues.map(item=>({...item,decision:decisions.get(item.key)||null}));
       values.result.rows=values.result.rows.map(row=>({...row,
@@ -245,6 +245,11 @@ router.post('/customers/:id/viralco-sync/decision',requireAuth,async(req,res,nex
         phone:changed.phone,label:'Choose data source for existing line',previous:changed.previous,proposed:changed.proposed};
     }
     const decision=validateChoice(issue,req.body.choice,req.session.user.role,req.body.note);
+    if(req.body.remember_resolution==='yes'){
+      const [[reviewer]]=await conn.execute('SELECT id,role,is_active FROM staff_users WHERE id=? FOR UPDATE',[req.session.user.id]);
+      if(!reviewer||Number(reviewer.is_active)!==1||!ownerOrManager(req.session.user))throw Error('Only an active owner or manager may remember this decision.');
+      issue=rememberedIssue(account.id,issue,decision.choice,reviewer,decision.note);
+    }
     await saveDecision(conn,{accountId:account.id,previewId:staged.id,issue,...decision,actorId:req.session.user.id});
     await conn.commit();conn.release();conn=null;
     const hash=issue.number>0?'#review-issue-'+issue.number:'#viralco-data-changes';
@@ -291,9 +296,18 @@ router.post('/customers/:id/viralco-sync/publish',requireAuth,async(req,res,next
     if(checked.digest!==preview.expected_crm_digest)
       throw new Error('CRM customer details have changed since this preview. Upload again to see the latest comparison.');
     const issues=buildIssues(checked.result,report,account);
-    const decisions=await loadDecisions(conn,account.id,preview.id);
+    const decisions=await loadEffectiveDecisions(conn,account.id,preview.id,issues);
     const review=assessIssues(issues,decisions);
     if(!review.ready)throw Error('Every numbered conflict requires a saved decision. Account identity must be verified by management before publication.');
+    // Persist the reused decision against this exact new preview before linking
+    // it to the new import version. The original manager remains the approver;
+    // the audit actor is the employee actually publishing this report.
+    for(const issue of issues){
+      const decision=decisions.get(issue.key);
+      if(decision?.carriedFrom)await saveDecision(conn,{accountId:account.id,previewId:preview.id,
+        issue:{...issue,persistentResolution:decision.persistentResolution,carriedFrom:decision.carriedFrom},
+        choice:decision.choice,status:'resolved',note:decision.note,actorId:decision.decided_by,auditActorId:req.session.user.id});
+    }
     const mismatched=checked.result.nameMismatch;
     const accountDecision=decisions.get('account-name');
     const updateCompany=mismatched&&accountDecision?.choice==='rename_account';
@@ -425,6 +439,9 @@ router.post('/customers/:id/viralco-sync/outstanding/:issueId',requireAuth,async
       return deny(res,400,'Choose a permitted action and enter an explanation.');
     await ensureSchema(db);await ensureReviewSchema(db);
     conn=await db.getConnection();await conn.beginTransaction();
+    const [[account]]=await conn.execute(
+      'SELECT id,account_number,account_number_normalised,display_name,assigned_staff_id FROM customer_accounts WHERE id=:id FOR UPDATE',{id:ctx.account.id});
+    if(!account)throw Error('Account no longer exists.');
     const [[item]]=await conn.execute(
       'SELECT * FROM viralco_review_issues WHERE id=:id AND account_id=:accountId AND version_id IS NOT NULL FOR UPDATE',
       {id:issueId,accountId:ctx.account.id});
@@ -433,9 +450,27 @@ router.post('/customers/:id/viralco-sync/outstanding/:issueId',requireAuth,async
     if(item.status==='referred'&&choice==='keep_crm'&&!loggedInManager(req.session.user))
       throw Object.assign(Error('Only management can close an issue referred to a manager.'),{statusCode:403});
     const status=choice==='keep_crm'?'resolved':choice==='hold'?'held':'referred';
+    let detail=item.detail_json;
+    if(req.body.remember_resolution==='yes'){
+      if(choice!=='keep_crm'||!ownerOrManager(req.session.user))throw Error('Only an owner or manager may remember an investigated keep-CRM decision.');
+      const [[reviewer]]=await conn.execute('SELECT id,role,is_active FROM staff_users WHERE id=? FOR UPDATE',[req.session.user.id]);
+      if(!reviewer||Number(reviewer.is_active)!==1)throw Error('Only an active owner or manager may remember this decision.');
+      const [[version]]=await conn.execute('SELECT id,filename,file_data FROM viralco_import_versions WHERE account_id=? AND id=? AND is_current=1 FOR UPDATE',[account.id,item.version_id]);
+      if(!version)throw Error('This is an older report. Close this issue without remembering it, and review the current report separately.');
+      const original=parseIssue(item.detail_json);
+      if(!original)throw Error('The stored issue evidence is unavailable. Review the current report.');
+      const report=parseViralCo(version.file_data,version.filename);
+      if(normaliseAccountNumber(report.accountNumber)!==normaliseAccountNumber(account.account_number))throw Error('The report account identity changed. Review the current report.');
+      const checked=await annotate(conn,report,{...ctx,account},true);
+      const old={...original,sourceAccount:report.accountNumber,sourceCompany:report.customerName};
+      const hash=evidenceHash(account.id,old);
+      const exact=buildIssues(checked.result,report,account).find(issue=>evidenceHash(account.id,issue)===hash);
+      if(!exact)throw Error('The original conflict evidence has changed. Close this issue without remembering it and review the current records.');
+      detail=JSON.stringify(rememberedIssue(account.id,exact,choice,reviewer,note)).slice(0,12000);
+    }
     await conn.execute(
-      'UPDATE viralco_review_issues SET choice=:choice,status=:status,note=:note,decided_by=:actor WHERE id=:id AND account_id=:accountId',
-      {choice,status,note,actor:req.session.user.id,id:item.id,accountId:ctx.account.id});
+      'UPDATE viralco_review_issues SET choice=:choice,status=:status,note=:note,decided_by=:actor,detail_json=:detail WHERE id=:id AND account_id=:accountId',
+      {choice,status,note,actor:req.session.user.id,detail,id:item.id,accountId:ctx.account.id});
     await conn.execute(
       'INSERT INTO viralco_review_audit (issue_id,account_id,preview_id,issue_key,previous_choice,new_choice,note,actor_id) '+
       'VALUES (:id,:accountId,:previewId,:key,:old,:choice,:note,:actor)',
