@@ -9,7 +9,7 @@ const ejs=require('ejs');
 const express=require('express');
 const reportService=require('../src/services/tk2m-upgrade-report');
 const {makeUpgradeWorkbook,makeReconciliationWorkbook}=require('../src/services/tk2m-upgrade-workbook');
-const {parseSupplier,buildReport,selectContact,reconcile,snapshot,reportFingerprint}=reportService;
+const {parseSupplier,buildReport,selectContact,resolveReportContact,reconcile,snapshot,reportFingerprint}=reportService;
 
 const today='2026-12-09';
 const staff=[{id:10,full_name:'Synthetic Staff A'},{id:20,full_name:'Synthetic Staff B'}];
@@ -50,6 +50,11 @@ assert.throws(()=>buildReport({...snap,actions:[rows[0],rows[0]]}),/duplicate/);
 assert.equal(selectContact([{...rows[0],account_authority_status:'unconfirmed'}]).name,'');
 assert.equal(selectContact([rows[0],{...rows[0],main_contact_name:'Different Contact'}]).name,'');
 assert.equal(selectContact([{...rows[0],client_name:'Line user',first_name:'',surname:''}]).email,'');
+const holder={account_code_core:'TB',first_name:'Recorded',surname:'Holder',msisdn_normalised:'27700000003',email_address:'holder@example.invalid'};
+assert.match(resolveReportContact([rows[2]],[holder],'TB').note,/Supplier-recorded/);
+assert.match(resolveReportContact([rows[2]],[holder],'OTHER').note,/Single CRM line/);
+assert.equal(resolveReportContact([rows[2]],[holder,{...holder,first_name:'Different'}],'TB').name,'');
+assert.match(resolveReportContact([{...rows[0],account_authority_status:'unknown'}],[],'TA').note,/CRM-recorded/);
 assert.equal(reportFingerprint(selected),reportFingerprint(buildReport(snap,{staff_id:'20'})));
 
 const wb=XLSX.read(makeUpgradeWorkbook(all),{type:'buffer',cellDates:true});
@@ -105,7 +110,7 @@ assert.equal(XLSX.utils.sheet_to_json(compWB.Sheets['Supplier comparison'],{head
 
 async function checkSnapshot(){
   const log=[];let released=false;
-  const conn={query:async sql=>{log.push(sql);if(sql==='START TRANSACTION READ ONLY')return [[]];if(sql.includes('AS ready'))return [[{today,ready:1}]];if(sql.includes('FROM staff_users'))return [staff];if(sql.includes('FROM clients raw'))return [rows.slice(0,3)];if(sql.includes('FROM crm_v_master_actionable_upgrades'))return [rows.slice(0,3)];throw Error('Unexpected SQL '+sql)},rollback:async()=>{log.push('ROLLBACK')},release:()=>{released=true}};
+  const conn={query:async sql=>{log.push(sql);if(sql==='START TRANSACTION READ ONLY')return [[]];if(sql.includes('AS ready'))return [[{today,ready:1}]];if(sql.includes('FROM staff_users'))return [staff];if(sql.includes('FROM clients raw'))return [rows.slice(0,3)];if(sql.includes('FROM crm_v_master_actionable_upgrades'))return [rows.slice(0,3)];if(sql.includes('FROM crm_v_master_service_register v'))return [[]];throw Error('Unexpected SQL '+sql)},rollback:async()=>{log.push('ROLLBACK')},release:()=>{released=true}};
   const read=await snapshot({getConnection:async()=>conn});
   assert.equal(read.actions.length,3);
   assert.ok(log.every(s=>/^(START TRANSACTION READ ONLY|SELECT |ROLLBACK)/.test(s)),'Snapshot is read-only');
