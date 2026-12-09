@@ -69,7 +69,7 @@
           <% if(item.kind==='history'){ %>
             <span class="approval-decision <%= String(item.decision||'').toLowerCase().includes('reject')?'rejected':'approved' %>"><%= item.decision %></span>
           <% } else { %>
-            <span class="approval-role"><%= item.requiredRole %></span>
+            <span class="approval-role"><%= item.canResolveOwnership?'Owner / Manager':item.requiredRole %></span>
           <% } %>
         </header>
 
