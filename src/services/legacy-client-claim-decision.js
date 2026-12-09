@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const { normaliseAccount } = require('./client-claim');
+const {decodeProposal,requiresOwner}=require('./approval-proposal');
 
 const PENDING = new Set(['pending_manager', 'pending_owner']);
 const TERMINAL = new Set(['applied', 'rejected', 'cancelled']);
@@ -17,13 +18,7 @@ function clean(value, max = 500) {
 }
 
 function parseProposal(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid');
-    return parsed;
-  } catch (_) {
-    return null;
-  }
+  return decodeProposal(value);
 }
 
 function extractLegacyClaimRequestId(task) {
@@ -42,8 +37,8 @@ function decisionError(message, statusCode = 409, classification = 'exception') 
 function canDecide(user, request) {
   const role = clean(user?.role, 40).toLowerCase();
   if (role === 'owner') return true;
-  const proposal = parseProposal(request?.proposed_data_json) || {};
-  if (request?.status === 'pending_owner' || request?.required_approval_role === 'owner' || proposal.ownership_conflict) return false;
+  const proposal = parseProposal(request?.proposed_data_json);
+  if (!proposal || requiresOwner(request,proposal)) return false;
   return ['manager', 'admin'].includes(role) && request?.request_type === 'claim_client';
 }
 
@@ -273,6 +268,7 @@ async function decideLegacyClaim(requestIdValue, decisionValue, options = {}, da
     }
     if (!PENDING.has(request.status)) throw decisionError('This claim is not awaiting a decision.');
     const proposal = parseProposal(request.proposed_data_json);
+    if (!proposal) throw decisionError('The stored claim details are invalid. No decision was made.');
     const [[claimant]] = await conn.execute(`SELECT id,full_name,is_active FROM staff_users WHERE id=:id FOR UPDATE`, { id: request.requested_by });
     if (!claimant || Number(claimant.is_active) !== 1) throw decisionError('The claimant is missing or inactive.');
     const scope = await loadLockedScope(conn, request, proposal || {});
@@ -349,7 +345,7 @@ async function decorateLegacyClaimTasks(tasks, user, database = db) {
     const pending = request && PENDING.has(request.status);
     return { ...task, legacyClaim: request ? {
       requestId: id, status: request.status, pending, canDecide: pending && canDecide(user, request),
-      ownerOnly: request.status === 'pending_owner' || request.required_approval_role === 'owner',
+      ownerOnly: requiresOwner(request,parseProposal(request.proposed_data_json)),
       openUrl: `/clients/assignment-centre?view=pending&focus_request=${id}`
     } : null };
   });
