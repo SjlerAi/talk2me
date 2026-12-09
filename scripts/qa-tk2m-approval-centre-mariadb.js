@@ -1,0 +1,179 @@
+'use strict';
+// Real route handlers, disposable MariaDB, synthetic rows only.
+// Test native mysql2 JSON objects as well as MariaDB text and Buffer results.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const Module=require('node:module');
+const mysql=require('mysql2/promise');
+const ejs=require('ejs');
+const {decodeProposal,ownershipConflict,requiresOwner}=require('../src/services/approval-proposal');
+const DB='tk2m_approval_centre_qa';
+const owner={id:1,role:'owner',full_name:'Synthetic Owner'};
+const manager={id:2,role:'manager',full_name:'Synthetic Manager'};
+const staff={id:3,role:'staff',full_name:'Synthetic Staff'};
+const claimant={id:4,role:'staff',full_name:'Synthetic Claimant'};
+const old={id:5,role:'staff',full_name:'Synthetic Current Staff'};
+const fixtureSecret='synthetic-ci-only-not-a-production-secret';
+const sqlFile=name=>fs.readFileSync(path.join(__dirname,'..',name),'utf8');
+function route(router,method,pattern){
+  const layer=router.stack.find(x=>x.route?.path===pattern&&x.route.methods[method]);
+  assert.ok(layer,'Missing actual '+method+' '+pattern);
+  return layer.route.stack.at(-1).handle;
+}
+async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
+  const reply={status:200};
+  const req={params:{id:String(id)},body,query,session:{user},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
+  const res={locals:{basePath:''},status(n){reply.status=n;return this;},
+    render(view,locals){reply.view=view;reply.locals=locals;return this;},
+    redirect(url){reply.status=302;reply.redirect=url;return this;},
+    sendStatus(n){reply.status=n;return this;},
+    json(data){reply.data=data;return this;}};
+  await handler(req,res,e=>{if(e)throw e;throw Error('Unexpected next');});
+  return reply;
+}
+async function run(){
+  if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!==fixtureSecret||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('Disposable CI database only');
+  const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:fixtureSecret,multipleStatements:true};
+  const root=await mysql.createConnection(config);
+  try{await root.query('CREATE DATABASE '+DB+' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');}finally{await root.end();}
+  const fixture=mysql.createPool({...config,database:DB,connectionLimit:2});
+  const pool=mysql.createPool({...config,database:DB,namedPlaceholders:true,connectionLimit:5});
+  let shape='object',failAudit=false,failTaskComment=false;
+  function transform(result){
+    if(!Array.isArray(result[0]))return result;
+    for(const row of result[0]){
+      if(row.proposed_data_json==null||typeof row.proposed_data_json!=='string')continue;
+      if(shape==='buffer')row.proposed_data_json=Buffer.from(row.proposed_data_json);
+      else if(shape==='object'){try{row.proposed_data_json=JSON.parse(row.proposed_data_json);}catch(_){}}
+    }
+    return result;
+  }
+  function wrap(conn){
+    return {
+      beginTransaction:()=>conn.beginTransaction(),commit:()=>conn.commit(),rollback:()=>conn.rollback(),release:()=>conn.release(),
+      async execute(sql,params){
+        if(failAudit&&sql.includes('INSERT INTO audit_log'))throw Error('synthetic audit failure');
+        if(failTaskComment&&sql.includes('INSERT INTO staff_task_comments'))throw Error('synthetic comment failure');
+        return transform(await conn.execute(sql,params));
+      },
+      async query(sql,params){return transform(await conn.query(sql,params));}
+    };
+  }
+  const db={query:async(...args)=>transform(await pool.query(...args)),execute:async(...args)=>transform(await pool.execute(...args)),
+    getConnection:async()=>wrap(await pool.getConnection())};
+  try{
+    const [[identity]]=await fixture.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,DB);assert.match(identity.version,/MariaDB/i);
+    await fixture.query(`
+      CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT NOT NULL) ENGINE=InnoDB;
+      CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(80),client_name VARCHAR(100),cell_number VARCHAR(30),email VARCHAR(120),city_town VARCHAR(80),is_active TINYINT NOT NULL,account_authority_status VARCHAR(20),lifecycle_status VARCHAR(20),line_status VARCHAR(20),main_contact_name VARCHAR(80)) ENGINE=InnoDB;
+      CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),account_number_normalised VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,assignment_confirmed_at DATETIME) ENGINE=InnoDB;
+      CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY(client_id,assigned_staff_id)) ENGINE=InnoDB;
+      CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),linked_mobile_account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+      CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
+      CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+      INSERT INTO staff_users VALUES(1,'Synthetic Owner','owner',1),(2,'Synthetic Manager','manager',1),(3,'Synthetic Staff','staff',1),(4,'Synthetic Claimant','staff',1),(5,'Synthetic Current Staff','staff',1);
+      INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(1,1,'QA-ONE','Synthetic Line One',1,'client','active'),(2,1,'QA-ONE','Synthetic Line Two',1,'client','active'),(3,2,'QA-TWO','Synthetic Unrelated',1,'client','active');
+      INSERT INTO customer_accounts VALUES(1,'QA-ONE','QA-ONE',5,1,NULL),(2,'QA-TWO','QA-TWO',5,1,NULL);
+      INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(1,'QA-ONE',5,1,1),(2,'QA-ONE',5,1,1),(3,'QA-TWO',5,1,1);
+      INSERT INTO fixed_accounts(id,account_number,linked_mobile_account_number,assigned_staff_id) VALUES(1,'QA-ONE','QA-ONE',5),(2,'QA-TWO','QA-TWO',5);
+    `);
+    await fixture.query(sqlFile('migrations/014_staff_tasks_notifications.sql'));
+    const audit=sqlFile('migrations/019_v3_approvals_permissions_audit.sql');
+    await fixture.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
+    const proposal=JSON.stringify({ownership_conflict:true,assigned_staff_id:4,linked_client_ids:[1,2],linked_line_count:2,scope:'account'});
+    for(const id of [1,2,3,4,5,6,7,8]){
+      const value=id===6?'not-json':id===7?'{"ownership_conflict":false}':proposal;
+      await fixture.execute("INSERT INTO data_change_requests(id,request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) VALUES(?,'claim_client','clients',1,1,'QA-ONE',?,'Synthetic reason',?,'owner','pending_owner',4)",[id,'Synthetic claim '+id,value]);
+    }
+    // Load actual routers with the isolated pool. Authentication remains the
+    // application middleware in production; these direct route invocations
+    // supply only the authenticated synthetic identity.
+    const original=Module._load;
+    Module._load=function(request,parent,isMain){
+      if(request==='../config/db'&&parent?.filename?.includes(path.sep+'src'+path.sep))return db;
+      if(request==='../middleware/auth'&&parent?.filename?.includes(path.sep+'src'+path.sep))return {requireAuth:()=>{}};
+      return original.apply(this,arguments);
+    };
+    let ar,cr,tr;
+    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');}finally{Module._load=original;}
+    const get=route(ar,'get','/approvals'),decide=route(cr,'post','/client-claims/:id/owner-decision');
+    const accept=route(tr,'post','/tasks/:id/accept'),sendBack=route(tr,'post','/tasks/:id/return');
+    const status=async id=>(await fixture.execute('SELECT status FROM data_change_requests WHERE id=?',[id]))[0][0].status;
+    const assignments=async()=>(await fixture.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 ORDER BY client_id'))[0].map(r=>[Number(r.client_id),Number(r.assigned_staff_id)]);
+    const initial=await assignments();
+    for(const value of [proposal,Buffer.from(proposal),JSON.parse(proposal)])assert.ok(ownershipConflict(decodeProposal(value)));
+    assert.equal(decodeProposal('not-json'),null);assert.equal(ownershipConflict(decodeProposal('{"ownership_conflict":false}')),false);
+    assert.ok(requiresOwner({status:'pending_owner'},{}));
+    // First queue read uses already-decoded objects, just as the failing screen did.
+    const queue=await invoke(get,{query:{tab:'client_claims'}});
+    const card=queue.locals.items.find(x=>x.id===1);
+    assert.equal(card.actionUrl,'/client-claims/1/owner-decision');assert.equal(card.ownershipConflict,true);assert.equal(card.canReview,true);
+    assert.equal(queue.locals.items.find(x=>x.id===6).canReview,false);
+    const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner,appVersion:'synthetic-ci'});
+    assert.match(html,/action="\/client-claims\/1\/owner-decision"/);assert.match(html,/Keep current assignment/);
+    const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
+    assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
+    assert.equal((await invoke(decide,{id:1,user:manager,body:{decision:'reject'}})).status,403);
+    assert.equal((await invoke(decide,{id:1,user:staff,body:{decision:'approve'}})).status,403);
+    assert.equal(await status(1),'pending_owner');
+    for(const [id,representation] of [[1,'object'],[2,'buffer'],[3,'text']]){
+      shape=representation;
+      const result=await invoke(decide,{id,body:{decision:'reject',comment:'Keep existing assignment'}});
+      assert.equal(result.status,302);assert.equal(await status(id),'rejected');
+      assert.deepEqual(await assignments(),initial);
+    }
+    shape='object';
+    assert.equal((await invoke(decide,{id:6,body:{decision:'approve'}})).status,409);
+    assert.equal((await invoke(decide,{id:7,body:{decision:'approve'}})).status,409);
+    failAudit=true;
+    assert.equal((await invoke(decide,{id:4,body:{decision:'reject'}})).status,409);
+    failAudit=false;assert.equal(await status(4),'pending_owner');assert.deepEqual(await assignments(),initial);
+    // Approve an actual two-line ownership conflict, preserve unrelated account.
+    assert.equal((await invoke(decide,{id:5,body:{decision:'approve',comment:'Synthetic reassignment'}})).status,302);
+    assert.equal(await status(5),'applied');
+    assert.deepEqual(await assignments(),[[1,4],[2,4],[3,5]]);
+    assert.equal((await invoke(decide,{id:5,body:{decision:'approve'}})).status,409);
+    const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
+    assert.equal(Number(claimAudit.n),4);
+    // First accept request initializes the existing workflow tables and refuses
+    // an absent task. No production DDL or data is involved.
+    assert.equal((await invoke(accept,{id:99999})).status,404);
+    const createTask=async(title,completed=true)=>{
+      const [r]=await fixture.execute("INSERT INTO staff_tasks(type,title,message,priority,status,assigned_to,created_by,completion_note) VALUES('task',?,'Synthetic work','normal',?,3,2,'Synthetic completed note')",[title,completed?'completed':'in_progress']);
+      const id=r.insertId;
+      await fixture.execute('INSERT INTO staff_task_workflow(task_id,workflow_state) VALUES(?,?)',[id,completed?'awaiting_sender_ack':'active']);
+      await fixture.execute("INSERT INTO staff_task_notifications(task_id,recipient_staff_id,event_type,notification_text,action_required) VALUES(?,2,'completed','Synthetic acceptance needed',1)",[id]);return id;
+    };
+    const task=await createTask('Synthetic completed task'),notReady=await createTask('Synthetic unfinished task',false),returned=await createTask('Synthetic return'),rollback=await createTask('Synthetic rollback');
+    const state=async id=>(await fixture.execute('SELECT t.status,w.workflow_state,t.completion_note FROM staff_tasks t JOIN staff_task_workflow w ON w.task_id=t.id WHERE t.id=?',[id]))[0][0];
+    assert.equal((await invoke(accept,{id:task,user:staff})).status,403);
+    assert.equal((await invoke(accept,{id:notReady,user:manager})).status,409);
+    failTaskComment=true;
+    await assert.rejects(()=>invoke(accept,{id:rollback,user:manager}),/synthetic comment failure/);
+    failTaskComment=false;assert.equal((await state(rollback)).workflow_state,'awaiting_sender_ack');
+    const results=await Promise.all([invoke(accept,{id:task,user:manager}),invoke(accept,{id:task,user:owner})]);
+    assert.ok(results.every(x=>x.status===302));assert.equal((await state(task)).workflow_state,'accepted');
+    assert.equal((await state(task)).completion_note,'Synthetic completed note');
+    const [[notes]]=await fixture.execute("SELECT COUNT(*) n FROM staff_task_comments WHERE task_id=? AND comment='Task accepted and archived'",[task]);assert.equal(Number(notes.n),1);
+    assert.equal((await invoke(sendBack,{id:task,user:owner,body:{reason:'Stale action'}})).status,409);
+    assert.equal((await invoke(sendBack,{id:returned,user:manager,body:{reason:'More work'}})).status,302);
+    assert.equal((await state(returned)).workflow_state,'returned');
+    assert.equal((await invoke(accept,{id:returned,user:owner})).status,409);
+    // Upgrade worklists may not be accepted if any line is unfinished.
+    await fixture.query('CREATE TABLE tk2m_upgrade_worklists(id BIGINT PRIMARY KEY,task_id BIGINT); CREATE TABLE tk2m_upgrade_worklist_items(id BIGINT PRIMARY KEY,worklist_id BIGINT,status VARCHAR(30))');
+    const upgrade=await createTask(require('../src/services/tk2m-upgrade-worklists').PREFIX+'synthetic');
+    await fixture.execute('INSERT INTO tk2m_upgrade_worklists VALUES(1,?)',[upgrade]);await fixture.query("INSERT INTO tk2m_upgrade_worklist_items VALUES(1,1,'pending')");
+    assert.equal((await invoke(accept,{id:upgrade,user:owner})).status,409);
+    assert.equal((await invoke(sendBack,{id:upgrade,user:owner,body:{reason:'No'}})).status,409);
+    await fixture.query("UPDATE tk2m_upgrade_worklist_items SET status='upgraded' WHERE id=1");
+    assert.equal((await invoke(accept,{id:upgrade,user:owner})).status,302);
+    const history=await invoke(get,{query:{tab:'history'}});
+    assert.ok(history.locals.items.some(x=>x.id==='change-1'));
+    assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));
+    const finalQueue=await invoke(get,{query:{tab:'all'}});
+    assert.ok(!finalQueue.locals.items.some(x=>x.kind==='task'&&x.id===task));
+    console.log('TK2M_APPROVAL_CENTRE_REAL_MARIADB_PASS: decoded JSON/text/Buffer, actual queue and owner approve/keep, roles, atomic audit rollback, all linked lines, task accept/archive/return, duplicate/stale denial and protected upgrade worklists.');
+  }finally{await fixture.end();await pool.end();}
+}
+run().catch(e=>{console.error(e);process.exitCode=1});

@@ -85,6 +85,7 @@
    strip.append(node('small','',state));
    const actions=node('div','tk2m-unified-entry-actions');
    if(item.kind==='task'){
+     if(item.worklistTask)actions.append(actionButton('Open CRM worklist','open-worklist',item));
      if(item.direction==='received'){
        if(item.status!=='completed'&&!item.acknowledged)actions.append(actionButton('Received','receipt',item));
        if(item.canComplete)actions.append(actionButton('Done','complete',item));
@@ -139,6 +140,7 @@
  }
  async function act(type,item,button){
    if(busy)return;
+   if(type==='open-worklist'){if(item.direction==='received'&&window.Talk2MeMyDayUpgrades?.open){if(window.Talk2MeMyDayUpgrades.open({worklist:item.worklistId}))close();}else window.location.assign(base+'/upgrade-worklists/task/'+Number(item.id));return;}
    if(type==='legacy'||type==='reply'){
      const el=button.closest('.tk2m-unified-entry');
      const form=el?.querySelector('.tk2m-unified-inline-reply');
@@ -184,6 +186,8 @@
      const data=await api('/api/tk2m/communications/myday'+(activeScope==='team'?'?scope=team':''));
      // A draft may have opened after the request started. Never replace it.
      if(hasOpenReply())return;
+     const focused=focus?[...(data.today||[]),...(data.outstanding||[])].find(i=>i.kind==='task'&&Number(i.id)===focus):null;
+     if(focused?.worklistTask&&focused.direction==='received'){if(window.Talk2MeMyDayUpgrades?.open){if(window.Talk2MeMyDayUpgrades.open({worklist:focused.worklistId}))close();}else window.location.assign(base+'/upgrade-worklists/task/'+focus);return;}
      lastItems=Array.isArray(data[activeView])?data[activeView]:[];
      list.replaceChildren();
      for(const item of lastItems)list.appendChild(entry(item));

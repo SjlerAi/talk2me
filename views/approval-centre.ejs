@@ -85,7 +85,7 @@
             <% if(item.openUrl){ %><a class="btn" href="<%= item.openUrl %>">Open related record</a><% } %>
           </div>
 
-          <% if(item.kind==='change'&&(!item.ownershipConflict||currentUser.role==='owner')){ %>
+          <% if(item.kind==='change'&&item.canReview){ %>
             <form method="post" action="<%= item.actionUrl %>" class="approval-decision-form" data-approval-action data-return-tab="<%= item.category %>">
               <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
               <% if(item.needsAccountNumber){ %>
@@ -106,19 +106,19 @@
                 <button class="btn danger" type="submit" name="decision" value="reject" formnovalidate><%= item.ownershipConflict?'Keep current assignment':'Reject' %></button>
               </div>
             </form>
-          <% } else if(item.kind==='change'&&item.ownershipConflict){ %>
-            <strong class="approval-role">Owner decision required</strong>
+          <% } else if(item.kind==='change'){ %>
+            <strong class="approval-role"><%= item.invalidProposal?'Stored request details require review — no decision available':'Owner decision required' %></strong>
           <% } else if(item.kind==='task'){ %>
             <div class="approval-task-actions">
               <form method="post" action="<%= item.acceptUrl %>" data-approval-action data-return-tab="tasks">
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <button class="btn primary" type="submit">Accept & Archive</button>
               </form>
-              <form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
+              <% if(item.returnUrl){ %><form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <input name="reason" placeholder="What still needs to be completed?" required>
                 <button class="btn danger" type="submit">Return for More Work</button>
-              </form>
+              </form><% }else{ %><small>Verified contract changes cannot be returned as a generic task. Review the recorded line outcomes.</small><% } %>
             </div>
           <% } %>
         </footer>

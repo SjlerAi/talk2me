@@ -40,8 +40,9 @@
 
   document.addEventListener('submit', async event => {
     const form = event.target.closest('form[data-approval-action]');
-    if (!form || busy) return;
+    if (!form) return;
     event.preventDefault();
+    if (busy) return;
 
     const submitter = event.submitter;
     const params = new URLSearchParams();
@@ -68,12 +69,20 @@
       });
 
       if (!response.ok) throw new Error(await responseError(response));
+      const type=String(response.headers.get('content-type')||'');
+      if (type.includes('application/json')) {
+        const data=await response.json();
+        if (data.ok===false || data.result?.status==='conflict') throw new Error(data.result?.message||data.message||'The request is still awaiting owner resolution.');
+      }
+      if (response.redirected && new URL(response.url).pathname.split('/').includes('login')) throw new Error('Your session expired. Sign in and try again.');
 
       notifyParent();
       const next = new URL(`${basePath}/approvals`, window.location.origin);
       next.searchParams.set('tab', form.dataset.returnTab || 'all');
       next.searchParams.set('updated', '1');
-      if (new URLSearchParams(window.location.search).get('panel') === '1') next.searchParams.set('panel', '1');
+      const current = new URLSearchParams(window.location.search);
+      if (current.get('panel') === '1') next.searchParams.set('panel', '1');
+      if (current.get('q')) next.searchParams.set('q', current.get('q'));
       window.location.assign(next.href);
     } catch (error) {
       busy = false;

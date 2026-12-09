@@ -2,6 +2,7 @@
 
 // Popup receipt != read receipt != task completion.
 const {getArchiveCutoffs}=require('./tk2m-communications-archive');
+const {taskWorklistId}=require('./tk2m-upgrade-worklists');
 // Only work created within the last two rolling days may interrupt staff.
 // Older records remain in history/audit, but are excluded from everyday work screens.
 const RECENT_ALERT_DAYS = 2;
@@ -36,8 +37,9 @@ function composeAlerts(userId, chatRows = [], taskRows = [], updateRows = []) {
   for (const t of taskRows) {
     alerts.push({
       kind:'task', id:Number(t.id), taskId:Number(t.id),
+      ...(positiveId(t.upgrade_worklist_id)?{worklistId:positiveId(t.upgrade_worklist_id)}:{}),
       sender:String(t.sender_name || 'Colleague'),
-      title:t.type === 'notification' ? 'New message' : 'New task',
+      title:positiveId(t.upgrade_worklist_id)?'New upgrade worklist':t.type === 'notification' ? 'New message' : 'New task',
       preview:String(t.message || t.title || '').slice(0,350),
       createdAt:t.created_at,
       priority:['urgent','high'].includes(t.priority) ? t.priority : 'normal'
@@ -117,9 +119,12 @@ async function pendingAlerts(db, userId) {
         -- A new task has its own red alert; suppress the redundant
         -- 'assigned' workflow event so staff do not get two pop-ups.
         AND n.event_type<>'assigned'
+        AND n.event_type<>'upgrade_worklist'
         AND n.is_read=0 AND a.id IS NULL
       ORDER BY n.created_at DESC,n.id DESC LIMIT 20`, {staffId,archivedWorkflowId:archive.workflowId}
   );
+  // Confirm the task's actual worklist mapping; a title alone is not authority.
+  for(const task of taskRows)if(String(task.title||'').startsWith('Upgrade worklist — '))task.upgrade_worklist_id=await taskWorklistId(db,task);
   return composeAlerts(staffId, chatRows, taskRows, updateRows);
 }
 

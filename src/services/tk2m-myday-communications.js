@@ -4,6 +4,7 @@
 // Original CRM records are never deleted, auto-completed, or moved.
 const {positiveId}=require('./tk2m-staff-attention');
 const {getArchiveCutoffs}=require('./tk2m-communications-archive');
+const {taskWorklistId}=require('./tk2m-upgrade-worklists');
 const {saClock}=require('./tk2m-communications-brief');
 const CUTOVER_DAY='2026-11-17';
 const ACTIVE_STATES="t.status IN ('unread','seen','in_progress')";
@@ -16,7 +17,7 @@ const TASK_COLUMNS=`SELECT t.id,t.title,t.message,t.created_at,t.status,
  JOIN staff_users recipient ON recipient.id=t.assigned_to
  LEFT JOIN staff_attention_acknowledgments ack ON
    ack.staff_id=t.assigned_to AND ack.source_kind='task' AND ack.source_id=t.id`;
-function taskItem(t,staffId,isManagementTeam){
+function taskItem(t,staffId,isManagementTeam,worklistId){
  const assignedTo=Number(t.assigned_to),createdBy=Number(t.created_by);
  return {
   kind:'task',id:Number(t.id),createdAt:t.created_at,
@@ -25,8 +26,9 @@ function taskItem(t,staffId,isManagementTeam){
   assignedTo,createdBy,subject:str(t.title,170),
   text:str(t.message||t.title),acknowledged:Boolean(t.receipt_at),
   acknowledgedAt:t.receipt_at||null,status:str(t.status,30),
-  canComplete:(assignedTo===staffId||isManagementTeam) && ['unread','seen','in_progress'].includes(String(t.status)),
-  completeOnBehalf:isManagementTeam && assignedTo!==staffId &&
+  worklistTask:Boolean(worklistId),worklistId:worklistId||null,
+  canComplete:!worklistId&&(assignedTo===staffId||isManagementTeam) && ['unread','seen','in_progress'].includes(String(t.status)),
+  completeOnBehalf:!worklistId&&isManagementTeam && assignedTo!==staffId &&
     ['unread','seen','in_progress'].includes(String(t.status)),
   canReply:true
  };
@@ -94,9 +96,11 @@ async function myDayCommunications(db,viewer,options={}){
  // Live work gets the first three headline slots; completed items remain
  // available in Today's history via the left/right arrows.
  const prioritizeActive=(a,b)=>(a.status==='completed'?1:0)-(b.status==='completed'?1:0)||byCreated(a,b);
- const todayItems=[...currentTasks.map(t=>taskItem(t,staffId,isTeam)),...chats]
+ const worklists=new Map();
+ for(const t of [...currentTasks,...carryTasks])if(!worklists.has(Number(t.id)))worklists.set(Number(t.id),await taskWorklistId(db,t));
+ const todayItems=[...currentTasks.map(t=>taskItem(t,staffId,isTeam,worklists.get(Number(t.id)))),...chats]
    .sort(prioritizeActive).slice(0,150);
- const outstanding=carryTasks.map(t=>taskItem(t,staffId,isTeam));
+ const outstanding=carryTasks.map(t=>taskItem(t,staffId,isTeam,worklists.get(Number(t.id))));
  return {ok:true,day:today,scope:isTeam?'team':'mine',cutover:CUTOVER_DAY,
    today:todayItems,outstanding,
    counts:{today:todayItems.length,outstanding:Number(total?.total||0)}};

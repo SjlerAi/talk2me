@@ -1,5 +1,6 @@
 const express = require('express');
 const db = require('../config/db');
+const {taskWorklistId}=require('../services/tk2m-upgrade-worklists');
 const { requireAuth } = require('../middleware/auth');
 const multer = require('multer');
 const fs = require('fs');
@@ -838,6 +839,7 @@ router.get('/api/uat/tasks/:id', requireAuth, async (req, res, next) => {
     const [attachments] = await db.execute(`SELECT a.id,a.task_id,a.comment_id,a.uploaded_by,a.original_name,a.mime_type,a.file_bytes,a.created_at,s.full_name uploaded_by_name
       FROM staff_task_attachments a JOIN staff_users s ON s.id=a.uploaded_by
       WHERE a.task_id=:taskId ORDER BY a.created_at ASC,a.id ASC`, { taskId });
+    const upgradeList=await taskWorklistId(db,task);
     const waitingApproval = task.status === 'completed' && task.workflow_state === 'awaiting_sender_ack';
     const archived = task.status === 'cancelled' || (task.status === 'completed' && task.workflow_state === 'accepted');
     await trackEvent({
@@ -847,6 +849,7 @@ router.get('/api/uat/tasks/:id', requireAuth, async (req, res, next) => {
     res.json({
       ok: true,
       task,
+      upgradeWorklistUrl:upgradeList?res.locals.basePath+'/upgrade-worklists/'+upgradeList:null,
       comments,
       attachments: attachments.map(item => ({
         id: item.id,
@@ -861,9 +864,11 @@ router.get('/api/uat/tasks/:id', requireAuth, async (req, res, next) => {
         url: `${res.locals.basePath}/api/uat/tasks/${taskId}/attachments/${item.id}`
       })),
       permissions: {
-        canUpdate: (isManager || assignee) && !waitingApproval && !archived,
-        canReschedule: (isManager || assignee || creator) && !waitingApproval && !archived,
+        canUpdate: !upgradeList && (isManager || assignee) && !waitingApproval && !archived,
+        canReschedule: !upgradeList && (isManager || assignee || creator) && !waitingApproval && !archived,
         canApprove: (isManager || creator) && waitingApproval,
+        canReturn: !upgradeList && (isManager || creator) && waitingApproval,
+        openWorklistDirect:Boolean(upgradeList&&assignee),
         canComment: isManager || assignee || creator
       }
     });
@@ -1071,6 +1076,7 @@ router.post('/api/uat/tasks/:id/status', requireAuth, async (req, res, next) => 
     const userId = Number(req.session.user.id);
     const isManager = management(req.session.user);
     if (!isManager && Number(task.assigned_to) !== userId) return res.sendStatus(403);
+    if(await taskWorklistId(db,task))return res.status(409).json({ok:false,error:'Record each outcome in the CRM upgrade worklist; generic task completion is disabled.'});
     const status = String(req.body.status || '');
     if (!['seen','in_progress','completed','cancelled'].includes(status) || (status === 'cancelled' && !isManager)) return res.status(400).json({ ok: false, error: 'That task status is not available.' });
     const completionNote = clean(req.body.completion_note, 4000);
@@ -1118,6 +1124,7 @@ router.post('/api/uat/tasks/:id/reschedule', requireAuth, async (req, res, next)
     const waitingApproval = task.status === 'completed' && task.workflow_state === 'awaiting_sender_ack';
     const archived = task.status === 'cancelled' || (task.status === 'completed' && task.workflow_state === 'accepted');
     if ((!isManager && !assignee && !creator) || waitingApproval || archived) return res.sendStatus(403);
+    if(await taskWorklistId(db,task))return res.status(409).json({ok:false,error:'Record follow-up dates on the individual upgrade lines.'});
 
     const dueAt = sqlDateTime(req.body.due_at);
     const reason = clean(req.body.reason, 2000);
@@ -1200,6 +1207,12 @@ router.post('/api/uat/tasks/:id/decision', requireAuth, async (req, res, next) =
     if (!management(req.session.user) && Number(task.created_by) !== userId) return res.sendStatus(403);
     if (task.status !== 'completed' || task.workflow_state !== 'awaiting_sender_ack') return res.status(400).json({ ok: false, error: 'This task is not waiting for approval.' });
     const action = String(req.body.action || '');
+    const upgradeList=await taskWorklistId(db,task);
+    if(upgradeList){
+      if(action!=='accept')return res.status(409).json({ok:false,error:'Verified upgrade contracts cannot be reopened through generic task controls.'});
+      const [[pending]]=await db.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[upgradeList]);
+      if(Number(pending.n)!==0)return res.status(409).json({ok:false,error:'Individual upgrade lines are still outstanding.'});
+    }
     if (action === 'accept') {
       await db.execute(`UPDATE staff_task_workflow SET workflow_state='accepted',acknowledged_by=:userId,acknowledged_at=NOW(),return_reason=NULL WHERE task_id=:taskId`, { taskId, userId });
       await db.execute(`UPDATE staff_task_notifications SET resolved_at=NOW(),is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id=:taskId AND recipient_staff_id=:userId AND action_required=1 AND resolved_at IS NULL`, { taskId, userId });

@@ -4,6 +4,7 @@ const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
 const { bulkClaimClients } = require('../services/bulk-client-claim');
+const { decodeProposal, ownershipConflict } = require('../services/approval-proposal');
 
 const router = express.Router();
 const MANAGEMENT_ROLES = ['owner', 'admin', 'manager'];
@@ -57,7 +58,8 @@ function selectMainRecord(rows) {
 
 function requestDetails(row) {
   try {
-    const proposed = JSON.parse(row.proposed_data_json || '{}');
+    const proposed = decodeProposal(row.proposed_data_json);
+    if (!proposed) throw new Error('Malformed proposal');
     return {
       ...row,
       linked_line_count: Number(proposed.linked_line_count || 1),
@@ -69,12 +71,7 @@ function requestDetails(row) {
 }
 
 function parseProposal(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (_) {
-    return {};
-  }
+  return decodeProposal(value) || {};
 }
 
 async function loadAccountGroups() {
@@ -382,6 +379,15 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
   }
 });
 
+// Record the decision in the same transaction as the request and assignment.
+async function auditOwnerDecision(conn,req,{actionType,entityType,entityId,description,after}){
+  await conn.execute(`INSERT INTO audit_log
+    (staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent)
+    VALUES (:staffId,:actionType,:entityType,:entityId,:description,NULL,:afterJson,:ip,:userAgent)`,
+    {staffId:req.session.user.id,actionType,entityType,entityId,description:clean(description,500),
+      afterJson:JSON.stringify(after),ip:clean(req.ip,64),userAgent:clean(req.headers['user-agent'],255)});
+}
+
 // Existing owner-only reassignment mechanism. Ordinary legacy claim decisions use
 // legacy-client-claim-decisions.js and can never overwrite trusted ownership.
 router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, next) => {
@@ -396,11 +402,12 @@ router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, n
     const [[request]] = await conn.execute(`SELECT * FROM data_change_requests
       WHERE id=:requestId AND request_type='claim_client' FOR UPDATE`, { requestId });
     if (!request || !['pending_manager', 'pending_owner'].includes(request.status)) throw new Error('This claim request has already been reviewed.');
-    const proposedRequest = parseProposal(request.proposed_data_json);
-    if (!proposedRequest.ownership_conflict) {
+    const proposedRequest = decodeProposal(request.proposed_data_json);
+    if (!proposedRequest) throw new Error('The stored claim details are invalid. No decision was made.');
+    if (!ownershipConflict(proposedRequest)) {
       throw new Error('This route is only for owner resolution of an ownership conflict.');
     }
-    if (proposedRequest.ownership_conflict && String(req.session.user.role || '').toLowerCase() !== 'owner') {
+    if (String(req.session.user.role || '').toLowerCase() !== 'owner') {
       await conn.rollback();
       return res.status(403).render('error', { title: 'Owner decision required', message: 'Only an owner can resolve a client ownership conflict.' });
     }
@@ -421,8 +428,8 @@ router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, n
         createdBy: req.session.user.id,
         clientId: request.client_id
       });
+      await auditOwnerDecision(conn,req, { actionType: proposedRequest.ownership_conflict ? 'client_claim_conflict_resolved' : 'client_claim_rejected', entityType: 'data_change_requests', entityId: requestId, description: proposedRequest.ownership_conflict ? 'Ownership conflict resolved by keeping the current assignment' : 'Client account claim rejected', after: { comment, decision: 'keep_current_assignment', ...proposedRequest } });
       await conn.commit();
-      await audit(req, { actionType: proposedRequest.ownership_conflict ? 'client_claim_conflict_resolved' : 'client_claim_rejected', entityType: 'data_change_requests', entityId: requestId, description: proposedRequest.ownership_conflict ? 'Ownership conflict resolved by keeping the current assignment' : 'Client account claim rejected', after: { comment, decision: 'keep_current_assignment', ...proposedRequest } });
       return res.redirect(`${res.locals.basePath}/clients/assignment-centre?view=pending&reviewed=rejected${panelSuffix(req, '&')}`);
     }
 
@@ -525,8 +532,7 @@ router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, n
       clientId: mainClient.id
     });
 
-    await conn.commit();
-    await audit(req, {
+    await auditOwnerDecision(conn,req, {
       actionType: proposedRequest.ownership_conflict ? 'client_claim_conflict_resolved' : 'client_claim_approved',
       entityType: 'clients',
       entityId: mainClient.id,
@@ -544,6 +550,7 @@ router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, n
         decision: proposedRequest.ownership_conflict ? 'reassign_to_claimant' : 'apply_legacy_claim'
       }
     });
+    await conn.commit();
     res.redirect(`${res.locals.basePath}/clients/assignment-centre?view=pending&reviewed=approved${panelSuffix(req, '&')}`);
   } catch (error) {
     await conn.rollback();

@@ -166,7 +166,7 @@ async function routeCase(user,query) {
   const ejs=require('ejs');
   const template=fs.readFileSync(path.join(__dirname,'../views/clients-admin.ejs'),'utf8');
   ejs.compile(template,{filename:path.join(__dirname,'../views/clients-admin.ejs')});
-  const html=ejs.render(template,{
+  const fixture={
     basePath:'/talk2me',currentUser:{id:100,role:'owner'},
     q:'',view:'all',saved:false,
     clients:[{id:7,client_name:'Example Customer',account_number:'AC1',cell_number:'0801234567',
@@ -179,7 +179,15 @@ async function routeCase(user,query) {
     filters:normal({upgrade_month:'2026-10',work:'upgrades'}),attention:parseAttention({},ANCHOR),total:1,
     page:1,pageCount:1,pageSize:50,firstRecord:1,lastRecord:1,
     queryStringFor:extra=>new URLSearchParams({view:'all',scope:'staff',staff_id:'7',upgrade_month:'2026-10',...extra}).toString()
-  });
+  };
+  const html=ejs.render(template,fixture);
+  const row={...fixture.clients[0],account_number:null,account_id:null,lifecycle_status:'prospect',lead_status:'new',is_active:1,next_upgrade_date:null,previous_upgrade_date:null,archiveProtection:'',assigned_staff_id:7};
+  const render=(role,client,view='prospects')=>ejs.render(template,{...fixture,currentUser:{id:7,role},clients:[client],view});
+  const manager=render('manager',row);assert.match(manager,/value="won_sale"/);assert.match(manager,/Archive prospect<\/summary>/);assert.match(manager,/name="reason" required/);
+  const unassigned=render('manager',{...row,assigned_staff_id:null});assert.doesNotMatch(unassigned,/value="won_sale"/);assert.match(unassigned,/Assign staff before confirming sale/);
+  const protectedRow=render('manager',{...row,account_number:'QA123',archiveProtection:'Linked account — review first'});assert.doesNotMatch(protectedRow,/value="archive"/);assert.match(protectedRow,/Linked account — review first/);
+  const staffRow=render('staff',row);assert.doesNotMatch(staffRow,/value="(?:archive|won_sale|restore)"/);
+  const archived=render('manager',{...row,is_active:0,prospect_archive_action:'prospect_archived'},'archived');assert.match(archived,/value="restore"/);assert.doesNotMatch(archived,/data-assignment-form>/);assert.doesNotMatch(archived,/value="archive"/);
   assert.match(html,/Example Customer/);
   assert.match(html,/Account: AC1/);
   assert.match(html,/name="return_filters"/);

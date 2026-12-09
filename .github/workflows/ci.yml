@@ -19,6 +19,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Verify actual Approval Centre browser asset and decision refresh
+        run: node --check public/js/approval-centre.js && node --test scripts/validate-approval-centre-browser.js
       - name: Validate Account Intelligence statement parsing and privacy controls
         run: node scripts/validate-account-intelligence.js && node scripts/validate-account-intelligence-presentation.js && node scripts/validate-account-intelligence-pdf.js && node --check src/routes/account-intelligence.js && node --check src/services/account-intelligence-pdf.js
       - name: Validate management CRM identity correction
@@ -171,6 +173,7 @@ jobs:
           test "$(ai_fixture tk2m_deploy_restore_after_qa)" = "$ai_baseline"
           test "$(identity_fixture tk2m_deploy_restore_after_qa)" = "$identity_baseline"
           echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS 039 040 identity decisions and history'
+
       - name: Exercise exact restricted recovery helper against disposable MariaDB
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
@@ -206,3 +209,33 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-account-intelligence-correction-mariadb.js
+      - name: Prove operational upgrade worklist transaction, roles, replay and backup restoration
+        env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-upgrade-worklists-mariadb.js
+      - name: Prove Approval Centre owner decisions and completed-task archive
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-approval-centre-mariadb.js
+      - name: Prepare isolated Chromium browser driver
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/tk2m-browser-qa" --no-audit --no-fund playwright-core@1.51.1
+          echo "QA_PLAYWRIGHT=$RUNNER_TEMP/tk2m-browser-qa/node_modules/playwright-core" >> "$GITHUB_ENV"
+          echo "QA_CHROME=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+      - name: Prove actual owner to staff CRM upgrade workflow in Chromium
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-upgrade-browser.js
+      - name: Retain synthetic upgrade acceptance screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tk2m-upgrade-workflow-synthetic-screenshots
+          path: qa-upgrade-browser-evidence/
+          if-no-files-found: ignore
+          retention-days: 14

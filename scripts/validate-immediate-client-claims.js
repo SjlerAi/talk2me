@@ -192,7 +192,9 @@ async function run() {
   assert(provisionalService.includes("request_type || '') !== 'assign_account_number'"));
   assert(assignmentRoute.includes('Only an owner can reassign a client while resolving an ownership conflict.'));
   assert(approvalTemplate.includes('Assign to claimant') && approvalTemplate.includes('Keep current assignment'));
-  assert(approvalTemplate.includes("item.ownershipConflict||currentUser.role==='owner'"));
+  assert(approvalTemplate.includes("item.kind==='change'&&item.canReview"));
+  const approvalSource=read('src/routes/approval-centre.js');
+  assert(approvalSource.includes('requiresOwner(row,proposed)') && approvalSource.includes("(!ownerOnly || String(user?.role||'').toLowerCase()==='owner')"));
   assert(indexRoute.includes("router.post('/backoffice/clients/:id/assign', requireAuth, requireRole('owner','manager')"));
   assert(indexRoute.includes("router.post('/backoffice/clients/:id/delete', requireAuth, requireRole('owner')"));
   assert(schemaSql.includes("LOCATE('''claim_client'''") && schemaSql.includes('@t2m_claim_column_type'),
