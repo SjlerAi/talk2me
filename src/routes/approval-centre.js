@@ -93,7 +93,7 @@ async function loadPendingCount(user) {
 async function loadPendingChanges(basePath, user) {
   const [rows] = await db.query(`SELECT r.id,r.request_type,r.entity_type,r.record_id,r.client_id,r.account_number,
       r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,
-      requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,
+      requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
       COALESCE(r.account_number,c.account_number) display_account_number
     FROM data_change_requests r
     LEFT JOIN staff_users requester ON requester.id=r.requested_by
@@ -138,6 +138,7 @@ async function loadPendingChanges(basePath, user) {
         ? `${basePath}/client-claims/${row.id}/${conflict ? 'owner-decision' : 'decision'}`
         : `${basePath}/approvals/${row.id}/decision`,
       ownershipConflict: conflict,
+      ownershipGroup: String(row.display_account_number || proposed.account_number || '').replace(/\s+/g,'').toUpperCase() || ('id:'+(row.client_account_id || (row.request_type==='claim_account'?row.record_id:'client-'+row.client_id))),
       currentAssigneeName: conflict ? (proposed.current_assignee_name || proposed.previous_assignee_name || 'See current account') : null,
       canResolveOwnership: conflict && ['claim_client','claim_account'].includes(row.request_type) && decodeProposal(row.proposed_data_json)!==null && ['owner','manager'].includes(String(user?.role||'').toLowerCase()),
       needsAccountNumber: row.request_type === 'assign_account_number',
@@ -344,6 +345,19 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     if (q) items = items.filter(item => searchable(item).includes(q));
 
     const ownershipReview = tab==='client_claims' && ['owner','manager'].includes(String(req.session.user.role||'').toLowerCase());
+    // One selectable account per canonical account number; retain individual requests in history.
+    if(ownershipReview){
+      const shown=new Map(), grouped=[];
+      for(const item of items){
+        if(!item.canResolveOwnership){grouped.push(item);continue;}
+        const key=item.ownershipGroup||('request:'+item.id);
+        if(shown.has(key))continue;
+        const related=pending.filter(other=>other.canResolveOwnership&&other.ownershipGroup===key);
+        const card={...item,competingCount:related.length,competingClaimants:[...new Set(related.map(other=>other.requestedBy))]};
+        shown.set(key,card);grouped.push(card);
+      }
+      items=grouped;
+    }
     let batchConflictStaff=[];
     if(ownershipReview && items.some(item=>item.canResolveOwnership)){
       [batchConflictStaff]=await db.query("SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id");
