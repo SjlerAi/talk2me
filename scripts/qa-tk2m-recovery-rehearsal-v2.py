@@ -93,7 +93,7 @@ INSERT INTO staff_users VALUES (1);
 db((ROOT / "migrations" / M039).read_text(), SOURCE)
 db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
    + M039 + "','" + H039 + "','fixture');", SOURCE)
-db("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW fixture_customers AS SELECT id,label FROM customer_accounts; "
+db("SET NAMES utf8mb4 COLLATE utf8mb4_general_ci; CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW fixture_customers AS SELECT id,label FROM customer_accounts; "
    "CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW fixture_lines AS "
    "SELECT c.id,l.account_id FROM fixture_customers c JOIN clients l ON c.id=l.account_id;", SOURCE)
 db("CREATE TABLE sentinel(id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO sentinel VALUES (77);", OTHER)
