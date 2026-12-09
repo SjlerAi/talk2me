@@ -1,5 +1,6 @@
 const express = require('express');
 const db = require('../config/db');
+const {taskWorklistId}=require('../services/tk2m-upgrade-worklists');
 const { requireAuth } = require('../middleware/auth');
 const { decorateLegacyClaimTasks } = require('../services/legacy-client-claim-decision');
 const { taskAttachments, getTaskAttachmentDownload } = require('../services/work-dispatch');
@@ -213,7 +214,7 @@ router.post('/tasks/:id/status',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
   try{
     await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id),isManager=management(req.session.user);
-    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);const status=String(req.body.status||'');
+    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);const upgradeList=await taskWorklistId(db,task);if(upgradeList)return res.redirect(res.locals.basePath+'/upgrade-worklists/'+upgradeList);const status=String(req.body.status||'');
     const allowed=isManager?['seen','in_progress','completed','cancelled']:['seen','in_progress','completed'];
     if(!allowed.includes(status))return res.status(400).render('error',{title:'Invalid status',message:'Invalid task status.'});
     const completionNote=text(req.body.completion_note);if(status==='completed'&&task.type==='task'&&!completionNote)return res.status(400).render('error',{title:'Completion note required',message:'Explain what was completed before submitting the task.'});
@@ -239,7 +240,7 @@ router.post('/tasks/:id/status',requireAuth,async(req,res,next)=>{
 router.post('/tasks/:id/accept',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
   try{await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id);
-    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack')return redirectTask(req,res,taskId);
+    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack')return redirectTask(req,res,taskId);const upgradeList=await taskWorklistId(db,task);if(upgradeList){const [[pending]]=await db.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[upgradeList]);if(Number(pending.n)!==0)return res.status(409).render('error',{title:'Outstanding upgrades',message:'The worklist contains unfinished lines.'});}
     await db.execute(`UPDATE staff_task_workflow SET workflow_state='accepted',acknowledged_by=:userId,acknowledged_at=NOW(),return_reason=NULL WHERE task_id=:taskId`,{taskId,userId});await resolveActions(taskId,Number(task.created_by));
     await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`${task.type==='notification'?'Message':'Task'} accepted and archived`});
     await notify({taskId,recipientId:Number(task.assigned_to),actorId:userId,eventType:'accepted',message:`${req.session.user.full_name} accepted “${task.title}”. It is now archived.`});return redirectTask(req,res,taskId)}catch(error){next(error)}
@@ -248,7 +249,7 @@ router.post('/tasks/:id/accept',requireAuth,async(req,res,next)=>{
 router.post('/tasks/:id/return',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
   try{await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id);
-    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);const reason=text(req.body.reason,2000);if(!reason)return res.status(400).render('error',{title:'Reason required',message:'Explain what still needs to be completed.'});
+    if(!management(req.session.user)&&!same(task.created_by,userId))return res.sendStatus(403);if(await taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Use the recorded line outcomes; returning a generic task cannot undo completed contracts.'});const reason=text(req.body.reason,2000);if(!reason)return res.status(400).render('error',{title:'Reason required',message:'Explain what still needs to be completed.'});
     await db.execute(`UPDATE staff_tasks SET status='in_progress',completed_at=NULL,completion_note=NULL WHERE id=:taskId`,{taskId});await workflow(taskId,'returned');
     await db.execute(`UPDATE staff_task_workflow SET workflow_state='returned',returned_by=:userId,returned_at=NOW(),return_reason=:reason,acknowledged_by=NULL,acknowledged_at=NULL WHERE task_id=:taskId`,{taskId,userId,reason});await resolveActions(taskId,Number(task.created_by));
     await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,:comment)`,{taskId,userId,comment:`Returned for more work — ${reason}`});
@@ -283,13 +284,15 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
     if(!isManager&&!assignee&&!creator)return res.status(403).render('error',{title:'Access denied',message:'This item was not sent by you or assigned to you.'});
     if(assignee&&task.status==='unread'){await workflow(taskId);await db.execute(`UPDATE staff_tasks SET status='seen',seen_at=COALESCE(seen_at,NOW()) WHERE id=:taskId`,{taskId});await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,'Opened / seen')`,{taskId,userId});await notify({taskId,recipientId:Number(task.created_by),actorId:userId,eventType:'seen',message:`${task.assigned_name} opened “${task.title}”.`});task=await getTask(taskId)}
     await db.execute(`UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id=:taskId AND recipient_staff_id=:userId AND action_required=0`,{taskId,userId});
+    const upgradeWorklistId=await taskWorklistId(db,task);
+    if(upgradeWorklistId&&assignee)return res.redirect(res.locals.basePath+'/upgrade-worklists/'+upgradeWorklistId);
     const [comments]=await db.execute(`SELECT c.*,s.full_name FROM staff_task_comments c JOIN staff_users s ON s.id=c.staff_id WHERE c.task_id=:taskId ORDER BY c.created_at DESC`,{taskId});
     const waitingApproval=task.status==='completed'&&task.workflow_state==='awaiting_sender_ack',archived=task.status==='cancelled'||(task.status==='completed'&&task.workflow_state==='accepted');
     const canUpdate=(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator)&&waitingApproval;
     const priorityToday=task.my_priority_date&&new Date(task.my_priority_date).toLocaleDateString('en-CA')===new Date().toLocaleDateString('en-CA');
     const [decoratedTask]=await decorateLegacyClaimTasks([{...task,workflow_label:stateLabel(task)}],req.session.user);
     const attachments=await taskAttachments(taskId);
-    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,comments,attachments,management:isManager,isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,legacyClaim:decoratedTask.legacyClaim});
+    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,comments,attachments,management:isManager,isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,upgradeWorklistId,legacyClaim:decoratedTask.legacyClaim});
   }catch(error){next(error)}
 });
 

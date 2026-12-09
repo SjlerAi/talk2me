@@ -70,7 +70,7 @@
     complete.disabled=busy;accept.disabled=busy;returnBtn.disabled=busy;
     complete.hidden=!permissions.canUpdate;
     accept.hidden=!permissions.canApprove;
-    returnBtn.hidden=!permissions.canApprove;
+    returnBtn.hidden=!permissions.canApprove||permissions.canReturn===false;
     send.hidden=!permissions.canComment;
   }
   function close(){
@@ -101,11 +101,13 @@
     send.disabled=true;
     try{
       const data=await api('/api/uat/tasks/'+taskId);
+      if(data.upgradeWorklistUrl&&data.permissions?.openWorklistDirect){window.location.assign(data.upgradeWorklistUrl);return true;}
       selected=data;const task=data.task||{};
       from.textContent='FROM '+String(task.created_by_name||'Colleague');
       heading.textContent='REPLY / COMPLETE';
       title.textContent=String(task.title||'Task');
       message.textContent=String(task.message||'');
+      if(data.upgradeWorklistUrl){const link=document.createElement('a');link.href=data.upgradeWorklistUrl;link.textContent='Open CRM upgrade worklist';link.className='btn primary';message.append(document.createElement('br'),link);}
       meta.textContent='To '+String(task.assigned_name||'Staff')+' · '+String(task.workflow_state||task.status||'open').replace(/_/g,' ');
       const comments=(Array.isArray(data.comments)?data.comments:[]).filter(x=>
         !/^(Task created|Opened \/ seen|Status changed to )/.test(String(x.comment||'')));

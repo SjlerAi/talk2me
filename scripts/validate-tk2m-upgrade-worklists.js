@@ -1,0 +1,83 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const express=require('express');
+const ejs=require('ejs');
+const service=require('../src/services/tk2m-upgrade-worklists');
+const reportService=require('../src/services/tk2m-upgrade-report');
+const today='2026-12-09';
+const manager={id:1,role:'manager'},staff={id:10,role:'staff'},other={id:20,role:'staff'};
+assert.equal(service.manager(manager),true);
+assert.equal(service.manager(staff),false);
+assert.throws(()=>service.validateOutcome({outcome:'completed',note:'yes',revision:1},today),/Choose an outcome/);
+assert.throws(()=>service.validateOutcome({outcome:'upgraded',note:'confirmed',revision:1,actual_upgrade_date:'2026-12-10',term_months:24},today),/actual completed/);
+assert.throws(()=>service.validateOutcome({outcome:'follow_up',note:'call',revision:1,follow_up_date:'2026-12-08'},today),/follow-up date/);
+assert.equal(service.validateOutcome({outcome:'upgraded',note:'confirmed',revision:1,actual_upgrade_date:today,term_months:36},today).actual,today);
+assert.equal(service.validateOutcome({outcome:'no_answer',note:'called',revision:1,actual_upgrade_date:today,term_months:24},today).actual,null);
+const row=(n,staffId=10)=>({id:n,master_customer_key:'test-account',master_name:'Synthetic Business',master_account:'TEST-ACCOUNT',master_verification:'account_reference',account_number:'TEST-ACCOUNT',is_active:1,client_name:'Synthetic Client '+n,cell_number:'070'+String(n).padStart(7,'0'),previous_date:'2024-01-01',next_date:'2026-01-01',assigned_staff_id:staffId,contract_term_months:24});
+const rows=Array.from({length:55},(_,i)=>row(i+1));
+const snap={today,staff:[{id:10,full_name:'Test Staff A'},{id:20,full_name:'Test Staff B'}],clients:rows,actions:rows};
+const report=reportService.buildReport(snap,{staff_id:'10',window:'overdue'});
+assert.equal(service.flatten(report,10).length,55);
+assert.throws(()=>service.flatten(report,20),/assigned/);
+for(const file of ['upgrade-worklists','upgrade-worklist-confirm','upgrade-worklist-detail','upgrade-centre','task-work-detail','tasks-work-inbox']){
+ ejs.compile(fs.readFileSync(path.join(__dirname,'../views/'+file+'.ejs'),'utf8'));
+}
+const detail=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-worklist-detail.ejs'),'utf8'),{list:{id:1,staff_name:'Synthetic Staff',creator_name:'Synthetic Manager',report_day:today,window_filter:'overdue'},groups:[{name:'Synthetic Account',items:[{id:1,client_id:10,cell_number:'0700000010',client_name:'Synthetic Customer',due:'2026-01-01',status:'pending',canEdit:true,revision:1}]}],counts:{total:1,completed:0,outstanding:1,review:0},csrf:'test',management:false,created:0,already:0,saved:false,basePath:''});
+assert.match(detail,/Save outcome to CRM/);
+assert.match(detail,/Confirmed successful upgrade/);
+const denied=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-worklist-detail.ejs'),'utf8'),{list:{id:1,staff_name:'Synthetic Staff',creator_name:'Synthetic Manager',report_day:today,window_filter:'overdue'},groups:[{name:'Assignment changed',items:[{id:1,status:'pending',restricted:true}]}],counts:{total:1,completed:0,outstanding:1,review:1},csrf:'test',management:false,created:0,already:0,saved:false,basePath:''});
+assert.doesNotMatch(denied,/Save outcome to CRM/);
+function inject(p,exports){const name=require.resolve(p);require.cache[name]={id:name,filename:name,loaded:true,exports};}
+(async()=>{
+ let live=snap,created=0,outcomes=0;
+ reportService.snapshot=async()=>live;
+ service.createAllocation=async(_db,options)=>{assert.equal(options.recipientId,10);assert.equal(options.report.selected,55);created++;return {id:4,created:55,already:0};};
+ service.recordOutcome=async(_db,options)=>{assert.equal(options.actor.id,10);outcomes++;};
+ service.dashboard=async()=>({management:false,staff:[],lists:[]});
+ service.readWorklist=async(_db,user)=>{if(user.id!==10&&!service.manager(user))throw service.fail(403,'Denied');return {list:{id:4},groups:[],counts:{}};};
+ service.markOpened=async()=>{};
+ inject('../src/config/db',{});
+ inject('../src/middleware/auth',{requireAuth:(req,res,next)=>req.session.user?next():res.sendStatus(401)});
+ const app=express(),sessions=new Map();
+ app.use(express.urlencoded({extended:false}));
+ app.use((req,res,next)=>{
+  const sid=req.get('x-session')||'m',role=req.get('x-role')||'manager';
+  if(!sessions.has(sid))sessions.set(sid,{upgradeReportCsrf:'a'.repeat(64)});
+  req.session=sessions.get(sid);req.session.user=role==='manager'?manager:role==='staff'?staff:role==='other'?other:null;
+  res.locals.basePath='';res.render=(view,data)=>res.json({view,requestKey:data.requestKey,csrf:data.csrf,message:data.message});next();
+ });
+ app.use(require('../src/routes/upgrade-worklists'));
+ app.use((e,req,res,next)=>res.status(500).json({error:e.message}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ const base='http://127.0.0.1:'+server.address().port;
+ const post=(p,values,role='manager',sid='m')=>fetch(base+p,{method:'POST',headers:{'x-role':role,'x-session':sid,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(values),redirect:'manual'});
+ const get=(p,role='staff',sid='s')=>fetch(base+p,{headers:{'x-role':role,'x-session':sid},redirect:'manual'});
+ const selection={staff_id:'10',window:'overdue',upgrade_csrf:'a'.repeat(64)};
+ try{
+  assert.equal((await post('/upgrade-worklists/preview',selection,'staff','s')).status,403);
+  assert.equal((await post('/upgrade-worklists/preview',{...selection,upgrade_csrf:'bad'})).status,403);
+  assert.equal((await post('/upgrade-worklists/preview',{...selection,staff_id:'all'})).status,400);
+  let p=await (await post('/upgrade-worklists/preview',selection)).json();
+  assert.equal(p.view,'upgrade-worklist-confirm');assert.equal(created,0);
+  let confirm={upgrade_csrf:selection.upgrade_csrf,request_key:p.requestKey};
+  assert.equal((await post('/upgrade-worklists/confirm',confirm,'manager','other-session')).status,409);
+  live={...snap,actions:snap.actions.map((r,i)=>i===0?{...r,next_date:'2026-02-01'}:r)};
+  assert.equal((await post('/upgrade-worklists/confirm',confirm)).status,409);
+  assert.equal(created,0);
+  live=snap;
+  p=await (await post('/upgrade-worklists/preview',selection)).json();confirm.request_key=p.requestKey;
+  const sent=await post('/upgrade-worklists/confirm',confirm);
+  assert.equal(sent.status,302);assert.match(sent.headers.get('location'),/\/upgrade-worklists\/4/);
+  assert.equal(created,1);
+  assert.equal((await post('/upgrade-worklists/confirm',confirm)).status,409);
+  assert.equal(created,1);
+  assert.equal((await get('/upgrade-worklists/4','other','o')).status,403);
+  const list=await (await get('/upgrade-worklists/4')).json();
+  assert.equal((await post('/upgrade-worklists/4/items/1/outcome',{worklist_csrf:'bad'},'staff','s')).status,403);
+  assert.equal((await post('/upgrade-worklists/4/items/1/outcome',{worklist_csrf:list.csrf},'staff','s')).status,302);
+  assert.equal(outcomes,1);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+ console.log('TK2M_UPGRADE_WORKLIST_HTTP_AND_TEMPLATE_PASS');
+})().catch(e=>{console.error(e);process.exitCode=1;});
