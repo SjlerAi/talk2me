@@ -158,7 +158,7 @@ async function loadTaskApprovals(basePath, user) {
         COALESCE(w.completed_at,t.completed_at,t.created_at),t.id
       LIMIT 1000`);
 
-    return Promise.all(rows.map(async row => ({
+    return await Promise.all(rows.map(async row => ({
       kind: 'task',
       category: 'tasks',
       id: Number(row.id),
