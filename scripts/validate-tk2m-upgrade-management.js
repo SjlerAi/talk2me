@@ -84,8 +84,25 @@ const parsed=parseSupplier(sourceBuffer,'supplier.xlsx');
 assert.equal(parsed.length,2,'Read All Lines exactly once, not summary or repeated allocation tabs');
 assert.equal(parsed[0].phone,'27'+mobile(1).slice(1));
 assert.equal(parsed[1].previous,'','Historical placeholder is not a real date');
+// Excel serial dates represent calendar days, not instants in a timezone.
+const priorTZ=process.env.TZ;
+try {
+  const calendarWb=XLSX.utils.book_new();
+  const calendarSheet=XLSX.utils.aoa_to_sheet(sourceMatrix);
+  calendarSheet.F2={t:'n',v:Date.UTC(2024,1,29)/86400000+25569,z:'yyyy-mm-dd'};
+  XLSX.utils.book_append_sheet(calendarWb,calendarSheet,'All Lines');
+  const calendarBytes=XLSX.write(calendarWb,{type:'buffer',bookType:'xlsx'});
+  for(const tz of ['UTC','Africa/Johannesburg','America/New_York']){
+    process.env.TZ=tz;
+    assert.equal(parseSupplier(calendarBytes,'calendar-dates.xlsx')[0].previous,'2024-02-29','Excel calendar day unchanged in '+tz);
+  }
+} finally {
+  if(priorTZ===undefined)delete process.env.TZ;
+  else process.env.TZ=priorTZ;
+}
 const csv=Buffer.from('source_row,mobile,account_code,last_upgrade_date,contract_status,source_rep\n2,'+mobile(1)+',TA,2024-01-01,Eligible,Synthetic Staff A\n');
 assert.equal(parseSupplier(csv,'comparison.csv')[0].phone,'27'+mobile(1).slice(1));
+assert.equal(parseSupplier(csv,'comparison.csv')[0].previous,'2024-01-01');
 assert.throws(()=>parseSupplier(Buffer.from('bad'),'invalid.xlsx'));
 
 const inactive={...row(2006),is_active:0};
