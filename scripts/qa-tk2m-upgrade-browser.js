@@ -78,7 +78,7 @@ async function run(){
   app.get('/workspace',require('../src/middleware/auth').requireAuth,(req,res)=>{
    const u=req.session.user,config={basePath:'',isStaging:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
    res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
-    ['calendar-home-uat.css','tk2m-workspace-preview.css','tk2m-my-upgrades.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
+    ['calendar-home-uat.css','tk2m-my-upgrades.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
     '</head><body><div id="talk2me-os" class="t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><aside class="t2m-os-sidebar"></aside><main id="os-workspace"></main></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script><script defer src="/public/js/tk2m-my-upgrades.js"></script><script defer src="/public/js/calendar-home-uat.js"></script></body></html>');
   });
   app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
@@ -163,6 +163,33 @@ async function run(){
   await right.click();await has(staff.p,'Synthetic Line 101');await root.getByRole('button',{name:'Back to My Day'}).click();
   await top.click();await has(staff.p,'Synthetic Line 101');await shot(staff.p,'05-staff-myday-inline-upgrades');
   assert.equal(staff.c.pages().length,1);
+  // Production's approved blue/white theme is independent of the OS colour
+  // preference. Exercise the populated panel with the final theme stylesheet.
+  for(const colorScheme of ['light','dark']){
+   await staff.p.emulateMedia({colorScheme});
+   for(const width of [320,390,768,1280]){
+    await staff.p.setViewportSize({width,height:900});
+    const result=await root.evaluate(panel=>{
+     const rgb=value=>(value.match(/[\d.]+/g)||[]).map(Number);
+     const luminance=parts=>parts.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
+     const surface=el=>{for(let p=el;p;p=p.parentElement){const parts=rgb(getComputedStyle(p).backgroundColor);if(parts.length>=3&&(parts.length===3||parts[3]===1))return parts;}return [255,255,255];};
+     const bad=[];
+     for(const el of panel.querySelectorAll('h2,h3,p,small,strong,span,label,button,a,input,select,textarea')){
+      if(!el.getClientRects().length||el.disabled)continue;
+      const fg=luminance(rgb(getComputedStyle(el).color)),bg=luminance(surface(el));
+      const ratio=(Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);
+      if(!Number.isFinite(ratio)||ratio<4.5)bad.push({tag:el.tagName,ratio,text:el.textContent.trim().slice(0,60)});
+     }
+     return {bad,background:getComputedStyle(panel).backgroundColor,overflow:panel.scrollWidth>panel.clientWidth+2};
+    });
+    assert.equal(result.background,'rgb(255, 255, 255)',colorScheme+' '+width);
+    assert.deepEqual(result.bad,[],colorScheme+' '+width+' insufficient contrast');
+    assert.equal(result.overflow,false,colorScheme+' '+width+' horizontal overflow');
+   }
+  }
+  await staff.p.emulateMedia({colorScheme:'light'});
+  await staff.p.setViewportSize({width:1280,height:900});
+
   await goto(manager.p,'/upgrade-worklists?panel=1');await has(manager.p,'Upgrade Work Management');
   assert.equal(await count("SELECT COUNT(*) n FROM staff_tasks WHERE id IN (?,?) AND seen_at IS NOT NULL",[taskId,task2]),2);
   const items=(await db.execute('SELECT id,client_id,worklist_id FROM tk2m_upgrade_worklist_items ORDER BY client_id'))[0];
