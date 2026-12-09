@@ -303,6 +303,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       claimed: req.query.claimed,
       conflict: req.query.conflict,
       conflictOwner: clean(req.query.owner, 255),
+      conflictAlreadyResolved: req.query.conflict_resolved==='1',
       reviewed: req.query.reviewed,
       bulkResult: {
         complete: String(req.query.bulk_complete || '') === '1',
@@ -359,6 +360,7 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
   try {
     const result = await claimClient(requestedClientId, {
       claimant: { id: req.session.user.id, name: req.session.user.full_name },
+      newDisputeReason: req.body.new_dispute_reason,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
       basePath: res.locals.basePath
@@ -369,6 +371,7 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
         conflict: '1',
         owner: result.currentAssigneeName
       });
+      if(result.alreadyResolved)query.set('conflict_resolved','1');
       if (String(req.body.panel || '') === '1') query.set('panel', '1');
       return res.redirect(`${res.locals.basePath}/clients/assignment-centre?${query.toString()}`);
     }
