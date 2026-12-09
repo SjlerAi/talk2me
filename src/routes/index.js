@@ -1021,6 +1021,7 @@ router.post('/tasks/:id/status', requireAuth, async (req,res,next) => {
     const [[task]]=await db.execute('SELECT * FROM staff_tasks WHERE id=:id LIMIT 1',{id});
     if(!task) return res.sendStatus(404);
     if(!isOwnerRole(req.session.user) && task.assigned_to!==req.session.user.id) return res.sendStatus(403);
+    if(await require('../services/tk2m-upgrade-worklists').taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Record individual upgrade outcomes in the CRM worklist.'});
     await db.execute(`UPDATE staff_tasks SET status=:status,
       seen_at=CASE WHEN :status IN ('seen','in_progress','completed') THEN COALESCE(seen_at,NOW()) ELSE seen_at END,
       started_at=CASE WHEN :status='in_progress' THEN COALESCE(started_at,NOW()) ELSE started_at END,
@@ -1036,8 +1037,8 @@ router.post('/tasks/:id/reopen',requireAuth,async(req,res,next)=>{
   try{
     const id=Number(req.params.id);const [[task]]=await db.execute('SELECT * FROM staff_tasks WHERE id=:id LIMIT 1',{id});
     if(!task)return res.sendStatus(404);
-    if(await require('../services/tk2m-upgrade-worklists').taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Recorded upgrade worklists cannot be reopened through the generic task status controls.'});
     if(!isOwnerRole(req.session.user)&&task.assigned_to!==req.session.user.id)return res.sendStatus(403);
+    if(await require('../services/tk2m-upgrade-worklists').taskWorklistId(db,task))return res.status(409).render('error',{title:'Upgrade worklist',message:'Recorded upgrade worklists cannot be reopened through the generic task status controls.'});
     if(!['completed','cancelled'].includes(task.status))return res.redirect(`${res.locals.basePath}/tasks/${id}`);
     await db.execute("UPDATE staff_tasks SET status='seen',completed_at=NULL,completion_note=NULL WHERE id=:id",{id});
     await db.execute('INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:id,:staffId,:comment)',{id,staffId:req.session.user.id,comment:`Reopened from ${task.status}`});
