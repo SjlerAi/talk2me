@@ -25,7 +25,7 @@ function csrf(req){
 }
 function validCsrf(req){
   const a=String(req.body?.upgrade_csrf||''),b=String(req.session.upgradeReportCsrf||'');
-  return a.length===64&&b.length===64&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
+  return /^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 }
 function error(res,status,message){return res.status(status).render('error',{title:'Upgrade Centre',message});}
 function filters(input){return {window:String(input?.window||'all'),staff_id:String(input?.staff_id||'all'),q:String(input?.q||'')};}
