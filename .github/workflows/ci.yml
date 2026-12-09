@@ -19,6 +19,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Verify actual Approval Centre browser asset and decision refresh
+        run: node --check public/js/approval-centre.js && node --test scripts/validate-approval-centre-browser.js
       - name: Validate Account Intelligence statement parsing and privacy controls
         run: node scripts/validate-account-intelligence.js && node scripts/validate-account-intelligence-presentation.js && node scripts/validate-account-intelligence-pdf.js && node --check src/routes/account-intelligence.js && node --check src/services/account-intelligence-pdf.js
       - name: Validate management CRM identity correction
