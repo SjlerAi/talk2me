@@ -131,9 +131,12 @@
           <label>Explanation / investigation notes
             <textarea name="note" maxlength="900" rows="2" placeholder="Why is this decision correct?"><%= decision?.note||'' %></textarea>
           </label>
+          <% if(ownerManager && ['account_name','cross_account','duplicate','new_number','missing_number'].includes(issue.type)){ %>
+            <label><input type="checkbox" name="remember_resolution" value="yes" <%= decision?.persistentResolution?'checked':'' %>> Remember this verified same-business / keep-CRM decision for future reports, only while the evidence is unchanged.</label>
+          <% } %>
           <button type="submit" class="btn" <%= (preview.baselineChanged||preview.versionChanged)?'disabled':'' %>>Save Decision — Conflict <%= issue.number %></button>
         </form>
-        <% if(decision){ %><small class="vc-decision-note">Saved: <%= decision.choice.replace(/_/g,' ') %> · <%= decision.note||'No note' %></small><% } %>
+        <% if(decision){ %><small class="vc-decision-note"><%= decision.carriedFrom?'Previously verified — identical evidence:':'Saved:' %> <%= decision.choice.replace(/_/g,' ') %> · <%= decision.note||'No note' %><%= decision.persistentResolution?' · Remembered verified decision':'' %></small><% } %>
       </article>
     <% }) %>
     <p class="vc-review-summary-line">
@@ -227,6 +230,9 @@
               <option value="keep_crm">Investigated — keep CRM unchanged / close</option>
             </select>
             <textarea rows="2" maxlength="900" name="note" required placeholder="Investigation outcome"></textarea>
+            <% if(ownerManager && current && Number(current.id)===Number(issue.version_id)){ %>
+              <label><input type="checkbox" name="remember_resolution" value="yes"> Remember the investigated keep-CRM decision if the current source evidence still matches.</label>
+            <% } %>
             <button type="submit" class="btn">Save Follow-up</button>
           </form>
         </article>
