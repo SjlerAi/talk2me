@@ -195,8 +195,9 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-account-intelligence-correction-mariadb.js
-      - name: Prove operational upgrade worklist transaction, roles and replay safety
+      - name: Prove operational upgrade worklist transaction, roles, replay and backup restoration
         env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-upgrade-worklists-mariadb.js
