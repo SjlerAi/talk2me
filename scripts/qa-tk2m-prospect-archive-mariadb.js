@@ -26,7 +26,8 @@ async function run(){
   const db=mysql.createPool({...config,database:DB,connectionLimit:5});
   // Fixture DDL can contain comment punctuation; use literal SQL for setup,
   // leaving named placeholders enabled for the real service under test.
-  const raw=(sql,values)=>db.query({sql,namedPlaceholders:false},values);
+  const fixture=mysql.createPool({...config,database:DB,namedPlaceholders:false,connectionLimit:2});
+  const raw=(sql,values=[])=>fixture.query(sql,values);
   try{
     const [[identity]]=await raw('SELECT DATABASE() db, VERSION() version');
     assert.equal(identity.db,DB);assert.match(identity.version,/MariaDB/i);
@@ -67,11 +68,13 @@ async function run(){
       INSERT INTO crm_master_runs VALUES(1,'ready');
       INSERT INTO crm_master_active VALUES(1,1);
     `);
+    console.log("ARCHIVE_QA_BASE_SCHEMA_READY");
     await raw(readSql('sql/ONE_OFF_057_monthly_data_import.sql'));
     await raw(readSql('migrations/014_staff_tasks_notifications.sql'));
     const audit=readSql('migrations/019_v3_approvals_permissions_audit.sql');
     const auditStart=audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log');
     assert.ok(auditStart>=0);await raw(audit.slice(auditStart));
+    console.log("ARCHIVE_QA_EXISTING_DDL_READY");
     const records=Array.from({length:22},(_,i)=>[i+1,'Synthetic prospect '+(i+1),local(i+1),number(i+1),'prospect','new','unknown',1]);
     await raw('INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,lifecycle_status,lead_status,line_status,is_active) VALUES ?',[records]);
     await raw('INSERT INTO client_assignments VALUES (1,1,NULL,3,1),(2,2,NULL,3,1),(3,22,NULL,3,1)');
@@ -85,6 +88,7 @@ async function run(){
     // The exact old fixed-account SQL failed on schemas with no legacy column.
     await assert.rejects(db.execute('SELECT id FROM fixed_accounts WHERE linked_client_id=:id LIMIT 1',{id:1}),e=>e.code==='ER_BAD_FIELD_ERROR');
     const expected=new Map([[3,'Linked account'],[4,'Contract or sale'],[5,'Contract or sale'],[6,'Contract or sale'],[7,'Supplier service'],[8,'Activation or upgrade'],[9,'Fixed account'],[10,'Supplier import'],[11,'Master Register'],[12,'Master Register'],[13,'Open inquiries'],[14,'Open tasks'],[15,'Open follow-ups'],[16,'Scheduled callbacks'],[19,'Verify the contact']]);
+    console.log("ARCHIVE_QA_FIXTURE_READY");
     let reasons=await exactReasons(db);
     for(const [id,reason] of expected){
       assert.ok(reasons.get(id)?.startsWith(reason),'Wrong page eligibility for '+id+': '+reasons.get(id));
@@ -126,6 +130,6 @@ async function run(){
     assert.deepEqual(won,{lifecycle_status:'client',lead_status:'converted',is_active:1});
     assert.equal((await rawRows(db)).length,22);
     console.log('TK2M_PROSPECT_ARCHIVE_REAL_MARIADB_PASS: original legacy-column error reproduced in alternate fixture; eligible archive/restore, Owner/Manager/Staff, all evidence guards, local master phone, secondary link, concurrency, audit preservation, stale-screen refusal, old/new fixed-account schema and won sale');
-  }finally{await db.end();}
+  }finally{await fixture.end();await db.end();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});
