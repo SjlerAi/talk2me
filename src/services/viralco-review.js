@@ -157,12 +157,27 @@ function resolveRememberedIssues(accountId,issues,decisions,history){
 }
 async function loadEffectiveDecisions(conn,accountId,previewId,issues){
   const decisions=await loadDecisions(conn,accountId,previewId);
-  if(!issues.some(issue=>!decisions.has(issue.key)))return decisions;
+  const stale=new Set();
+  // A saved decision on this preview is valid only while its own issue evidence
+  // still matches. Changes in a foreign account may not change the owned-line
+  // baseline digest. Do not resurrect an earlier remembered decision here.
+  for(const issue of issues){
+    const existing=decisions.get(issue.key);
+    if(!existing)continue;
+    const stored=parseIssue(existing.detail_json);
+    const prior=stored?{...stored,sourceAccount:stored.sourceAccount??issue.sourceAccount,
+      sourceCompany:stored.sourceCompany??issue.sourceCompany}:null;
+    if(!prior||evidenceHash(accountId,prior)!==evidenceHash(accountId,issue)){
+      decisions.delete(issue.key);stale.add(issue.key);
+    }
+  }
+  const candidates=issues.filter(issue=>!stale.has(issue.key));
+  if(!candidates.some(issue=>!decisions.has(issue.key)))return decisions;
   const [history]=await conn.execute(
     'SELECT id,choice,status,note,decided_by,detail_json FROM viralco_review_issues '+
     'WHERE account_id=:accountId AND version_id=(SELECT id FROM viralco_import_versions WHERE account_id=:accountId AND is_current=1 ORDER BY version_no DESC LIMIT 1) ORDER BY updated_at DESC,id DESC LIMIT 2000',
     {accountId});
-  return resolveRememberedIssues(accountId,issues,decisions,history);
+  return resolveRememberedIssues(accountId,candidates,decisions,history);
 }
 async function saveDecision(conn,{accountId,previewId,issue,choice,status,note,actorId,auditActorId=actorId}){
   const key=issue.key;
