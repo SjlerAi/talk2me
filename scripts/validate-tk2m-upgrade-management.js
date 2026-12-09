@@ -178,7 +178,7 @@ async function checkRoutes(){
     assert.equal(XLSX.utils.sheet_to_json(XLSX.read(Buffer.from(await comp.arrayBuffer()),{type:'buffer'}).Sheets['Supplier comparison']).length,2);
     assert.equal(dispatches.length,1,'Reconciliation never dispatches or writes business data');
   }finally{await new Promise(resolve=>server.close(resolve));}
-  const view=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-management.ejs'),'utf8'),{report:selected,groups:selected.groups,page:1,pages:1,queryFor:()=>'',upgradeCsrf:'test',confirmation:null,currentUser:{role:'manager'},basePath:''});
+  const view=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-centre.ejs'),'utf8'),{report:selected,groups:selected.groups,page:1,pages:1,queryFor:()=>'',upgradeCsrf:'test',confirmation:null,currentUser:{role:'manager'},basePath:''});
   assert.match(view,/Export grouped Excel/);assert.match(view,/Responsible person/);assert.match(view,/Review staff Excel delivery/);
 }
 (async()=>{await checkSnapshot();await checkRoutes();console.log('TK2M Upgrade Centre: canonical grouping, 2,005-line uncapped export, supplier reconciliation, read-only snapshot, role isolation, confirmation replay and attachment tests PASS');})().catch(e=>{console.error(e);process.exitCode=1;});
