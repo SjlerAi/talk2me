@@ -16,13 +16,13 @@ function sheet(wb,name,rows,widths,{filter=false,dateCols=[],dateRows=null}={}){
   XLSX.utils.book_append_sheet(wb,ws,name);
   return ws;
 }
-const headers=['Account holder / business','Account reference','Responsible person','Contact telephone','Contact email','Contact verification','Account identity','Cellphone line','Line user','Previous upgrade','Contract months','Next upgrade','Upgrade status','Assigned staff','Package','Handset','Previous consultant','Notes / feedback'];
+const headers=['Account holder / business','Account reference','Responsible person / recorded contact','Contact telephone','Contact email','Contact verification','Account identity','Cellphone line','Line user','Previous upgrade','Contract months','Next upgrade','Upgrade status','Assigned staff','Package','Handset','Previous consultant','Notes / feedback'];
 const widths=[34,20,28,22,34,35,31,18,32,19,17,19,17,24,32,28,24,40];
 function lineRow(g,l){
   return [g.name,str(g.account),g.contact.name,str(g.contact.phone),g.contact.email,g.contact.note,g.identity,str(l.cell_number),l.client_name,serial(l.previous_date),l.term||'',serial(l.next_date),l.status,l.staff,l.package_name,l.handset,l.last_consultant,''];
 }
 function makeUpgradeWorkbook(report){
-  const wb=XLSX.utils.book_new(),rows=[headers],grouped=[['Account holder / business','Account reference','Responsible person','Contact telephone','Contact email','Contact verification','Account identity','Cellphone line','Line user','Previous upgrade','Contract months','Next upgrade','Upgrade status','Assigned staff','Package','Handset','Previous consultant','Notes / feedback']],dateRows=[];
+  const wb=XLSX.utils.book_new(),rows=[headers],grouped=[['Account holder / business','Account reference','Responsible person / recorded contact','Contact telephone','Contact email','Contact verification','Account identity','Cellphone line','Line user','Previous upgrade','Contract months','Next upgrade','Upgrade status','Assigned staff','Package','Handset','Previous consultant','Notes / feedback']],dateRows=[];
   for(const g of report.groups){
     grouped.push([g.name,str(g.account),g.contact.name,str(g.contact.phone),g.contact.email,g.contact.note,g.identity,'','','','','',g.lines.length+' upgrade lines']);
     for(const l of g.lines){
@@ -36,7 +36,7 @@ function makeUpgradeWorkbook(report){
   g['!rows']=grouped.map((r,i)=>({hpt:i===0?30:r.length===0?12:r[7]?18:25}));
   sheet(wb,'Filterable lines',rows,widths,{filter:true,dateCols:[9,11]});
   const staff=report.staff.find(s=>String(s.id)===report.filters.staff_id)?.full_name||report.filters.staff_id;
-  const summaries=[['TK2M Upgrade Centre','Live CRM snapshot'],['Report date',serial(report.today)],['Date filter',report.filters.window],['Staff filter',staff],['Search',report.filters.q],['All actionable lines',report.counts.all],['Overdue (all)',report.counts.overdue],['Due today (all)',report.counts.today],['Future (all)',report.counts.future],['Selected accounts',report.groups.length],['Selected lines',report.selected],['Source','https://crm.tk2m.co.za/upgrade-centre'],['Grouping','Verified master customer key or linked CRM account ID; unresolved lines remain separate.'],['Contacts','Authorised contact fields are only populated when confirmed; missing or conflicting contact/email evidence is flagged.'],['Privacy','Private CRM management/staff allocation. The selected staff export includes only lines assigned to that active employee.']];
+  const summaries=[['TK2M Upgrade Centre','Live CRM snapshot'],['Report date',serial(report.today)],['Date filter',report.filters.window],['Staff filter',staff],['Search',report.filters.q],['All actionable lines',report.counts.all],['Overdue (all)',report.counts.overdue],['Due today (all)',report.counts.today],['Future (all)',report.counts.future],['Selected accounts',report.groups.length],['Selected lines',report.selected],['Source','https://crm.tk2m.co.za/upgrade-centre'],['Grouping','Verified master customer key or linked CRM account ID; unresolved lines remain separate.'],['Contacts','Confirmed authority is distinguished from recorded CRM or historical supplier contacts. Confirm unverified details before acting.'],['Privacy','Private CRM management/staff allocation. The selected staff export includes only lines assigned to that active employee.']];
   const summary=sheet(wb,'Summary',summaries,[32,105]);summary.B2.z='yyyy-mm-dd';
   return XLSX.write(wb,{type:'buffer',bookType:'xlsx',compression:true});
 }
