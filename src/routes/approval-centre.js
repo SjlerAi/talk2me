@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
 const {
   canAccessGeneralApprovals,
   canAccessProvisionalApproval,
@@ -20,14 +21,7 @@ function clean(value, max = 5000) {
 }
 
 function parseJson(value) {
-  if (value == null || value === '') return {};
-  if (typeof value === 'object' && !Buffer.isBuffer(value)) return value;
-  try {
-    const parsed = JSON.parse(Buffer.isBuffer(value) ? value.toString('utf8') : String(value));
-    return parsed && typeof parsed === 'object' ? parsed : { details: parsed };
-  } catch (_) {
-    return { details: String(value) };
-  }
+  return decodeProposal(value) || { details: 'Invalid stored request details — review required' };
 }
 
 function titleCase(value) {
@@ -68,7 +62,7 @@ function categoryFor(requestType, entityType, proposed = {}) {
 }
 
 function displayTypeLabel(row, category, proposed = {}) {
-  if (proposed.ownership_conflict) return 'Ownership Conflict';
+  if (ownershipConflict(proposed)) return 'Ownership Conflict';
   if (category === 'client_claims') return 'Client Claim';
   return titleCase(row.request_type);
 }
@@ -110,6 +104,8 @@ async function loadPendingChanges(basePath, user) {
     const provisionalAccountApproval = isProvisionalAccountRequest(row, proposed);
     const linkedIds = Array.isArray(proposed.linked_client_ids) ? proposed.linked_client_ids : [];
     const affectedCount = Number(proposed.linked_line_count || linkedIds.length || 1);
+    const conflict=ownershipConflict(proposed);
+    const ownerOnly=requiresOwner(row,proposed);
     const category = categoryFor(row.request_type, row.entity_type, proposed);
     return {
       kind: 'change',
@@ -128,15 +124,17 @@ async function loadPendingChanges(basePath, user) {
       requestedBy: row.requested_by_name || 'Unknown staff member',
       createdAt: row.created_at,
       reason: row.reason || null,
-      requiredRole: row.required_approval_role || 'manager',
+      requiredRole: ownerOnly ? 'owner' : (row.required_approval_role || 'manager'),
+      canReview: decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner'),
+      invalidProposal: decodeProposal(row.proposed_data_json)===null,
       details: flattenDetails(proposed).slice(0, 16),
       affectedCount,
       clientId: row.client_id ? Number(row.client_id) : null,
       openUrl: row.client_id ? `${basePath}/customers/${row.client_id}/360` : null,
       actionUrl: row.request_type === 'claim_client'
-        ? `${basePath}/client-claims/${row.id}/${proposed.ownership_conflict ? 'owner-decision' : 'decision'}`
+        ? `${basePath}/client-claims/${row.id}/${conflict ? 'owner-decision' : 'decision'}`
         : `${basePath}/approvals/${row.id}/decision`,
-      ownershipConflict: Boolean(proposed.ownership_conflict),
+      ownershipConflict: conflict,
       needsAccountNumber: row.request_type === 'assign_account_number',
       provisionalAccountApproval
     };
