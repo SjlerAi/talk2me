@@ -73,7 +73,7 @@ async function run(){
       CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,is_active TINYINT,assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY(client_id,assigned_staff_id)) ENGINE=InnoDB;
       CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(80),linked_mobile_account_number VARCHAR(80),assigned_staff_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(80),linked_client_id BIGINT UNSIGNED,account_status VARCHAR(20) DEFAULT 'active') ENGINE=InnoDB;
       CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
-      CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+      CREATE TABLE data_change_requests(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
       INSERT INTO staff_users VALUES(1,'Synthetic Owner','owner',1),(2,'Synthetic Manager','manager',1),(3,'Synthetic Staff','staff',1),(4,'Synthetic Claimant','staff',1),(5,'Synthetic Current Staff','staff',1),(6,'Synthetic Admin','admin',1),(7,'Inactive Staff','staff',0);
       INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(1,1,'QA-ONE','Synthetic Line One',1,'client','active'),(2,1,'QA-ONE','Synthetic Line Two',1,'client','active'),(3,2,'QA-TWO','Synthetic Unrelated',1,'client','active');
       INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,assigned_by,assignment_confirmed_at,display_name) VALUES(1,'QA-ONE','QA-ONE',5,1,NULL,'Synthetic One'),(2,'QA-TWO','QA-TWO',5,1,NULL,'Synthetic Two');
@@ -97,8 +97,8 @@ async function run(){
       if(request==='../middleware/auth'&&parent?.filename?.includes(path.sep+'src'+path.sep))return {requireAuth:()=>{}};
       return original.apply(this,arguments);
     };
-    let ar,cr,tr;
-    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');}finally{Module._load=original;}
+    let ar,cr,tr,claim,viralco;
+    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
     const get=route(ar,'get','/approvals'),decide=route(cr,'post','/client-claims/:id/owner-decision');
     const accept=route(tr,'post','/tasks/:id/accept'),sendBack=route(tr,'post','/tasks/:id/return');
     const status=async id=>(await fixture.execute('SELECT status FROM data_change_requests WHERE id=?',[id]))[0][0].status;
@@ -117,6 +117,7 @@ async function run(){
     const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canResolveOwnership,true);
+    assert.equal(managerQueue.locals.items.filter(x=>x.canResolveOwnership).length,1);
     assert.equal((await invoke(decide,{id:1,user:manager,body:{decision:'reject'}})).status,403);
     assert.equal((await invoke(decide,{id:1,user:staff,body:{decision:'approve'}})).status,403);
     assert.equal(await status(1),'pending_owner');
@@ -182,7 +183,45 @@ async function run(){
     assert.deepEqual(notices.map(x=>x.status),['completed','completed','unread']);
     assert.equal((await invoke(bulk,{user:manager,body:selection([21],4)})).status,409);
     assert.deepEqual(await assignments(),[[1,3],[2,3],[3,3]]);
+    const originalCount=(await fixture.query("SELECT COUNT(*) n FROM data_change_requests"))[0][0].n;
+    const repeated=await claim(1,{claimant:{id:5,name:'Synthetic Current Staff'},basePath:''},db);
+    assert.equal(repeated.status,'conflict');assert.equal(repeated.alreadyResolved,true);
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM data_change_requests"))[0][0].n),Number(originalCount));
+    const fresh=await claim(1,{claimant:{id:5,name:'Synthetic Current Staff'},basePath:'',newDisputeReason:'New verified information'},db);
+    assert.equal(fresh.status,'conflict');assert.notEqual(fresh.conflictId,21);
+    assert.equal(await status(fresh.conflictId),'pending_owner');
+    const [[freshRow]]=await fixture.execute('SELECT proposed_data_json FROM data_change_requests WHERE id=?',[fresh.conflictId]);
+    assert.equal(JSON.parse(freshRow.proposed_data_json).new_dispute_reason,'New verified information');
     console.log('TK2M_MANAGEMENT_OWNERSHIP_BATCH_REAL_MARIADB_PASS');
+    // Real stored report-review decisions: prior version, exact evidence, audit,
+    // changed identity and report version all exercise the production service.
+    await fixture.query('CREATE TABLE viralco_import_versions(id BIGINT PRIMARY KEY,account_id BIGINT,version_no INT,is_current TINYINT) ENGINE=InnoDB');
+    await viralco.ensureReviewSchema(db);
+    await fixture.execute('INSERT INTO viralco_import_versions VALUES(1,1,1,1)');
+    const account={id:1,account_number:'QA-ONE',display_name:'Synthetic One'};
+    const report={accountNumber:'QA-ONE',customerName:'Synthetic Provider'};
+    const resultRows={nameMismatch:true,rows:[{action:'conflict',sourceRow:3,phone:'27820000001',subscriberName:'Synthetic Subscriber',packDesc:'QA Package',crmMatches:[{id:3,accountId:2,accountNumber:'QA-TWO',clientName:'Synthetic Unrelated'}]}],missingLines:[]};
+    const issues=viralco.buildIssues(resultRows,report,account);
+    const oldPreview='1'.repeat(36),newPreview='2'.repeat(36);
+    const conn=await db.getConnection();
+    try{
+      await conn.beginTransaction();
+      for(const [issue,choice] of [[issues[0],'verify_account'],[issues[1],'keep_crm']]){
+        const stored=viralco.rememberedIssue(1,issue,choice,manager,'Verified source evidence');
+        await viralco.saveDecision(conn,{accountId:1,previewId:oldPreview,issue:stored,choice,status:'resolved',note:'Verified source evidence',actorId:2});
+      }
+      await conn.execute('UPDATE viralco_review_issues SET version_id=1 WHERE preview_id=?',[oldPreview]);
+      await conn.commit();
+    }finally{conn.release();}
+    const moved=viralco.buildIssues({...resultRows,rows:resultRows.rows.map(r=>({...r,sourceRow:99}))},report,account);
+    const reused=await viralco.loadEffectiveDecisions(db,1,newPreview,moved);
+    assert.equal(reused.get('line-99').choice,'keep_crm');assert.equal(reused.get('line-99').decided_by,2);assert.equal(viralco.assessIssues(moved,reused).ready,true);
+    const changed=viralco.buildIssues({...resultRows,rows:resultRows.rows.map(r=>({...r,crmMatches:[{...r.crmMatches[0],accountId:9,accountNumber:'NEW-ACCOUNT'}]}))},report,account);
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,changed)).has('line-3'),false);
+    await fixture.query('UPDATE viralco_import_versions SET is_current=0 WHERE id=1');
+    await fixture.execute('INSERT INTO viralco_import_versions VALUES(2,1,2,1)');
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,moved)).size,0);
+    console.log('TK2M_VIRALCO_REMEMBERED_DECISIONS_REAL_MARIADB_PASS');
     // First accept request initializes the existing workflow tables and refuses
     // an absent task. No production DDL or data is involved.
     assert.equal((await invoke(accept,{id:99999})).status,404);
