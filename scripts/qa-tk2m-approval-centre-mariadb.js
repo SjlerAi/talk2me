@@ -218,6 +218,17 @@ async function run(){
     assert.equal(reused.get('line-99').choice,'keep_crm');assert.equal(reused.get('line-99').decided_by,2);assert.equal(viralco.assessIssues(moved,reused).ready,true);
     const changed=viralco.buildIssues({...resultRows,rows:resultRows.rows.map(r=>({...r,crmMatches:[{...r.crmMatches[0],accountId:9,accountNumber:'NEW-ACCOUNT'}]}))},report,account);
     assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,changed)).has('line-3'),false);
+    // A current preview decision can also become stale if an external account
+    // changes between review and publish. Never fall back to the earlier rule.
+    const staleConn=await db.getConnection();
+    try{
+      await staleConn.beginTransaction();
+      await viralco.saveDecision(staleConn,{accountId:1,previewId:newPreview,issue:moved[1],choice:'keep_crm',status:'resolved',note:'Reviewed',actorId:2});
+      await staleConn.commit();
+    }finally{staleConn.release();}
+    const changedCurrent=moved.map(i=>i.type==='cross_account'?{...i,crmMatches:[{...i.crmMatches[0],accountId:9,accountNumber:'NEW-ACCOUNT'}]}:i);
+    assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,changedCurrent)).has('line-99'),false);
+    await fixture.execute('DELETE FROM viralco_review_issues WHERE preview_id=?',[newPreview]);
     await fixture.query('UPDATE viralco_import_versions SET is_current=0 WHERE id=1');
     await fixture.execute('INSERT INTO viralco_import_versions VALUES(2,1,2,1)');
     assert.equal((await viralco.loadEffectiveDecisions(db,1,newPreview,moved)).size,0);
