@@ -1,0 +1,4 @@
+<link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-my-upgrades.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
+<section data-my-upgrades-auto data-base-path="<%= basePath %>" data-item="<%= item||'' %>" data-worklist="<%= worklist||'' %>" aria-label="My Upgrades"></section>
+<noscript><p>Enable JavaScript to use the daily upgrade queue.</p><a href="<%= basePath %>/upgrade-worklists">View received worklists</a></noscript>
+<script defer src="<%= basePath %>/public/js/tk2m-my-upgrades.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
