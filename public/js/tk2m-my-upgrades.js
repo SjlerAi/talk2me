@@ -75,7 +75,7 @@
     say(options.saved?'Response saved in the CRM.':'');
     area.querySelector('[data-upgrade-customer-name]')?.focus({preventScroll:true});
    }catch(error){if(serial!==epoch)return;item=null;dirty=false;area.innerHTML='<button type="button" data-upgrade-reload class="my-upgrade-secondary">Retry loading</button>';say((options.saved?'Response was saved. Could not load the next customer: ':'')+error.message,true);}
-   finally{if(serial===epoch){loading=false;renderCounts();}}
+   finally{if(serial===epoch){loading=false;const close=root.querySelector('[data-upgrade-close]');if(close)close.disabled=busy;renderCounts();}}
   }
   root.addEventListener('click',event=>{
    const button=event.target.closest('button');if(!button||busy||loading)return;
