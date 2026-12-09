@@ -38,7 +38,7 @@ function parseSupplier(buffer,filename) {
   }
   const csvText=csv?buffer.toString('utf8'):null;
   if(csv&&(/[\u0000\uFFFD]/.test(csvText)||!csvText.includes(',')))throw Error('Choose a valid UTF-8 CSV file.');
-  const wb=XLSX.read(csv?csvText:buffer,{type:csv?'string':'buffer',raw:true,cellDates:true,cellFormula:false,cellHTML:false,bookVBA:false});
+  const wb=XLSX.read(csv?csvText:buffer,{type:csv?'string':'buffer',raw:true,cellDates:false,cellFormula:false,cellHTML:false,bookVBA:false});
   const sheetName=wb.SheetNames.find(n=>n.trim().toLowerCase()==='all lines')||(wb.SheetNames.length===1?wb.SheetNames[0]:'');
   if(!sheetName)throw Error('Select the workbook with the All Lines worksheet. Summary and representative tabs must not be counted twice.');
   const sheet=wb.Sheets[sheetName];
@@ -57,7 +57,8 @@ function parseSupplier(buffer,filename) {
     const row=matrix[i];if(!row.some(v=>text(v)))continue;
     let previous=row[d];
     if(typeof previous==='number'){
-      const parts=XLSX.SSF.parse_date_code(previous);
+      // Keep the supplier's Excel calendar date; do not convert local midnight to UTC.
+      const parts=XLSX.SSF.parse_date_code(previous,{date1904:Boolean(wb.Workbook?.WBProps?.date1904)});
       previous=parts?[parts.y,parts.m,parts.d].join('-'):'';
     }
     lines.push({source_row:sourceRow>=0?text(row[sourceRow],20):i+range.s.r+1,
