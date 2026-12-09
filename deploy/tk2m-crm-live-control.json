@@ -3,15 +3,10 @@
   "action": "hold",
   "route": "none",
   "environment": "tk2m-production",
-  "request_id": "tk2m-v41-adopt-51ffe4bc-20261209",
+  "request_id": "tk2m-v41-hold-reconciled-20261209",
   "release_branch": "prep/crm-tk2m-subdomain-20261027",
   "release_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
   "expected_previous_sha": "51ffe4bc54cc41306d020e2befe7b49cc9c88f07",
   "production_cutover": true,
-  "owner_approved": false,
-  "adoption": {
-    "kind": "verified-manual-release",
-    "owner_approved": true,
-    "previous_receipt_sha": "42d81ded5aabad255d1bb74da59f98a46f61180a"
-  }
+  "owner_approved": false
 }
