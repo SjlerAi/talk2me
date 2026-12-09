@@ -333,6 +333,126 @@ async function decideLegacyClaim(requestIdValue, decisionValue, options = {}, da
   }
 }
 
+// Explicit management decision for competing claims, not a generic approval override.
+// The submitted IDs must still be pending and the canonical account must be unambiguous.
+// Process all selected accounts in one transaction; a stale or inconsistent scope rolls back the batch.
+async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options = {}, database = db) {
+  const user = options.user || {};
+  const actorId = positiveId(user.id);
+  const staffId = positiveId(staffIdValue);
+  const rawIds = Array.isArray(requestIdsValue) ? requestIdsValue : [requestIdsValue];
+  const ids = uniqueIds(rawIds).sort((a,b)=>a-b);
+  const reason = clean(options.reason, 1000);
+  if (!actorId || !['owner','manager'].includes(String(user.role||'').toLowerCase()))
+    throw decisionError('Only an authorised Owner or Manager can resolve ownership conflicts.',403);
+  if (!staffId || !ids.length || ids.length > 50 || rawIds.some(v=>!positiveId(v)) || !reason)
+    throw decisionError('Select 1 to 50 conflict requests, an active staff member and a reason.',400);
+  const conn = await database.getConnection();
+  const marks = values=>values.map(()=>'?').join(',');
+  try {
+    await conn.beginTransaction();
+    const [[actor]] = await conn.execute('SELECT id,full_name,role,is_active FROM staff_users WHERE id=? FOR UPDATE',[actorId]);
+    if (!actor || Number(actor.is_active)!==1 || !['owner','manager'].includes(String(actor.role||'').toLowerCase()))
+      throw decisionError('Your current staff role cannot resolve ownership conflicts.',403);
+    const [[staff]] = await conn.execute('SELECT id,full_name,is_active FROM staff_users WHERE id=? FOR UPDATE',[staffId]);
+    if (!staff || Number(staff.is_active)!==1) throw decisionError('The selected staff member is no longer active.');
+    const [selected] = await conn.query(
+      'SELECT * FROM data_change_requests WHERE id IN ('+marks(ids)+') ORDER BY id FOR UPDATE',ids);
+    if (selected.length!==ids.length || selected.some(r=>!PENDING.has(r.status) ||
+        !['claim_client','claim_account'].includes(r.request_type) || !parseProposal(r.proposed_data_json)))
+      throw decisionError('One or more requests changed. Reload the conflicts before resolving.');
+    const closed = new Set();
+    const groups = [];
+    for (const request of selected) {
+      if (closed.has(Number(request.id))) continue;
+      // Use stored relational identifiers, never account IDs or owner IDs supplied by the browser.
+      const proposal = parseProposal(request.proposed_data_json);
+      const scope = await loadLockedScope(conn, request, {});
+      const account = scope.accounts.length===1 ? scope.accounts[0] : null;
+      if (!account || !scope.activeClients.length || !scope.accountNumber ||
+          ['inactive','cancelled'].includes(String(account.account_status||'').toLowerCase()) ||
+          normaliseAccount(account.account_number)!==scope.accountNumber ||
+          (scope.accountId && Number(scope.accountId)!==Number(account.id)) ||
+          (request.request_type==='claim_client' && Number(scope.requestedClient?.is_active)!==1) ||
+          scope.activeClients.some(c=>(c.account_id && Number(c.account_id)!==Number(account.id)) ||
+            normaliseAccount(c.account_number)!==scope.accountNumber))
+        throw decisionError('Account identity is ambiguous or inactive. Correct the account linkage before assigning it.');
+      const allClientIds = new Set(scope.clients.map(c=>Number(c.id)));
+      if (scope.assignments.some(a=>!allClientIds.has(Number(a.client_id))) ||
+          scope.fixedAccounts.some(f=>(f.account_id && Number(f.account_id)!==Number(account.id)) ||
+            (f.linked_client_id && !allClientIds.has(Number(f.linked_client_id)))))
+        throw decisionError('Linked records refer to different accounts. Review the account identity first.');
+      const classification = classify(scope, request, proposal);
+      if (classification.classification!=='ownership_conflict' && !require('./approval-proposal').ownershipConflict(proposal))
+        throw decisionError('This is not an ownership conflict. Use ordinary claim approval.');
+      const related = scope.pendingClaims;
+      if (!related.some(r=>Number(r.id)===Number(request.id))) throw decisionError('The pending conflict has changed. Reload.');
+      // Refuse conflicting relational evidence rather than applying a broad account-number update.
+      for (const r of related) {
+        if (r.client_id && !allClientIds.has(Number(r.client_id))) throw decisionError('A competing claim links to a different account.');
+        if (r.request_type==='claim_account' && r.record_id && Number(r.record_id)!==Number(account.id))
+          throw decisionError('A competing account claim links to a different account.');
+      }
+      const before={account_id:Number(account.id),assigned_staff_id:account.assigned_staff_id,
+        assignments:scope.assignments.map(a=>({id:a.id,client_id:a.client_id,staff_id:a.assigned_staff_id})),
+        fixed:scope.fixedAccounts.map(f=>({id:f.id,staff_id:f.assigned_staff_id})),
+        claims:related.map(r=>({id:r.id,status:r.status,requested_by:r.requested_by}))};
+      // Keep existing account/line records and history; only change active ownership.
+      await conn.query('UPDATE client_assignments SET is_active=0,updated_at=NOW() WHERE is_active=1 AND client_id IN ('+
+        marks(scope.clientIds)+')',scope.clientIds);
+      for (const c of scope.activeClients) await conn.execute(
+        'INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES (?,?,?,?,1) '+
+        'ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',
+        [c.id,account.account_number,staffId,actorId]);
+      await conn.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=?',[staffId,actorId,account.id]);
+      const fixedIds=scope.fixedAccounts.filter(f=>!['inactive','cancelled'].includes(String(f.account_status||'').toLowerCase())).map(f=>Number(f.id));
+      if(fixedIds.length) await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+marks(fixedIds)+')',[staffId,...fixedIds]);
+      const claimIds=related.map(r=>Number(r.id));
+      const comment='Ownership resolved by '+actor.full_name+': '+reason;
+      for(const r of related){
+        const original=parseProposal(r.proposed_data_json);
+        // An invalid historical proposal is retained verbatim in the row; it is not interpreted.
+        const outcome=Number(r.requested_by)===staffId?'applied':'rejected';
+        const resolved=original?JSON.stringify({...original,management_ownership_resolution:{
+          account_id:Number(account.id),staff_id:staffId,staff_name:staff.full_name,reviewed_by:actorId,reason
+        }}):r.proposed_data_json;
+        await conn.execute('UPDATE data_change_requests SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=?,applied_at=CASE WHEN ?=\'applied\' THEN COALESCE(applied_at,NOW()) ELSE applied_at END,proposed_data_json=? WHERE id=?',
+          [outcome,actorId,comment,outcome,resolved,r.id]);
+        closed.add(Number(r.id));
+      }
+      // Match only the exact system-generated claim references, never unrelated tasks.
+      const [messages]=await conn.query("SELECT id,title,message,status,related_client_id FROM staff_tasks WHERE type='notification' AND title IN ('Client ownership conflict','Client claim awaiting approval') AND related_client_id IN ("+
+        marks([...allClientIds])+") ORDER BY id FOR UPDATE",[...allClientIds]);
+      const claimSet=new Set(claimIds);
+      const messageIds=messages.filter(t=>{
+        const ref=t.title==='Client ownership conflict'?String(t.message||'').match(/\bResolve conflict #(\d+):/i):String(t.message||'').match(/\brequest\s*#(\d+)\b/i);
+        return ref&&claimSet.has(Number(ref[1]));
+      }).map(t=>Number(t.id));
+      if(messageIds.length){
+        const openIds=messages.filter(t=>messageIds.includes(Number(t.id))&&!['completed','cancelled'].includes(t.status)).map(t=>Number(t.id));
+        if(openIds.length){
+          await conn.query("UPDATE staff_tasks SET status='completed',seen_at=COALESCE(seen_at,NOW()),completed_at=NOW(),completion_note=? WHERE id IN ("+marks(openIds)+")",[comment,...openIds]);
+          for(const id of openIds)await conn.execute('INSERT INTO staff_task_comments(task_id,staff_id,comment) VALUES (?,?,?)',[id,actorId,comment]);
+        }
+        // These are existing compatibility tables; absence is allowed only for the named table.
+        for(const [table,sql,params] of [
+          ['staff_task_notifications','UPDATE staff_task_notifications SET resolved_at=COALESCE(resolved_at,NOW()),is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id IN ('+marks(messageIds)+')',messageIds],
+          ['staff_task_workflow',"UPDATE staff_task_workflow SET workflow_state='accepted',completed_by=COALESCE(completed_by,?),completed_at=COALESCE(completed_at,NOW()),acknowledged_by=?,acknowledged_at=NOW() WHERE workflow_state NOT IN ('accepted','cancelled') AND task_id IN ("+marks(messageIds)+")",[actorId,actorId,...messageIds]]
+        ])try{await conn.query(sql,params);}catch(e){if(e.code!=='ER_NO_SUCH_TABLE'||!String(e.sqlMessage||e.message).includes(table))throw e;}
+      }
+      await conn.execute("INSERT INTO staff_tasks(type,title,message,priority,status,assigned_to,created_by,due_at,related_client_id,email_status) VALUES ('notification','Client ownership decision',?,'normal','unread',?,?,NOW(),?,'not_configured')",
+        ['Account '+account.account_number+' and '+scope.activeClients.length+' linked line(s) are assigned to you.',staffId,actorId,scope.activeClients[0].id]);
+      const after={account_id:Number(account.id),staff_id:staffId,staff_name:staff.full_name,client_ids:scope.clientIds,
+        fixed_ids:fixedIds,closed_claim_ids:claimIds,closed_notification_ids:messageIds,reason};
+      await auditDecision(conn,{user:actor,ipAddress:options.ipAddress,userAgent:options.userAgent},request,scope,before,
+        {...after,result_classification:'management_ownership_resolution'},'client_claim_conflict_resolved');
+      groups.push(after);
+    }
+    await conn.commit();
+    return {accounts:groups.length,closedClaims:closed.size};
+  } catch(e) { await conn.rollback();throw e; } finally {conn.release();}
+}
+
 async function decorateLegacyClaimTasks(tasks, user, database = db) {
   const requestIds = uniqueIds(tasks.map(extractLegacyClaimRequestId));
   if (!requestIds.length) return tasks.map(task => ({ ...task, legacyClaim: null }));
@@ -351,4 +471,4 @@ async function decorateLegacyClaimTasks(tasks, user, database = db) {
   });
 }
 
-module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks };
+module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts };
