@@ -3,7 +3,7 @@
 <% const tabUrl = key => `${basePath}/tasks?view=${key}${panelSuffix}`; %>
 <section class="hero-row task-work-hero">
   <div><h1>Tasks & Messages</h1><p>Plan today’s work, follow progress, and approve completed work before it is archived.</p></div>
-  <div class="hero-actions"><a class="btn primary" href="<%= basePath %>/tasks/new<%= panelMode?'?panel=1':'' %>">Send Message / Task</a></div>
+  <div class="hero-actions"><a class="btn" href="<%= basePath %>/upgrade-worklists"><%= management?'Upgrade Work Management':'My Upgrades' %></a><a class="btn primary" href="<%= basePath %>/tasks/new<%= panelMode?'?panel=1':'' %>">Send Message / Task</a></div>
 </section>
 <nav class="task-work-tabs" aria-label="Task and message views">
   <% const tabs=[['active','All Active'],['today','Today'],['priority','My Priority'],['progress','In Progress'],['approval','Awaiting My Approval'],['sent','Sent by Me'],['notifications','Notifications'],['archive','Archive']]; %>
