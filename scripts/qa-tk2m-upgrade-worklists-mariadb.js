@@ -1,0 +1,77 @@
+'use strict';
+// Runs only on the disposable GitHub Actions MariaDB service. Never loads .env or CRM DB configuration.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const mysql=require('mysql2/promise');
+const svc=require('../src/services/tk2m-upgrade-worklists');
+const DATABASE='tk2m_upgrade_worklist_qa';
+const manager={id:1,role:'manager'},staff={id:10,role:'staff'},other={id:20,role:'staff'};
+async function run(){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!=='synthetic-ci-only-not-a-production-secret'||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('This transaction fixture is restricted to the disposable CI database');
+ const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:process.env.QA_DB_PASSWORD,multipleStatements:true};
+ const admin=await mysql.createConnection(config);
+ try{await admin.query('CREATE DATABASE '+DATABASE);}finally{await admin.end();}
+ const db=mysql.createPool({...config,database:DATABASE,connectionLimit:5});
+ try{
+  const [[environment]]=await db.query('SELECT DATABASE() db');assert.equal(environment.db,DATABASE);
+  await db.query("CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT NOT NULL) ENGINE=InnoDB; CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB; CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,client_name VARCHAR(100),cell_number VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT NOT NULL,previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,override_next_date DATE NULL,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB; CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB; CREATE VIEW crm_v_master_actionable_upgrades AS SELECT id,COALESCE(override_next_date,next_upgrade_date) next_upgrade_date FROM clients WHERE is_active=1 AND next_upgrade_date IS NOT NULL");
+  const taskSQL=fs.readFileSync(path.join(__dirname,'../migrations/014_staff_tasks_notifications.sql'),'utf8');await db.query(taskSQL);
+  const auditSQL=fs.readFileSync(path.join(__dirname,'../migrations/019_v3_approvals_permissions_audit.sql'),'utf8');await db.query(auditSQL.slice(auditSQL.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
+  await db.query("CREATE TABLE staff_task_workflow(task_id BIGINT UNSIGNED PRIMARY KEY,workflow_state VARCHAR(40),completed_by BIGINT UNSIGNED NULL,completed_at DATETIME NULL) ENGINE=InnoDB; CREATE TABLE staff_task_notifications(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,task_id BIGINT UNSIGNED,recipient_staff_id BIGINT UNSIGNED,actor_staff_id BIGINT UNSIGNED,event_type VARCHAR(50),notification_text VARCHAR(500),action_required TINYINT,is_read TINYINT DEFAULT 0,read_at DATETIME NULL,resolved_at DATETIME NULL) ENGINE=InnoDB");
+  const migration=fs.readFileSync(path.join(__dirname,'../sql/ONE_OFF_111_tk2m_upgrade_worklists.sql'),'utf8');await db.query(migration);
+  await db.query("INSERT INTO staff_users VALUES (1,'Synthetic Manager','manager',1),(10,'Synthetic Staff A','staff',1),(20,'Synthetic Staff B','staff',1)");
+  const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old_previous,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next");
+  const customers=Array.from({length:57},(_,i)=>[i+1,'Synthetic Client '+(i+1),'070'+String(i+1).padStart(7,'0'),'SYNTHETIC','Test Package','Test Device',1,d.old_previous,d.due,d.due,24]);
+  await db.query('INSERT INTO clients (id,client_name,cell_number,account_number,package_name,handset,is_active,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES ?',[customers]);
+  await db.query('INSERT INTO client_assignments (client_id,account_number,assigned_staff_id,is_active) VALUES ?',[customers.map(r=>[r[0],r[3],10,1])]);
+  const report=ids=>({today:d.today,filters:{staff_id:'10',window:'overdue'},selected:ids.length,groups:[{key:'synthetic',name:'Synthetic Business',account:'SYNTHETIC',contact:{name:'Test Contact',phone:'0110000000',email:'test@example.invalid',note:'Synthetic confirmed'},lines:ids.map(i=>({id:i,next_date:d.due,assigned_staff_id:10}))}]});
+  const send=(ids,key)=>svc.createAllocation(db,{actor:manager,recipientId:10,report:report(ids),requestKey:key.repeat(64)});
+  await assert.rejects(()=>svc.createAllocation(db,{actor:staff,recipientId:10,report:report([1]),requestKey:'a'.repeat(64)}),/Management authorisation/);
+  const sent=await Promise.all([send([1,2],'a'),send([1,2],'b')]);
+  const first=sent.find(x=>x.created===2),duplicate=sent.find(x=>x.created===0);
+  assert.ok(first);assert.equal(duplicate.already,2);
+  const [[n]]=await db.query('SELECT COUNT(*) n FROM staff_tasks');assert.equal(Number(n.n),1);
+  const replay=await svc.createAllocation(db,{actor:manager,recipientId:10,report:report([1,2]),requestKey:sent[0].created===2?'a'.repeat(64):'b'.repeat(64)});
+  assert.equal(replay.id,first.id);assert.equal(replay.replayed,true);
+  await assert.rejects(()=>svc.readWorklist(db,other,first.id),/not assigned/);
+  let work=await svc.readWorklist(db,staff,first.id);assert.equal(work.counts.total,2);assert.equal(work.groups[0].contact,'Test Contact');
+  await svc.markOpened(db,staff,work.list);await svc.markOpened(db,staff,work.list);
+  const [[opens]]=await db.query("SELECT COUNT(*) n FROM staff_task_comments WHERE comment='Opened CRM upgrade worklist'");assert.equal(Number(opens.n),1);
+  let a=work.groups[0].items.find(x=>Number(x.client_id)===1),b=work.groups[0].items.find(x=>Number(x.client_id)===2);
+  const save=(actor,item,outcome,revision,extra={})=>svc.recordOutcome(db,{actor,worklistId:first.id,itemId:Number(item.id),input:{outcome,revision,note:'Synthetic test',...extra}});
+  await assert.rejects(()=>save(other,a,'no_answer',1),/Only the assigned/);
+  await save(staff,a,'no_answer',1,{actual_upgrade_date:d.today,term_months:24});
+  let [[c1]]=await db.query("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') prev,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next FROM clients WHERE id=1");
+  assert.deepEqual(c1,{prev:d.old_previous,next:d.due});
+  await assert.rejects(()=>save(staff,a,'no_answer',1),/already been changed/);
+  await assert.rejects(()=>save(staff,a,'follow_up',2),/follow-up date/);
+  await save(staff,a,'follow_up',2,{follow_up_date:d.today});
+  await save(staff,a,'upgraded',3,{actual_upgrade_date:d.today,term_months:24});
+  [[c1]]=await db.query("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') prev,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next FROM clients WHERE id=1");
+  assert.deepEqual(c1,{prev:d.today,next:d.next});
+  work=await svc.readWorklist(db,staff,first.id);assert.equal(work.counts.completed,1);assert.equal(work.counts.outstanding,1);
+  await db.query('UPDATE client_assignments SET assigned_staff_id=20 WHERE client_id=2');
+  work=await svc.readWorklist(db,staff,first.id);assert.ok(work.groups.some(g=>g.items.some(r=>r.restricted&&!r.cell_number&&!r.contact_email)));
+  assert.equal((await svc.readWorklist(db,manager,first.id)).counts.review,1);
+  await assert.rejects(()=>save(staff,b,'upgraded',1,{actual_upgrade_date:d.today,term_months:24}),/no longer assigned/);
+  await db.query('UPDATE client_assignments SET assigned_staff_id=10 WHERE client_id=2');
+  await db.execute('UPDATE clients SET override_next_date=? WHERE id=2',[d.due]);
+  await assert.rejects(()=>save(staff,b,'upgraded',1,{actual_upgrade_date:d.today,term_months:24}),/Nothing was saved/);
+  const [[c2]]=await db.query("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') prev,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next FROM clients WHERE id=2");
+  assert.deepEqual(c2,{prev:d.old_previous,next:d.due});
+  await db.query('UPDATE clients SET override_next_date=NULL WHERE id=2');
+  const result=await save(staff,b,'upgraded',1,{actual_upgrade_date:d.today,term_months:24});
+  assert.equal(result.done,true);assert.equal(result.outstanding,0);
+  const [[task]]=await db.execute("SELECT t.status,w.workflow_state FROM staff_tasks t JOIN staff_task_workflow w ON w.task_id=t.id WHERE t.id=?",[first.taskId]);
+  assert.deepEqual(task,{status:'completed',workflow_state:'awaiting_sender_ack'});
+  const [[events]]=await db.query('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_events');assert.equal(Number(events.n),4);
+  const [[audits]]=await db.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='upgrade_worklist_contract_completed'");assert.equal(Number(audits.n),2);
+  const large=await send(Array.from({length:55},(_,i)=>i+3),'c');assert.equal(large.created,55);
+  await db.query(migration);
+  const [[preserved]]=await db.query('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items');assert.equal(Number(preserved.n),57);
+  const dashboard=await svc.dashboard(db,staff);assert.equal(dashboard.lists.length,2);assert.equal(dashboard.staff[0].completed,2);assert.equal(dashboard.staff[0].outstanding,55);
+  console.log('TK2M_UPGRADE_WORKLIST_MARIADB_ATOMICITY_AND_ROLE_ISOLATION_PASS');
+ }finally{await db.end();}
+}
+run().catch(e=>{console.error(e);process.exitCode=1;});
