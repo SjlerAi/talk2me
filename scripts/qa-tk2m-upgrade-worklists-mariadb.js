@@ -4,9 +4,45 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const mysql=require('mysql2/promise');
+const crypto=require('node:crypto');
+const zlib=require('node:zlib');
+const {execFileSync}=require('node:child_process');
 const svc=require('../src/services/tk2m-upgrade-worklists');
 const DATABASE='tk2m_upgrade_worklist_qa';
 const manager={id:1,role:'manager'},staff={id:10,role:'staff'},other={id:20,role:'staff'};
+const BEFORE='tk2m_upgrade_worklist_restore_before_qa',AFTER='tk2m_upgrade_worklist_restore_after_qa';
+const oldTables=['staff_users','clients','client_assignments','staff_tasks','staff_task_comments','staff_task_workflow','staff_task_notifications','audit_log'];
+const newTables=['tk2m_upgrade_worklists','tk2m_upgrade_worklist_items','tk2m_upgrade_worklist_events'];
+const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
+async function fingerprint(db,tables){
+ const result={};
+ for(const table of tables){const [rows]=await db.query('SELECT * FROM `'+table+'` ORDER BY 1');result[table]={count:rows.length,digest:sha(JSON.stringify(rows))};}
+ return result;
+}
+function backupSynthetic(){
+ const container=process.env.QA_DB_CONTAINER;
+ if(process.env.GITHUB_ACTIONS!=='true'||!(/^[a-f0-9]{12,64}$/.test(container||'')))throw Error('Disposable MariaDB container identity missing');
+ const raw=execFileSync('docker',['exec','-e','MYSQL_PWD='+process.env.QA_DB_PASSWORD,container,'mariadb-dump','-uroot','--single-transaction','--quick','--skip-add-drop-table',DATABASE],{maxBuffer:16*1024*1024});
+ assert.ok(raw.length>1000);
+ const archive=zlib.gzipSync(raw),verified=zlib.gunzipSync(archive);assert.equal(sha(verified),sha(raw));
+ return archive;
+}
+async function verifyRestore(config,archive,target,expected,expectLedger){
+ if(![BEFORE,AFTER].includes(target))throw Error('Only isolated restore targets allowed');
+ const admin=await mysql.createConnection(config);try{await admin.query('CREATE DATABASE '+target);}finally{await admin.end();}
+ execFileSync('docker',['exec','-i','-e','MYSQL_PWD='+process.env.QA_DB_PASSWORD,process.env.QA_DB_CONTAINER,'mariadb','-uroot',target],{input:zlib.gunzipSync(archive),maxBuffer:16*1024*1024});
+ const restore=mysql.createPool({...config,database:target,connectionLimit:2});
+ try{
+  const [[identity]]=await restore.query('SELECT DATABASE() db');assert.equal(identity.db,target);
+  assert.deepEqual(await fingerprint(restore,Object.keys(expected)),expected);
+  const [ledger]=await restore.execute('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME IN (?,?,?) ORDER BY TABLE_NAME',[target,...newTables]);
+  assert.equal(ledger.length,expectLedger?3:0);
+  const [[before]]=await restore.query("SELECT DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') due FROM crm_v_master_actionable_upgrades WHERE id=1");
+  await restore.query("UPDATE clients SET next_upgrade_date='2099-01-01' WHERE id=1");
+  const [[after]]=await restore.query("SELECT DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') due FROM crm_v_master_actionable_upgrades WHERE id=1");
+  assert.notEqual(before.due,'2099-01-01');assert.equal(after.due,'2099-01-01','Restored view must read from the isolated restored schema');
+ }finally{await restore.end();}
+}
 async function run(){
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!=='synthetic-ci-only-not-a-production-secret'||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('This transaction fixture is restricted to the disposable CI database');
  const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:process.env.QA_DB_PASSWORD,multipleStatements:true};
@@ -19,12 +55,20 @@ async function run(){
   const taskSQL=fs.readFileSync(path.join(__dirname,'../migrations/014_staff_tasks_notifications.sql'),'utf8');await db.query(taskSQL);
   const auditSQL=fs.readFileSync(path.join(__dirname,'../migrations/019_v3_approvals_permissions_audit.sql'),'utf8');await db.query(auditSQL.slice(auditSQL.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
   await db.query("CREATE TABLE staff_task_workflow(task_id BIGINT UNSIGNED PRIMARY KEY,workflow_state VARCHAR(40),completed_by BIGINT UNSIGNED NULL,completed_at DATETIME NULL) ENGINE=InnoDB; CREATE TABLE staff_task_notifications(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,task_id BIGINT UNSIGNED,recipient_staff_id BIGINT UNSIGNED,actor_staff_id BIGINT UNSIGNED,event_type VARCHAR(50),notification_text VARCHAR(500),action_required TINYINT,is_read TINYINT DEFAULT 0,read_at DATETIME NULL,resolved_at DATETIME NULL) ENGINE=InnoDB");
-  const migration=fs.readFileSync(path.join(__dirname,'../sql/ONE_OFF_111_tk2m_upgrade_worklists.sql'),'utf8');await db.query(migration);
+  const migration=fs.readFileSync(path.join(__dirname,'../sql/ONE_OFF_111_tk2m_upgrade_worklists.sql'),'utf8');
+  const statements=migration.split(/\r?\n/).filter(l=>!l.trimStart().startsWith('--')).join('\n').split(/;\s*(?:\r?\n|$)/).map(s=>s.trim()).filter(Boolean);
+  assert.deepEqual(statements.map(s=>s.match(/^CREATE TABLE IF NOT EXISTS ([a-z_]+)/)?.[1]),newTables,'Only the three exact additive ledger tables are in scope');
   await db.query("INSERT INTO staff_users VALUES (1,'Synthetic Manager','manager',1),(10,'Synthetic Staff A','staff',1),(20,'Synthetic Staff B','staff',1)");
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old_previous,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next");
   const customers=Array.from({length:57},(_,i)=>[i+1,'Synthetic Client '+(i+1),'070'+String(i+1).padStart(7,'0'),'SYNTHETIC','Test Package','Test Device',1,d.old_previous,d.due,d.due,24]);
   await db.query('INSERT INTO clients (id,client_name,cell_number,account_number,package_name,handset,is_active,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES ?',[customers]);
   await db.query('INSERT INTO client_assignments (client_id,account_number,assigned_staff_id,is_active) VALUES ?',[customers.map(r=>[r[0],r[3],10,1])]);
+  const preMigration=await fingerprint(db,oldTables);
+  const preBackup=backupSynthetic();
+  await verifyRestore(config,preBackup,BEFORE,preMigration,false);
+  assert.deepEqual(await fingerprint(db,oldTables),preMigration,'Restore must not change source fixture');
+  await db.query(migration);
+  assert.deepEqual(await fingerprint(db,oldTables),preMigration,'Additive migration must preserve every pre-existing row');
   const report=ids=>({today:d.today,filters:{staff_id:'10',window:'overdue'},selected:ids.length,groups:[{key:'synthetic',name:'Synthetic Business',account:'SYNTHETIC',contact:{name:'Test Contact',phone:'0110000000',email:'test@example.invalid',note:'Synthetic confirmed'},lines:ids.map(i=>({id:i,next_date:d.due,assigned_staff_id:10}))}]});
   const send=(ids,key)=>svc.createAllocation(db,{actor:manager,recipientId:10,report:report(ids),requestKey:key.repeat(64)});
   await assert.rejects(()=>svc.createAllocation(db,{actor:staff,recipientId:10,report:report([1]),requestKey:'a'.repeat(64)}),/Management authorisation/);
@@ -71,6 +115,11 @@ async function run(){
   await db.query(migration);
   const [[preserved]]=await db.query('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items');assert.equal(Number(preserved.n),57);
   const dashboard=await svc.dashboard(db,staff);assert.equal(dashboard.lists.length,2);assert.equal(dashboard.staff[0].completed,2);assert.equal(dashboard.staff[0].outstanding,55);
+  const postMigration=await fingerprint(db,[...oldTables,...newTables]);
+  const postBackup=backupSynthetic();
+  await verifyRestore(config,postBackup,AFTER,postMigration,true);
+  assert.deepEqual(await fingerprint(db,[...oldTables,...newTables]),postMigration,'Restoring a populated worklist must not change source customer or event data');
+  console.log('TK2M_UPGRADE_WORKLIST_MARIADB_BACKUP_RESTORE_PASS before and after, exact row fingerprints, isolated view readback');
   console.log('TK2M_UPGRADE_WORKLIST_MARIADB_ATOMICITY_AND_ROLE_ISOLATION_PASS');
  }finally{await db.end();}
 }
