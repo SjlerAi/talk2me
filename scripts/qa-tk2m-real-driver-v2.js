@@ -91,11 +91,11 @@ function exercise(options,body){
   "if(s.failBackup)process.exit(1);",
   "const name='fixture-'+Date.now()+'.sql.gz',b=s.corruptBackup?Buffer.from('invalid gzip'):z.gzipSync(Buffer.from('synthetic recovery data'));",
   "fs.writeFileSync(path.join(process.env.QA_ROOT,'crm-live/backups',name),b,{mode:0o600});",
-  "if(s.cancelDuringBackup){const root=process.env.QA_ROOT,o=path.join(root,'origin'),f=path.join(o,'deploy/tk2m-crm-live-control.json'),m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture owner withdrew approval');}",
+  "if(s.cancelDuringBackup){const root=process.env.QA_ROOT,o=path.join(root,'origin'),f=path.join(o,'deploy/tk2m-crm-live-control.json'),m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;m.route='none';delete m.migration;delete m.adoption;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture owner withdrew approval');}",
   "console.log('BACKUP_READY '+name+' BYTES='+b.length);"
  ].join('\n'));
  setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,badSchema:!!options.badSchema,cancelDuringBackup:!!options.cancelDuringBackup,migrationCalls:0});
- const man={schema:1,environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
+ const man={schema:2,route:options.adopt?'none':options.manual?'manual':'automatic',environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
   request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?oldBranch:newBranch,expected_previous_sha:old};
  if(options.adopt)man.adoption={kind:'verified-manual-release',owner_approved:true,previous_receipt_sha:'a'.repeat(40)};
  if(options.migration&&!options.noMigrationApproval)man.migration={file,sha256:options.wrongMigrationSha?'b'.repeat(64):sha256(contents),owner_approved:true};
@@ -164,7 +164,7 @@ function exercise(options,body){
   "if(s.restartRefused)process.exit(1);",
   "const m=JSON.parse(fs.readFileSync(process.env.QA_ROOT+'/app/.talk2me-release.json','utf8'));",
   "s.worker=m.commit;s.boot='2026-11-27T06:01:00.000Z';",
-  "if(s.cancelAfterActivation&&!s.withdrawn){const root=process.env.QA_ROOT,o=root+'/origin',f=o+'/deploy/tk2m-crm-live-control.json',m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture approval withdrawn after activation');s.withdrawn=true;}",
+  "if(s.cancelAfterActivation&&!s.withdrawn){const root=process.env.QA_ROOT,o=root+'/origin',f=o+'/deploy/tk2m-crm-live-control.json',m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;m.route='none';delete m.migration;delete m.adoption;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture approval withdrawn after activation');s.withdrawn=true;}",
   "fs.writeFileSync(p,JSON.stringify(s));"
  ].join('\n'),0o700);
  let poller=pollerSource.replace('export PATH="/opt/alt/alt-nodejs20/root/usr/bin:/usr/local/bin:/usr/bin:/bin:$PATH"','export PATH="'+bin+':'+path.dirname(process.execPath)+':/usr/local/bin:/usr/bin:/bin"')
@@ -177,8 +177,8 @@ function exercise(options,body){
   .replace('kill -TERM "$current_pid"','exit 97 # real process signals forbidden in fixture');
  assert.doesNotMatch(poller,/\/home\/talk|\/usr\/sbin\/cloudlinux-selector|https:\/\/crm\.tk2m\.co\.za\/api\/|kill -TERM/);
  const pollerPath=root+'/poller.sh';write(pollerPath,poller,0o700);
- const runPoller=()=>{
-  const r=spawnSync('bash',[pollerPath],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile}});
+ const runPoller=(manual=false)=>{
+  const r=spawnSync('bash',[pollerPath,...(manual?['--manual',request]:[])],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile}});
   assert.ifError(r.error);return {status:r.status,output:(r.stdout+r.stderr).trim()};
  };
  const call=(mode,{busy=false,direct=false}={})=>{
@@ -187,7 +187,7 @@ function exercise(options,body){
   if(busy)runArgs=['-c','exec 7>>"$1"; flock -n 7; shift; exec bash "$@"','qa',ops+'/deploy.lock',driverPath,...args];
   else if(!direct&&['run','finalize','rollback'].includes(mode))
    runArgs=['-c','exec 8>>"$1"; flock -n 8; shift; exec bash "$@"','qa',ops+'/production-poller.lock',driverPath,...args];
-  const r=spawnSync('bash',runArgs,{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile}});
+  const r=spawnSync('bash',runArgs,{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile,TK2M_INVOKE_ROUTE:options.manual?'manual':'automatic'}});
   assert.ifError(r.error);return {status:r.status,output:(r.stdout+r.stderr).trim()};
  };
  const ok=(mode,o)=>{const r=call(mode,o);assert.equal(r.status,0,r.output);return r.output};
@@ -250,6 +250,10 @@ try{
   assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.head(),f.next);assert.equal(f.getState().worker,f.next);
   assert.equal(f.getState().migrationCalls,1);assert.equal(f.receipt(),f.request+' '+f.next+' '+newBranch);
   const again=f.runPoller();assert.equal(again.status,0,again.output);assert.equal(f.getState().migrationCalls,1);
+ });
+ scenario('manual approval waits for explicit terminal invocation under same lock',{manual:true},f=>{
+  const pending=f.runPoller();assert.equal(pending.status,0,pending.output);assert.match(pending.output,/MANUAL_PENDING/);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(f.head(),f.old);
+  const r=f.runPoller(true);assert.equal(r.status,0,r.output);assert.match(r.output,/DEPLOY_PROVEN/);assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.getState().worker,f.next);
  });
  scenario('actual poller and paired driver activation failure restores prior source and dependencies',{dependencies:true},f=>{
   f.setState({...f.getState(),restartRefused:true});

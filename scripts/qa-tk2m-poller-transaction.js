@@ -53,7 +53,7 @@ function exercise(scenario,options={}){
   const ops=root+'/crm-live/ops', bin=root+'/bin', state=root+'/state.json';
   for(const dir of [ops,bin,root+'/app/.git',root+'/control/.git',root+'/control/deploy'])fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(root+'/crm-live/PRODUCTION_ACTIVE','synthetic QA\n');
-  const manifest={schema:1,action:options.hold?'hold':'deploy',environment:'tk2m-production',request_id:req,release_branch:branch,release_sha:next,expected_previous_sha:options.wrongBaseline?'d'.repeat(40):old,production_cutover:true,owner_approved:!options.unapproved};
+  const manifest={schema:options.legacy?1:2,action:options.hold?'hold':'deploy',...(options.legacy?{}:{route:options.hold?'none':options.manual?'manual':'automatic'}),environment:'tk2m-production',request_id:req,release_branch:branch,release_sha:next,expected_previous_sha:options.wrongBaseline?'d'.repeat(40):old,production_cutover:true,owner_approved:!options.unapproved};
   fs.writeFileSync(root+'/control/deploy/tk2m-crm-live-control.json',JSON.stringify(manifest));
   fs.writeFileSync(root+'/committed-manifest.json',JSON.stringify(manifest));
   const initial={scenario,origin:options.foreignOrigin?root+'/foreign-origin':root+'/origin',old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
@@ -76,7 +76,7 @@ function exercise(scenario,options={}){
   assert.doesNotMatch(script,/\/home\/talk|\/usr\/sbin\/cloudlinux-selector|https:\/\/crm\.tk2m\.co\.za|kill -TERM/);
   const scriptPath=root+'/poller.sh';
   fs.writeFileSync(scriptPath,script,{mode:0o700});
-  const run=()=>{const r=spawnSync('bash',options.busy?['-c','exec 9>"$1"; flock -x 9; exec bash "$2"','qa',ops+'/production-poller.lock',scriptPath]:[scriptPath],{encoding:'utf8',timeout:20000,env:{PATH:bin+':'+process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:state}});assert.ifError(r.error);return{status:r.status,output:r.stdout+r.stderr,state:JSON.parse(fs.readFileSync(state,'utf8')),receipt:fs.readFileSync(ops+'/last-verified-release','utf8').trim()};};
+  const run=()=>{const r=spawnSync('bash',options.busy?['-c','exec 9>"$1"; flock -x 9; exec bash "$2"','qa',ops+'/production-poller.lock',scriptPath]:[scriptPath,...(options.invokeManual?['--manual',options.wrongRequest?'tk2m-wrong-request':req]:[])],{encoding:'utf8',timeout:20000,env:{PATH:bin+':'+process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:state}});assert.ifError(r.error);return{status:r.status,output:r.stdout+r.stderr,state:JSON.parse(fs.readFileSync(state,'utf8')),receipt:fs.readFileSync(ops+'/last-verified-release','utf8').trim()};};
   const result=run();
   if(options.replay)result.replay=run();
   return result;
@@ -87,6 +87,10 @@ const failed=r=>{assert.notEqual(r.status,0,r.output);assert.doesNotMatch(r.outp
 const noActivation=r=>{failed(r);assert.equal(r.state.current,old);assert.ok(!r.state.trace.includes('run'));assert.ok(!r.state.trace.includes('finalize'));};
 const recovered=r=>{failed(r);assert.equal(r.state.status,'ROLLED_BACK');assert.equal(r.state.current,old);assert.equal(r.state.worker,old);assert.equal(r.state.dependencies,'old');assert.equal(r.receipt,oldReceipt);assert.match(r.output,/previous release restored and hosted proof PASS/);};
 let r=exercise('success',{replay:true});success(r);assert.equal(r.replay.status,0,r.replay.output);assert.equal(r.replay.state.trace.filter(x=>x==='run').length,1);assert.equal(r.replay.state.trace.filter(x=>x==='finalize').length,1);
+r=exercise('success',{manual:true});assert.equal(r.status,0);assert.match(r.output,/MANUAL_PENDING/);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
+r=exercise('success',{manual:true,invokeManual:true});success(r);
+for(const o of [{manual:true,invokeManual:true,wrongRequest:true},{invokeManual:true},{legacy:true}])noActivation(exercise('success',o));
+r=exercise('success',{legacy:true,hold:true,unapproved:true});assert.equal(r.status,0);assert.match(r.output,/HOLD_ACK/);assert.deepEqual(r.state.trace,[]);
 r=exercise('restart-success');success(r);assert.ok(r.state.trace.includes('scoped-restart'));
 r=exercise('success',{hold:true,unapproved:true});assert.equal(r.status,0);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
 assert.equal(r.output.trim(),'TK2M_PRODUCTION_HOLD_ACK control='+control+' request='+req);

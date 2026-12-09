@@ -50,7 +50,8 @@ const JOURNALS=path.join(OPS,'release-journals-v2');
 const [branch,sha,request,mode]=process.argv.slice(2);
 const shaOk=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const digestOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const branchOk=x=>typeof x==='string'&&/^release\/tk2m-[A-Za-z0-9._-]+$/.test(x)&&!x.includes('..')&&!x.endsWith('.lock');
+const releaseBranchOk=x=>typeof x==='string'&&/^release\/tk2m-[A-Za-z0-9._-]+$/.test(x)&&!x.includes('..')&&!x.endsWith('.lock');
+const branchOk=x=>releaseBranchOk(x)||x==='prep/crm-tk2m-subdomain-20261027';
 const requestOk=x=>typeof x==='string'&&/^tk2m-[A-Za-z0-9_-]{8,80}$/.test(x);
 const assert=(v,m)=>{if(!v)throw new Error(m)};
 const read=p=>fs.readFileSync(p,'utf8');
@@ -145,9 +146,10 @@ function manifest(){
  const m=JSON.parse(cmd('python3',['-c',parser],{input:bytes}));
  const fields=['schema','environment','production_cutover','action','owner_approved','request_id','release_sha','release_branch','expected_previous_sha'];
  assert(m&&Object.getPrototypeOf(m)===Object.prototype&&fields.every(k=>Object.hasOwn(m,k))&&
-  Object.keys(m).every(k=>fields.includes(k)||['migration','adoption'].includes(k))&&
-  m.schema===1&&m.environment==='tk2m-production'&&m.production_cutover===true&&
+  Object.keys(m).every(k=>fields.includes(k)||['migration','adoption','route'].includes(k))&&
+  m.schema===2&&m.environment==='tk2m-production'&&m.production_cutover===true&&
   m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
+ assert((m.action==='hold'&&m.route==='none'&&m.owner_approved===false)||(m.action==='deploy'&&['automatic','manual'].includes(m.route)&&m.owner_approved===true&&releaseBranchOk(m.release_branch)),'control route or owner approval');
  if(m.migration!==undefined){
   const x=m.migration;
   assert(x&&Object.keys(x).sort().join(',')==='file,owner_approved,sha256'&&
@@ -164,7 +166,7 @@ function manifest(){
 }
 function approval(expected){
  const m=manifest();
- assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha&&!m.adoption,'release not authorised');
+ assert(m.action==='deploy'&&m.owner_approved===true&&m.expected_previous_sha!==sha&&!m.adoption&&m.route===process.env.TK2M_INVOKE_ROUTE,'release route or owner approval not authorised');
  if(expected)assert(m.controlCommit===expected,'exact release approval changed; do not proceed');
  return m;
 }
@@ -401,7 +403,7 @@ function verifyModes(p,rollback=false){
 function nextMeta(p){
  const now=new Date().toISOString();
  const x={...p.oldMeta,commit:sha,sourceBranch:branch,sourceSnapshot:git('show','-s','--format=%cI',sha),releaseTime:now,activatedAt:now,
-  deploymentMethod:'native-cpanel-guarded-v2',ownerAcceptance:false,productionCutover:true,stagingOnly:false};
+  deploymentMethod:process.env.TK2M_INVOKE_ROUTE==='manual'?'owner-authorized-cpanel-guarded-v41':'github-automatic-guarded-v41',ownerAcceptance:false,productionCutover:true,stagingOnly:false};
  if('branch'in x)x.branch=branch;
  delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;
  return x;

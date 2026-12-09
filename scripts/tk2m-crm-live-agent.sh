@@ -17,6 +17,16 @@ RELEASE_URL=https://crm.tk2m.co.za/api/release
 HEALTH_URL=https://crm.tk2m.co.za/api/health
 
 fail(){ printf 'TK2M_PROD_POLLER_REFUSED: %s\n' "$*" >&2; exit 1; }
+# A manual request is not a competing deployment route. It must identify the
+# exact current GitHub manual approval and acquire this same transaction lock.
+invocation=automatic
+manual_request=
+if [[ $# -ne 0 ]]; then
+  [[ $# -eq 2 && "$1" == --manual && "$2" =~ ^tk2m-[A-Za-z0-9_-]{8,80}$ ]] || fail "invalid invocation"
+  invocation=manual
+  manual_request="$2"
+fi
+export TK2M_INVOKE_ROUTE="$invocation"
 [[ -f /home/talk/crm-live/PRODUCTION_ACTIVE ]] || fail "production marker absent"
 [[ -d "$CONTROL/.git" && -x "$DRIVER" && -d "$APP/.git" ]] || fail "installed production control/driver missing"
 [[ -f "$STATE/production-poller.lock" && ! -L "$STATE/production-poller.lock" ]] || fail "poller lock identity"
@@ -52,11 +62,16 @@ print(json.dumps(json.load(sys.stdin,object_pairs_hook=pairs,parse_constant=bad)
 parsed="$(node - "$canonical" <<'JS'
 const m=JSON.parse(process.argv[2]);
 const fail=t=>{console.error('Invalid TK2M production manifest: '+t);process.exit(2)};
-if(m.schema!==1||m.environment!=='tk2m-production'||m.production_cutover!==true)
+if(!m||Object.getPrototypeOf(m)!==Object.prototype||![1,2].includes(m.schema)||m.environment!=='tk2m-production'||m.production_cutover!==true)
   fail('production identity');
+const fields=['schema','environment','production_cutover','action','owner_approved','request_id','release_sha','release_branch','expected_previous_sha'];
+if(!fields.every(k=>Object.hasOwn(m,k))||Object.keys(m).some(k=>!fields.includes(k)&&!['route','migration','adoption'].includes(k)))fail('manifest fields');
+if(m.schema===1&&(m.action!=='hold'||m.route!==undefined||m.adoption!==undefined||m.migration!==undefined))fail('legacy control is HOLD only');
+if(m.schema===2&&((m.action==='hold'&&m.route!=='none')||(m.action==='deploy'&&!['automatic','manual'].includes(m.route))))fail('release route');
 if(!['hold','deploy'].includes(m.action))fail('action');
 if(typeof m.request_id!=='string'||!/^tk2m-[a-zA-Z0-9_-]{8,80}$/.test(m.request_id))fail('request id');
-if(typeof m.release_branch!=='string'||!/^release\/tk2m-[a-zA-Z0-9._/-]+$/.test(m.release_branch))
+const releaseBranch=typeof m.release_branch==='string'&&/^release\/tk2m-[a-zA-Z0-9._-]+$/.test(m.release_branch)&&!m.release_branch.includes('..')&&!m.release_branch.endsWith('.lock');
+if(!releaseBranch&&!(m.action==='hold'&&m.release_branch==='prep/crm-tk2m-subdomain-20261027'))
   fail('release branch');
 if(typeof m.release_sha!=='string'||!/^[a-f0-9]{40}$/.test(m.release_sha))fail('release SHA');
 if(m.action==='deploy' && m.owner_approved!==true)fail('owner approval');
@@ -64,12 +79,18 @@ if(m.action==='hold' && m.owner_approved!==false)fail('HOLD owner approval');
 if(m.action==='deploy' && (typeof m.expected_previous_sha!=='string' ||
     !/^[a-f0-9]{40}$/.test(m.expected_previous_sha)))fail('previous SHA guard');
 console.log([m.action,m.release_branch,m.release_sha,m.request_id,
-  m.expected_previous_sha||'none'].join(' '));
+  m.expected_previous_sha||'none',m.route||'none'].join(' '));
 JS
 )"
-read -r action branch sha request expected_previous <<< "$parsed"
+read -r action branch sha request expected_previous route <<< "$parsed"
 [[ "$(git -C "$CONTROL" remote get-url --all origin)" == "$CONTROL_ORIGIN" ]] || fail "unexpected control origin"
 [[ "$(timeout -k 5s 30s git -C "$CONTROL" ls-remote "$CONTROL_ORIGIN" "$CONTROL_REF" | cut -f1)" == "$head" ]] || fail "release control changed during approval read"
+if [[ "$invocation" == manual ]]; then
+  [[ "$action" == deploy && "$route" == manual && "$manual_request" == "$request" ]] || fail "manual approval or request differs"
+elif [[ "$action" == deploy && "$route" == manual ]]; then
+  printf 'TK2M_PRODUCTION_MANUAL_PENDING request=%s\n' "$request"
+  exit 0
+fi
 if [[ "$action" == hold ]]; then
   # Explicitly distinguish a validated current HOLD from a busy/no-op.
   # This receipt confirms control acknowledgement, not hosted release proof.
@@ -93,7 +114,7 @@ last="$(cat "$STATE/last-verified-release" 2>/dev/null)" ||
 read -r last_request last_sha last_branch extra <<< "$last"
 [[ "$last_request" =~ ^tk2m-[a-zA-Z0-9_-]{8,80}$ &&
    "$last_sha" =~ ^[a-f0-9]{40}$ &&
-   "$last_branch" =~ ^release/tk2m-[a-zA-Z0-9._/-]+$ &&
+   ( "$last_branch" =~ ^release/tk2m-[a-zA-Z0-9._-]+$ || "$last_branch" == prep/crm-tk2m-subdomain-20261027 ) &&
    -z "${extra:-}" ]] || fail "invalid verified baseline receipt"
 
 prove_live(){
