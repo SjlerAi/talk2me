@@ -497,7 +497,7 @@ def inspect_dump(p, verified):
                 require(len(temp_view) <= 2 * 1024 * 1024, "temporary view bound")
                 if line.endswith(b"*/;"):
                     m = re.fullmatch(rb"/\*!50001 CREATE VIEW \x60([A-Za-z0-9_]{1,64})\x60 AS SELECT\s+"
-                                     rb"(1 AS " + IDENT + rb"(?:,\s*1 AS " + IDENT + rb")*)\s*\*/;",
+                                     rb"((?:1|NULL)\s+AS\s+" + IDENT + rb"(?:,\s*(?:1|NULL)\s+AS\s+" + IDENT + rb")*)\s*\*/;",
                                      temp_view, re.I)
                     require(m is not None, "unsupported temporary view definition")
                     name = m[1].decode()
