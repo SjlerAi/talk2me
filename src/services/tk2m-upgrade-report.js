@@ -130,9 +130,10 @@ async function snapshot(db){
   const conn=await db.getConnection();
   try{
     await conn.query('START TRANSACTION READ ONLY');
-    const [[clock]]=await conn.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') AS today");
+    const [[clock]]=await conn.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') AS today,(SELECT COUNT(*) FROM crm_master_active ar JOIN crm_master_runs mr ON mr.id=ar.run_id AND mr.state='ready' WHERE ar.singleton=1) AS ready");
+    if(Number(clock.ready)!==1)throw Error('The verified master register is not ready.');
     const [staff]=await conn.query('SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id');
-    const [clients]=await conn.query("SELECT raw.id,raw.account_id,raw.client_name,raw.first_name,raw.surname,raw.cell_number,raw.cell_number_normalised,raw.account_number,raw.is_active,raw.lifecycle_status,raw.main_contact_name,raw.main_contact_number,raw.account_authority_status,raw.email,DATE_FORMAT(raw.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(raw.next_upgrade_date,'%Y-%m-%d') next_date,v.master_customer_key,v.master_link_state,ca.account_number linked_account,ca.display_name linked_name FROM clients raw LEFT JOIN crm_v_master_clients v ON v.id=raw.id LEFT JOIN customer_accounts ca ON ca.id=raw.account_id ORDER BY raw.id");
+    const [clients]=await conn.query("SELECT raw.id,raw.account_id,raw.client_name,raw.first_name,raw.surname,raw.cell_number,raw.cell_number_normalised,raw.account_number,raw.is_active,raw.lifecycle_status,raw.main_contact_name,raw.main_contact_number,raw.account_authority_status,raw.email,DATE_FORMAT(raw.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(raw.next_upgrade_date,'%Y-%m-%d') next_date,v.master_customer_key,v.master_link_state,v.master_account_number,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,ca.id linked_account_id,ca.account_number linked_account,ca.display_name linked_name FROM clients raw LEFT JOIN crm_v_master_clients v ON v.id=raw.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=v.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=raw.account_id ORDER BY raw.id");
     if(new Set(clients.map(r=>id(r.id))).size!==clients.length)throw Error('The customer register returned duplicate record identities.');
     const [actions]=await conn.query("SELECT c.id,c.master_customer_key,c.master_account_number,c.client_name,c.account_number,c.cell_number,c.package_name,c.handset,c.contract_term_months,DATE_FORMAT(c.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') next_date,c.last_upgrade_consultant,c.line_status,raw.account_id,ca.id linked_account_id,ca.display_name linked_name,ca.account_number linked_account,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,s.id assigned_staff_id FROM crm_v_master_actionable_upgrades c JOIN clients raw ON raw.id=c.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=c.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=COALESCE(mc.crm_account_id,raw.account_id) LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC,a2.id DESC LIMIT 1) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id AND s.is_active=1 WHERE c.line_status<>'cancelled' AND c.next_upgrade_date IS NOT NULL ORDER BY c.id");
     await conn.rollback();
@@ -172,15 +173,31 @@ function reconcile(source,snap){
     const action=chosen?actionById.get(id(chosen.id)):null;
     comparisons.push({...r,result,candidate_ids:candidates.map(x=>id(x.id)).join(', '),active_candidates:active.length,inactive_candidates:inactive,crm_name:chosen?ownerName(action||chosen):'',crm_account:chosen?accountRef(action||chosen):'',crm_raw_previous:date(chosen?.previous_date),crm_previous:date(action?.previous_date||chosen?.previous_date),crm_next:date(action?.next_date||chosen?.next_date),crm_actionable:action?position(date(action.next_date),snap.today):'Not in actionable report',account_check:accountCheck,previous_check:previousCheck,eligibility_check:eligibilityCheck});
   }
+  const actionPhones=new Set(snap.actions.map(a=>phone(a.cell_number)).filter(Boolean));
+  summary.actionable_unique_mobiles=actionPhones.size;
+  summary.supplier_matches_actionable=[...sourceCounts.keys()].filter(p=>actionPhones.has(p)).length;
+  summary.supplier_outside_actionable=sourceCounts.size-summary.supplier_matches_actionable;
+  summary.crm_actionable_outside_supplier=snap.actions.filter(a=>!sourceCounts.has(phone(a.cell_number))).length;
+  const activePhones=new Set(),outsidePhones=new Set();
+  summary.crm_active_no_valid_mobile=0;
+  summary.crm_active_phone_conflict_rows=0;
+  summary.crm_active_matching_rows=0;
   const crmOnly=[];
   for(const r of snap.clients){
     if(Number(r.is_active))summary.crm_active++;else{summary.crm_inactive++;continue;}
-    if(numbers(r).some(p=>sourceCounts.has(p)))continue;
+    const mobileCandidates=numbers(r);
+    mobileCandidates.forEach(p=>activePhones.add(p));
+    if(!mobileCandidates.length)summary.crm_active_no_valid_mobile++;
+    if(mobileCandidates.length>1)summary.crm_active_phone_conflict_rows++;
+    if(mobileCandidates.some(p=>sourceCounts.has(p))){summary.crm_active_matching_rows++;continue;}
+    mobileCandidates.forEach(p=>outsidePhones.add(p));
     summary.crm_only_active_rows++;
     const a=actionById.get(id(r.id)),status=position(date(a?.next_date),snap.today);
     if(a){summary.crm_only_actionable_rows++;summary[status==='Overdue'?'crm_only_overdue':status==='Due today'?'crm_only_today':'crm_only_future']++;}
     crmOnly.push({id:id(r.id),name:ownerName(a||r),account:accountRef(a||r),phone:text(r.cell_number,80),previous:date(a?.previous_date||r.previous_date),next:date(a?.next_date||r.next_date),status:a?status:'Not in actionable report',note:numbers(r).length!==1?'Mobile requires review':'Preserve CRM-only line'});
   }
+  summary.crm_active_unique_mobile_candidates=activePhones.size;
+  summary.crm_only_active_unique_mobile_candidates=outsidePhones.size;
   return {today:snap.today,summary,comparisons,crmOnly};
 }
 const reportFingerprint=report=>crypto.createHash('sha256').update(JSON.stringify([report.today,report.filters,report.groups])).digest('hex');
