@@ -197,4 +197,34 @@ async function dashboard(db,user){
  }
  return {management:all,lists,staff:[...byStaff.values()].sort((a,b)=>a.name.localeCompare(b.name))};
 }
-module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard};
+// Read the immutable outcome ledger, not just the latest status of a line.
+// Use the same recording calendar as NOW()/CURRENT_DATE() in the CRM database.
+// A repeated contact is another recorded action, not another unique customer line.
+async function dailyActivity(db,user,{day,page}={}){
+ if(!manager(user))throw fail(403,'Management access is required.');
+ const conn=await db.getConnection();
+ const pageSize=50;
+ try{
+  await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+  await conn.beginTransaction();
+  const today=await clock(conn),selected=day==null||day===''?today:date(day);
+  if(!selected||selected>today)throw fail(400,'Select a valid activity date up to today.');
+  const range="e.recorded_at>=? AND e.recorded_at<DATE_ADD(?,INTERVAL 1 DAY)";
+  const [actors]=await conn.query("SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id");
+  const [rows]=await conn.execute("SELECT e.actor_staff_id id,s.full_name name,COUNT(*) actions,COUNT(DISTINCT i.client_id) lines_touched,SUM(e.outcome='contacted') contacted,SUM(e.outcome='no_answer') no_answer,SUM(e.outcome='follow_up') follow_up,SUM(e.outcome='declined') declined,SUM(e.outcome='upgraded') upgraded,DATE_FORMAT(MAX(e.recorded_at),'%H:%i:%s') last_action FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id LEFT JOIN staff_users s ON s.id=e.actor_staff_id WHERE "+range+" GROUP BY e.actor_staff_id,s.full_name ORDER BY s.full_name,e.actor_staff_id",[selected,selected]);
+  const keys=['actions','lines_touched','contacted','no_answer','follow_up','declined','upgraded'];
+  const empty=(n,name)=>({id:Number(n),name:name||'Former staff #'+n,...Object.fromEntries(keys.map(k=>[k,0])),last_action:null});
+  const staff=new Map(actors.map(r=>[Number(r.id),empty(r.id,r.full_name)]));
+  for(const r of rows){const row=empty(r.id,r.name);for(const key of keys)row[key]=Number(r[key]||0);row.last_action=r.last_action;staff.set(row.id,row);}
+  const totals=Object.fromEntries(keys.map(k=>[k,[...staff.values()].reduce((n,r)=>n+r[k],0)]));
+  // Distinct lines across staff are not the sum of per-staff distinct lines.
+  const [[unique]]=await conn.execute("SELECT COUNT(DISTINCT i.client_id) n FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id WHERE "+range,[selected,selected]);
+  totals.lines_touched=Number(unique.n);
+  const pages=Math.max(1,Math.ceil(totals.actions/pageSize));
+  const requested=Number(page),current=Number.isSafeInteger(requested)&&requested>0?Math.min(requested,pages):1;
+  const [events]=await conn.execute("SELECT e.id,e.actor_staff_id,s.full_name staff_name,i.worklist_id,i.id item_id,i.account_name,c.client_name,e.outcome,e.note,DATE_FORMAT(e.recorded_at,'%H:%i:%s') recorded_time,DATE_FORMAT(e.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(e.actual_upgrade_date,'%Y-%m-%d') actual_day,DATE_FORMAT(e.next_upgrade_date,'%Y-%m-%d') next_day,e.term_months FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN staff_users s ON s.id=e.actor_staff_id WHERE "+range+" ORDER BY e.recorded_at DESC,e.id DESC LIMIT ? OFFSET ?",[selected,selected,pageSize,(current-1)*pageSize]);
+  await conn.commit();
+  return {day:selected,today,staff:[...staff.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.id-b.id),totals,events,page:current,pages,pageSize};
+ }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+}
+module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity};
