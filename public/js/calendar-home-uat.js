@@ -311,6 +311,7 @@
           <div class="t2m-home-attention-actions">
             <button type="button" data-home-quick-send aria-label="Send communication">+ Send</button>
             <button type="button" data-os-app="messages" aria-label="Open all recent communications">Communications</button>
+            <button type="button" data-home-upgrades aria-label="My Upgrades" aria-expanded="false">My Upgrades <b data-my-upgrade-count>—</b></button>
           </div>
           <div class="t2m-home-priority-carousel" data-home-priority-carousel aria-label="Browse today's communications">
             <button type="button" class="t2m-home-priority-arrow" data-home-priority-prev aria-label="Previous communications" title="Previous communications" hidden>‹</button>
@@ -333,6 +334,7 @@
           <span>Outstanding Work</span><strong data-home-focus-count="overdue">—</strong><small>Previous days · unfinished</small>
         </button>
       </section>` : ''}
+      ${tk2mPreview?`<section data-home-upgrade-panel aria-label="My Upgrades" hidden></section>`: ''}
       <div class="t2m-home-calendar-controls">
         <button type="button" data-home-prev aria-label="Previous month">‹</button>
         <button type="button" data-home-today-button>Today</button>
@@ -352,6 +354,7 @@
               <div><span>Unfinished instructions from previous days</span><strong>Outstanding Work</strong></div>
               <b data-home-carry-count>0</b>
             </header>
+            <button type="button" data-home-upgrades-carry aria-label="Open My Upgrades from outstanding work" aria-expanded="false">My Upgrades <b data-my-upgrade-count>—</b></button>
             <div data-home-carry-feedback class="t2m-home-carry-feedback" role="status" aria-live="polite" hidden></div>
             <div class="t2m-home-carry-list" data-home-carry-list aria-label="Outstanding work that requires a reply or completion"></div>
             <details class="t2m-home-calendar-fold" data-home-calendar-fold>
@@ -407,6 +410,34 @@
     const dialog = workspace.querySelector('[data-home-reminder-dialog]');
     const reminderForm = workspace.querySelector('[data-home-reminder-form]');
     const reminderStatus = workspace.querySelector('[data-home-reminder-status]');
+    const upgradePanel=workspace.querySelector('[data-home-upgrade-panel]');
+    const upgradeButtons=workspace.querySelectorAll('[data-home-upgrades],[data-home-upgrades-carry]');
+    const setUpgradeExpanded=expanded=>upgradeButtons.forEach(b=>b.setAttribute('aria-expanded',String(expanded)));
+    const upgrades=window.Talk2MeMyUpgrades?.mount(upgradePanel,{
+      basePath,
+      onSummary:summary=>workspace.querySelectorAll('[data-my-upgrade-count]').forEach(node=>{
+        node.textContent=summary?String(summary.outstanding):'—';
+        node.title=summary?summary.ready+' ready now; '+summary.outstanding+' unresolved customer lines':'Upgrade count unavailable';
+      }),
+      onClose:()=>{upgradePanel.hidden=true;setUpgradeExpanded(false);upgradeButtons[0]?.focus();},
+      onSaved:()=>{setTimeout(()=>{load();loadAttention();},100);},
+      openCustomer:(url,item)=>openWorkWindow({id:'upgrade-customer:'+item.client_id,appKey:'customer',title:item.client_name||'Customer',icon:'↗',url,width:1050,height:720})
+    });
+    function openMyUpgrades(selection={}){
+      if(!upgrades){
+        const params=new URLSearchParams({panel:'1'});
+        if(selection.item)params.set('item',selection.item);
+        if(selection.worklist)params.set('worklist',selection.worklist);
+        // If the optional UI asset is unavailable, preserve access without changing My Day.
+        return openWorkWindow({id:'my-upgrades',title:'My Upgrades',url:basePath+'/my-upgrades?'+params,width:1000,height:720});
+      }
+      if(!upgrades.open(selection))return false;
+      setUpgradeExpanded(true);
+      upgradePanel.scrollIntoView({block:'nearest',behavior:'smooth'});
+      return true;
+    }
+    window.Talk2MeMyDayUpgrades={open:openMyUpgrades};
+    upgradeButtons.forEach(button=>button.addEventListener('click',()=>openMyUpgrades()));
 
     const visibleEvents = () => state.staffFilter
       ? state.events.filter(item => staffKey(item) === state.staffFilter)
@@ -445,6 +476,7 @@
     }
 
     function openCommunications(item=null,view='today') {
+      if(item?.worklistTask&&item.direction==='received')return openMyUpgrades({worklist:item.worklistId});
       const options={scope:isManagement&&state.scope==='team'?'team':'mine',view};
       if(item?.kind==='task')options.focusTaskId=Number(item.id);
       if(window.Talk2MeUnifiedInbox?.open)return window.Talk2MeUnifiedInbox.open(options);
@@ -614,6 +646,7 @@
           <span class="t2m-home-carry-subject" title="${esc(title)}">${esc(title)}</span>
           <small>${esc(when)} · ${esc(received)} · Outstanding</small>
           <div class="t2m-home-carry-actions">
+            ${item.worklistTask?`<button type="button" data-carry-upgrade="${id}">${item.direction==='received'?'My Upgrades':'View allocation'}</button>`:''}
             <button type="button" data-carry-reply="${id}">Reply</button>
             ${item.canComplete?`<button type="button" class="is-done" data-carry-done="${id}">Done</button>`:''}
           </div>
@@ -632,6 +665,11 @@
       carryList.querySelector('[data-carry-expand]')?.addEventListener('click',()=>{
         state.carryExpanded=!state.carryExpanded;
         renderCarry();
+      });
+      carryList.querySelectorAll('[data-carry-upgrade]').forEach(button=>button.onclick=()=>{
+        const item=state.outstanding.find(row=>Number(row.id)===Number(button.dataset.carryUpgrade));
+        if(item?.direction==='received')openMyUpgrades({worklist:item.worklistId});
+        else if(item?.worklistId)openWorkWindow({id:'upgrade-list:'+item.worklistId,title:'Upgrade allocation',url:basePath+'/upgrade-worklists/'+item.worklistId,width:1050,height:700});
       });
       carryList.querySelectorAll('[data-carry-reply]').forEach(button=>{
         button.onclick=()=>{
@@ -776,6 +814,7 @@
         button.onclick = () => {
           const item = state.events.find(event => String(event.id) === String(button.dataset.openCalendarItem));
           if (!item?.url) return;
+          if(item.source==='upgrade-followup'&&Number(item.assignedTo)===Number(config.user?.id)){openMyUpgrades({item:item.sourceId});return;}
           if(tk2mPreview && item.source==='task' && window.Talk2MeUnifiedInbox?.open){
             openCommunications({kind:'task',id:item.sourceId});return;
           }
@@ -997,26 +1036,31 @@
 
     window.addEventListener('message', event => {
       if (event.origin !== location.origin) return;
-      if (event.data?.type === 'talk2me:quick-action-saved' || event.data?.type === 'talk2me:calendar-item-updated') {
+      if(event.data?.type==='talk2me:upgrade-outcome-saved'){upgrades?.refreshSummary();}
+      if (event.data?.type === 'talk2me:upgrade-outcome-saved' || event.data?.type === 'talk2me:quick-action-saved' || event.data?.type === 'talk2me:calendar-item-updated') {
         setTimeout(() => { load(); loadAttention(); }, 150);
       }
     });
 
     window.addEventListener('workspace:refresh', () => {
-      setTimeout(() => { load(); loadAttention(); }, 100);
+      setTimeout(() => { load(); loadAttention(); upgrades?.refreshSummary(); }, 100);
     });
     // Refresh remote staff instructions without closing an active quick-reply box.
     window.setInterval(()=>{
+      if(tk2mPreview&&!document.hidden)void upgrades?.refreshSummary();
       if(!tk2mPreview||document.hidden||state.carryBusy||
          workspace.querySelector('[data-carry-form]:not([hidden]),[data-priority-form]:not([hidden])'))return;
       void loadAttention();
     },30000);
     document.addEventListener('visibilitychange',()=>{
-      if(tk2mPreview&&!document.hidden&&!state.carryBusy)void loadAttention();
+      if(tk2mPreview&&!document.hidden&&!state.carryBusy){void loadAttention();void upgrades?.refreshSummary();}
     });
 
     load();
     loadAttention();
+    void upgrades?.refreshSummary();
+    const upgradeParams=new URLSearchParams(location.search||'');
+    if(tk2mPreview&&upgradeParams.get('upgrades')==='1'&&upgrades)openMyUpgrades({item:upgradeParams.get('item'),worklist:upgradeParams.get('worklist')});
   }
 
   // Mount My Day first. The calendar is the primary workspace and must not

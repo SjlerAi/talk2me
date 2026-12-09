@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="<%= basePath %>/public/css/os-sidebar-collapse.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <link rel="stylesheet" href="<%= basePath %>/public/css/os-window-geometry.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <link rel="stylesheet" data-calendar-home-uat href="<%= basePath %>/public/css/calendar-home-uat.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
+  <link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-my-upgrades.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <% if(isStaging || isLive){ %><link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-workspace-preview.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>"><% } %>
   <% if(isLive){ %><link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-quick-communications.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>"><link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-unified-communications.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>"><% } %>
   <% if(isStaging){ %>
@@ -206,6 +207,7 @@
   <script defer src="<%= basePath %>/public/js/os-v6-alpha21.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
   <script defer src="<%= basePath %>/public/js/os-v6-alpha21-7.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
   <script defer src="<%= basePath %>/public/js/os-v6-alpha21-8.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
+  <script defer src="<%= basePath %>/public/js/tk2m-my-upgrades.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
   <script defer data-calendar-home-uat src="<%= basePath %>/public/js/calendar-home-uat.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
   <script defer src="<%= basePath %>/public/js/os-v6-alpha21-17.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>"></script>
   <% if(isManagement){ %><script defer src="<%= basePath %>/public/js/approval-badges.js?v=<%= encodeURIComponent(assetVersion || appVersion) %>" data-base-path="<%= basePath %>"></script><% } %>

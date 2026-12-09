@@ -114,11 +114,11 @@
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <button class="btn primary" type="submit">Accept & Archive</button>
               </form>
-              <form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
+              <% if(item.returnUrl){ %><form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <input name="reason" placeholder="What still needs to be completed?" required>
                 <button class="btn danger" type="submit">Return for More Work</button>
-              </form>
+              </form><% }else{ %><small>Verified contract changes cannot be returned as a generic task. Review the recorded line outcomes.</small><% } %>
             </div>
           <% } %>
         </footer>

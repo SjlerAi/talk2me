@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const { upgradeFollowUpEvents } = require('../services/tk2m-upgrade-worklists');
 
 const router = express.Router();
 const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true';
@@ -355,6 +356,7 @@ router.get('/api/calendar/events', requireAuth, async (req, res, next) => {
       }
     }
 
+    events.push(...await upgradeFollowUpEvents(db,req.session.user,{start,end,team:scope==='team',basePath:res.locals.basePath}));
     const order = { callback: 1, 'follow-up': 2, task: 3, appointment: 4, reminder: 5, birthday: 6, upgrade: 7 };
     events.sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '99:99').localeCompare(String(b.time || '99:99')) || (order[a.type] || 99) - (order[b.type] || 99) || a.title.localeCompare(b.title));
     res.json({ ok: true, scope, start, end, events });

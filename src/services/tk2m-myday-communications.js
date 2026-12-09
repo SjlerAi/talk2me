@@ -26,7 +26,7 @@ function taskItem(t,staffId,isManagementTeam,worklistId){
   assignedTo,createdBy,subject:str(t.title,170),
   text:str(t.message||t.title),acknowledged:Boolean(t.receipt_at),
   acknowledgedAt:t.receipt_at||null,status:str(t.status,30),
-  worklistTask:Boolean(worklistId),
+  worklistTask:Boolean(worklistId),worklistId:worklistId||null,
   canComplete:!worklistId&&(assignedTo===staffId||isManagementTeam) && ['unread','seen','in_progress'].includes(String(t.status)),
   completeOnBehalf:!worklistId&&isManagementTeam && assignedTo!==staffId &&
     ['unread','seen','in_progress'].includes(String(t.status)),

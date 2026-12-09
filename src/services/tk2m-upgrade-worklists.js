@@ -9,7 +9,8 @@ const fail=(status,message)=>Object.assign(new Error(message),{status,expose:tru
 const eq=(a,b)=>String(a??'')===String(b??'');
 const chunk=(rows,size=250)=>Array.from({length:Math.ceil(rows.length/size)},(_,i)=>rows.slice(i*size,(i+1)*size));
 const placeholders=xs=>xs.map(()=>'?').join(',');
-const counts=rows=>({total:rows.length,completed:rows.filter(r=>r.status==='upgraded').length,outstanding:rows.filter(r=>r.status!=='upgraded').length,review:rows.filter(r=>r.status!=='upgraded'&&r.review).length});
+const closed=status=>status==='upgraded'||status==='declined';
+const counts=rows=>({total:rows.length,completed:rows.filter(r=>r.status==='upgraded').length,declined:rows.filter(r=>r.status==='declined').length,outstanding:rows.filter(r=>!closed(r.status)).length,review:rows.filter(r=>!closed(r.status)&&r.review).length});
 const assignmentJoin="LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC,a2.id DESC LIMIT 1) LEFT JOIN staff_users assigned ON assigned.id=a.assigned_staff_id AND assigned.is_active=1";
 const currentFields="c.id client_id,c.is_active,c.client_name,c.cell_number,c.account_number,c.package_name,c.handset,c.contract_term_months,DATE_FORMAT(c.previous_upgrade_date,'%Y-%m-%d') raw_previous,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') raw_next,DATE_FORMAT(v.next_upgrade_date,'%Y-%m-%d') actionable_date,assigned.id current_staff_id";
 async function clock(conn){const [[r]]=await conn.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today");if(!date(r?.today))throw Error('Reporting date unavailable');return r.today;}
@@ -66,14 +67,14 @@ async function createAllocation(db,{actor,recipientId,report,requestKey}){
   for(const r of selected){
    const live=current.get(r.id);
    if(!live||!Number(live.is_active)||id(live.current_staff_id)!==recipient||!eq(live.actionable_date,r.due)||await lockAssignment(conn,live)!==recipient)throw fail(409,'An upgrade date or staff assignment changed. Refresh the report before sending.');
-   const [[prior]]=await conn.execute("SELECT id FROM tk2m_upgrade_worklist_items WHERE client_id=? AND (opportunity_date=? OR status<>'upgraded') LIMIT 1 FOR UPDATE",[r.id,r.due]);
+   const [[prior]]=await conn.execute("SELECT id FROM tk2m_upgrade_worklist_items WHERE client_id=? AND (opportunity_date=? OR status NOT IN ('upgraded','declined')) LIMIT 1 FOR UPDATE",[r.id,r.due]);
    if(prior){already++;continue;}
    candidates.push({...r,rawPrevious:date(live.raw_previous)||null,rawNext:date(live.raw_next)||null});
   }
   if(!candidates.length)return {id:null,taskId:null,created:0,already};
   const [list]=await conn.execute("INSERT INTO tk2m_upgrade_worklists (created_by,recipient_staff_id,request_key,report_date,window_filter) VALUES (?,?,?,?,?)",[actorId,recipient,requestKey,report.today,report.filters.window]);
   const listId=id(list.insertId),title=PREFIX+report.today;
-  const message=candidates.length+' upgrade lines are ready in your CRM worklist. Open the worklist and record each outcome. A contact attempt is not a completed upgrade.';
+  const message=candidates.length+' upgrade lines are ready in My Upgrades on My Day. Open My Upgrades and record each response. Contact attempts remain open; declined and successfully upgraded lines close their current opportunity.';
   const [task]=await conn.execute("INSERT INTO staff_tasks (type,title,message,priority,status,assigned_to,created_by,related_client_id,due_at,email_status) VALUES ('task',?,?,'normal','unread',?,?,NULL,NULL,'not_configured')",[title,message,recipient,actorId]);
   const taskId=id(task.insertId);
   if(!listId||!taskId)throw Error('Missing allocation identity');
@@ -99,7 +100,10 @@ function validateOutcome(input,today){
   if(!actual||actual>today||![24,36].includes(term))throw fail(400,'Enter the actual completed upgrade date and select the confirmed 24- or 36-month contract term.');
   return {outcome,note,revision,follow:null,actual,term};
  }
- return {outcome,note,revision,follow:follow||null,actual:null,term:null};
+ // Declined closes only this opportunity. Other responses retain a retry date.
+ // Default attempts to tomorrow, so Save & Next does not immediately cycle back.
+ const tomorrow=new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+ return {outcome,note,revision,follow:outcome==='declined'?null:follow||tomorrow,actual:null,term:null};
 }
 async function recordOutcome(db,{actor,worklistId,itemId,input}){
  const actorId=id(actor?.id),listId=id(worklistId),lineId=id(itemId);
@@ -115,7 +119,7 @@ async function recordOutcome(db,{actor,worklistId,itemId,input}){
   const [[item]]=await conn.execute("SELECT *,DATE_FORMAT(opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(original_next_date,'%Y-%m-%d') old_next FROM tk2m_upgrade_worklist_items WHERE id=? AND worklist_id=? FOR UPDATE",[lineId,listId]);
   if(!item)throw fail(404,'Worklist item not found.');
   const today=await clock(conn),data=validateOutcome(input,today);
-  if(item.status==='upgraded'||Number(item.revision)!==data.revision)throw fail(409,'This item has already been changed. Refresh the worklist.');
+  if(closed(item.status)||Number(item.revision)!==data.revision)throw fail(409,'This item has already been changed. Refresh the worklist.');
   const live=(await currentRows(conn,[id(item.client_id)])).get(id(item.client_id));
   if(!live||!Number(live.is_active)||id(live.current_staff_id)!==actorId||await lockAssignment(conn,live)!==actorId)throw fail(403,'This line is no longer assigned to you. Ask management to review it.');
   if(!eq(live.actionable_date,item.due)||!eq(live.raw_previous,item.old_previous)||!eq(live.raw_next,item.old_next))throw fail(409,'Contract evidence changed after allocation. Management must review this item.');
@@ -135,12 +139,13 @@ async function recordOutcome(db,{actor,worklistId,itemId,input}){
   if(updated.affectedRows!==1)throw fail(409,'This item changed. Refresh before saving.');
   await conn.execute("INSERT INTO tk2m_upgrade_worklist_events (item_id,actor_staff_id,revision,outcome,note,follow_up_date,actual_upgrade_date,next_upgrade_date,term_months) VALUES (?,?,?,?,?,?,?,?,?)",[lineId,actorId,revision,data.outcome,data.note,data.follow,data.actual,next,data.term]);
   await audit(conn,actorId,complete?'upgrade_worklist_contract_completed':'upgrade_worklist_outcome','clients',id(item.client_id),complete?'Confirmed upgrade and next contract date saved atomically.':'Upgrade work outcome recorded; contract dates unchanged.',{status:item.status,previous_upgrade_date:live.raw_previous,next_upgrade_date:live.raw_next},{worklist_id:listId,item_id:lineId,revision,status:data.outcome,actual_upgrade_date:data.actual,next_upgrade_date:next,term_months:data.term,follow_up_date:data.follow});
-  const [[remaining]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items WHERE worklist_id=? AND status<>'upgraded'",[listId]);
+  const [[remaining]]=await conn.execute("SELECT SUM(status NOT IN ('upgraded','declined')) n,SUM(status='upgraded') upgraded,SUM(status='declined') declined FROM tk2m_upgrade_worklist_items WHERE worklist_id=?",[listId]);
   const done=Number(remaining.n)===0;
-  await conn.execute("UPDATE staff_tasks SET status=?,seen_at=COALESCE(seen_at,NOW()),started_at=COALESCE(started_at,NOW()),completed_at="+(done?'NOW()':'NULL')+",completion_note=? WHERE id=?",[done?'completed':'in_progress',done?'All individual upgrade lines have verified contract updates.':null,list.task_id]);
+  const completion=Number(remaining.declined)>0?'All individual upgrade lines resolved: '+Number(remaining.upgraded)+' successful, '+Number(remaining.declined)+' declined.':'All individual upgrade lines have verified contract updates.';
+  await conn.execute("UPDATE staff_tasks SET status=?,seen_at=COALESCE(seen_at,NOW()),started_at=COALESCE(started_at,NOW()),completed_at="+(done?'NOW()':'NULL')+",completion_note=? WHERE id=?",[done?'completed':'in_progress',done?completion:null,list.task_id]);
   await conn.execute("UPDATE staff_task_workflow SET workflow_state=?,completed_by=?,completed_at="+(done?'NOW()':'NULL')+" WHERE task_id=?",[done?(actorId===id(list.created_by)?'accepted':'awaiting_sender_ack'):'in_progress',done?actorId:null,list.task_id]);
   if(done){
-   await conn.execute("INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (?,?,?)",[list.task_id,actorId,'All worklist lines have verified upgrade completions.']);
+   await conn.execute("INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (?,?,?)",[list.task_id,actorId,completion]);
    await conn.execute("UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()),resolved_at=COALESCE(resolved_at,NOW()) WHERE task_id=? AND recipient_staff_id=?",[list.task_id,actorId]);
    if(actorId!==id(list.created_by))await conn.execute("INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES (?,?,?,'completed',?,1)",[list.task_id,list.created_by,actorId,'All lines in the CRM upgrade worklist are completed. Review the recorded results.']);
   }
@@ -176,25 +181,117 @@ async function readWorklist(db,user,worklistId){
  const groups=new Map();
  const rows=items.map(r=>{
   const assigned=Number(r.is_active)&&id(r.current_staff_id)===id(list.recipient_staff_id);
-  const review=r.status!=='upgraded'&&(!assigned||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next));
+  const review=!closed(r.status)&&(!assigned||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next));
   if(!manager(user)&&!assigned)return {id:r.id,status:r.status,review:true,restricted:true,account_key:'restricted',account_name:'Assignment changed — management review'};
-  return {...r,review,canEdit:id(user.id)===id(list.recipient_staff_id)&&r.status!=='upgraded'&&!review};
+  return {...r,review,canEdit:id(user.id)===id(list.recipient_staff_id)&&!closed(r.status)&&!review};
  });
  for(const r of rows){if(!groups.has(r.account_key))groups.set(r.account_key,{name:r.account_name,account:r.account_reference,contact:r.contact_name,phone:r.contact_phone,email:r.contact_email,evidence:r.contact_evidence,items:[]});groups.get(r.account_key).items.push(r);}
  return {list,groups:[...groups.values()],counts:counts(rows)};
 }
 async function dashboard(db,user){
  const all=manager(user),params=all?[]:[id(user.id)];
- const [lists]=await db.execute("SELECT w.id,w.task_id,w.recipient_staff_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,s.full_name staff_name,t.status task_status,t.seen_at,COUNT(i.id) total,SUM(i.status='upgraded') completed,SUM(i.status<>'upgraded') outstanding,SUM(i.status='upgraded' AND DATE(i.completed_at)=CURRENT_DATE()) completed_today FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id LEFT JOIN staff_users s ON s.id=w.recipient_staff_id LEFT JOIN staff_tasks t ON t.id=w.task_id "+(all?'':'WHERE w.recipient_staff_id=? ')+"GROUP BY w.id,w.task_id,w.recipient_staff_id,w.report_date,w.window_filter,s.full_name,t.status,t.seen_at ORDER BY w.id DESC",params);
+ const [lists]=await db.execute("SELECT w.id,w.task_id,w.recipient_staff_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,s.full_name staff_name,t.status task_status,t.seen_at,COUNT(i.id) total,SUM(i.status='upgraded') completed,SUM(i.status='declined') declined,SUM(i.status NOT IN ('upgraded','declined')) outstanding,SUM(i.status='upgraded' AND DATE(i.completed_at)=CURRENT_DATE()) completed_today FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id LEFT JOIN staff_users s ON s.id=w.recipient_staff_id LEFT JOIN staff_tasks t ON t.id=w.task_id "+(all?'':'WHERE w.recipient_staff_id=? ')+"GROUP BY w.id,w.task_id,w.recipient_staff_id,w.report_date,w.window_filter,s.full_name,t.status,t.seen_at ORDER BY w.id DESC",params);
  const byStaff=new Map();
- function staff(k,name){const key=id(k)||0;if(!byStaff.has(key))byStaff.set(key,{id:key,name:name||'Unassigned',actionable:0,overdue:0,total:0,completed:0,outstanding:0,completed_today:0,not_sent:0,overdue_not_sent:0,review:0});return byStaff.get(key);}
- for(const l of lists){const row=staff(l.recipient_staff_id,l.staff_name);for(const key of ['total','completed','outstanding','completed_today'])row[key]+=Number(l[key]||0);}
+ function staff(k,name){const key=id(k)||0;if(!byStaff.has(key))byStaff.set(key,{id:key,name:name||'Unassigned',actionable:0,overdue:0,total:0,completed:0,declined:0,outstanding:0,completed_today:0,not_sent:0,overdue_not_sent:0,review:0});return byStaff.get(key);}
+ for(const l of lists){const row=staff(l.recipient_staff_id,l.staff_name);for(const key of ['total','completed','declined','outstanding','completed_today'])row[key]+=Number(l[key]||0);}
  if(all){
-  const snap=await snapshot(db),report=buildReport(snap),[open]=await db.query("SELECT i.client_id,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE i.status<>'upgraded'");
-  const action=new Map(snap.actions.map(r=>[id(r.id),r])),raw=new Map(snap.clients.map(r=>[id(r.id),r])),allocated=new Set(open.map(r=>id(r.client_id)));
-  for(const r of open){const a=action.get(id(r.client_id)),c=raw.get(id(r.client_id));if(!a||!c||id(a.assigned_staff_id)!==id(r.recipient_staff_id)||!eq(a.next_date,r.due)||!eq(c.previous_date,r.old_previous)||!eq(c.next_date,r.old_next))staff(r.recipient_staff_id).review++;}
+  const snap=await snapshot(db),report=buildReport(snap),[open]=await db.query("SELECT i.client_id,i.status,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE i.status<>'upgraded'");
+  const action=new Map(snap.actions.map(r=>[id(r.id),r])),raw=new Map(snap.clients.map(r=>[id(r.id),r])),allocated=new Set(open.filter(r=>!closed(r.status)||eq(action.get(id(r.client_id))?.next_date,r.due)).map(r=>id(r.client_id)));
+  for(const r of open){if(closed(r.status))continue;const a=action.get(id(r.client_id)),c=raw.get(id(r.client_id));if(!a||!c||id(a.assigned_staff_id)!==id(r.recipient_staff_id)||!eq(a.next_date,r.due)||!eq(c.previous_date,r.old_previous)||!eq(c.next_date,r.old_next))staff(r.recipient_staff_id).review++;}
   for(const g of report.groups)for(const l of g.lines){const row=staff(l.assigned_staff_id,l.staff);row.actionable++;if(l.status==='Overdue')row.overdue++;if(!allocated.has(id(l.id))){row.not_sent++;if(l.status==='Overdue')row.overdue_not_sent++;}}
  }
  return {management:all,lists,staff:[...byStaff.values()].sort((a,b)=>a.name.localeCompare(b.name))};
 }
-module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard};
+// Read the immutable outcome ledger, not just the latest status of a line.
+// Use the same recording calendar as NOW()/CURRENT_DATE() in the CRM database.
+// A repeated contact is another recorded action, not another unique customer line.
+async function dailyActivity(db,user,{day,page}={}){
+ if(!manager(user))throw fail(403,'Management access is required.');
+ const conn=await db.getConnection();
+ const pageSize=50;
+ try{
+  await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+  await conn.beginTransaction();
+  const today=await clock(conn),selected=day==null||day===''?today:date(day);
+  if(!selected||selected>today)throw fail(400,'Select a valid activity date up to today.');
+  const range="e.recorded_at>=? AND e.recorded_at<DATE_ADD(?,INTERVAL 1 DAY)";
+  const [actors]=await conn.query("SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id");
+  const [rows]=await conn.execute("SELECT e.actor_staff_id id,s.full_name name,COUNT(*) actions,COUNT(DISTINCT i.client_id) lines_touched,SUM(e.outcome='contacted') contacted,SUM(e.outcome='no_answer') no_answer,SUM(e.outcome='follow_up') follow_up,SUM(e.outcome='declined') declined,SUM(e.outcome='upgraded') upgraded,DATE_FORMAT(MAX(e.recorded_at),'%H:%i:%s') last_action FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id LEFT JOIN staff_users s ON s.id=e.actor_staff_id WHERE "+range+" GROUP BY e.actor_staff_id,s.full_name ORDER BY s.full_name,e.actor_staff_id",[selected,selected]);
+  const keys=['actions','lines_touched','contacted','no_answer','follow_up','declined','upgraded'];
+  const empty=(n,name)=>({id:Number(n),name:name||'Former staff #'+n,...Object.fromEntries(keys.map(k=>[k,0])),last_action:null});
+  const staff=new Map(actors.map(r=>[Number(r.id),empty(r.id,r.full_name)]));
+  for(const r of rows){const row=empty(r.id,r.name);for(const key of keys)row[key]=Number(r[key]||0);row.last_action=r.last_action;staff.set(row.id,row);}
+  const totals=Object.fromEntries(keys.map(k=>[k,[...staff.values()].reduce((n,r)=>n+r[k],0)]));
+  // Distinct lines across staff are not the sum of per-staff distinct lines.
+  const [[unique]]=await conn.execute("SELECT COUNT(DISTINCT i.client_id) n FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id WHERE "+range,[selected,selected]);
+  totals.lines_touched=Number(unique.n);
+  const pages=Math.max(1,Math.ceil(totals.actions/pageSize));
+  const requested=Number(page),current=Number.isSafeInteger(requested)&&requested>0?Math.min(requested,pages):1;
+  const [events]=await conn.execute("SELECT e.id,e.actor_staff_id,s.full_name staff_name,i.worklist_id,i.id item_id,i.account_name,c.client_name,e.outcome,e.note,DATE_FORMAT(e.recorded_at,'%H:%i:%s') recorded_time,DATE_FORMAT(e.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(e.actual_upgrade_date,'%Y-%m-%d') actual_day,DATE_FORMAT(e.next_upgrade_date,'%Y-%m-%d') next_day,e.term_months FROM tk2m_upgrade_worklist_events e JOIN tk2m_upgrade_worklist_items i ON i.id=e.item_id LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN staff_users s ON s.id=e.actor_staff_id WHERE "+range+" ORDER BY e.recorded_at DESC,e.id DESC LIMIT ? OFFSET ?",[selected,selected,pageSize,(current-1)*pageSize]);
+  await conn.commit();
+  return {day:selected,today,staff:[...staff.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.id-b.id),totals,events,page:current,pages,pageSize};
+ }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+}
+// All allocations share one personal queue. Counts never include another
+// employee's allocation, even for a manager. The immutable ledger remains
+// the sole source of outcome history; no copies of worklist rows are created.
+const openStatus="i.status NOT IN ('upgraded','declined')";
+const readyStatus="(i.status='pending' OR (i.status IN ('contacted','no_answer','follow_up') AND (i.follow_up_date IS NULL OR i.follow_up_date<=CURRENT_DATE())))";
+const queueConditions={ready:readyStatus,new:"i.status='pending'",retry:"i.status IN ('contacted','no_answer')",follow_up:"i.status='follow_up'",all:openStatus};
+async function myUpgradeSummary(db,user){
+ const actor=id(user?.id);if(!actor)throw fail(403,'Sign in to My Upgrades.');
+ const [[row]]=await db.execute("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,COUNT(i.id) total,COUNT(DISTINCT CASE WHEN "+openStatus+" THEN i.client_id END) outstanding,SUM("+readyStatus+") ready,SUM(i.status='pending') new_count,SUM(i.status IN ('contacted','no_answer')) retry,SUM(i.status='follow_up') follow_up,SUM(i.status='upgraded') upgraded,SUM(i.status='declined') declined FROM tk2m_upgrade_worklists w LEFT JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id WHERE w.recipient_staff_id=?",[actor]);
+ const summary={today:row.today};for(const key of ['total','outstanding','ready','new_count','retry','follow_up','upgraded','declined'])summary[key]=Number(row[key]||0);
+ return summary;
+}
+async function personalQueue(db,user,{queue='ready',item,after,worklist}={}){
+ const actor=id(user?.id);if(!actor)throw fail(403,'Sign in to My Upgrades.');
+ const [[staff]]=await db.execute("SELECT id,is_active FROM staff_users WHERE id=?",[actor]);
+ if(!staff||!Number(staff.is_active))throw fail(403,'Your staff account is not active.');
+ if(!Object.prototype.hasOwnProperty.call(queueConditions,queue))throw fail(400,'Unknown upgrade queue.');
+ const summary=await myUpgradeSummary(db,user);
+ const base="SELECT i.id,i.worklist_id,i.client_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE w.recipient_staff_id=? AND "+openStatus;
+ let chosen;
+ if(item!=null&&item!==''){
+  if(!id(item))throw fail(404,'Upgrade line not found.');
+  [[chosen]]=await db.execute(base+" AND i.id=?",[actor,id(item)]);
+  if(!chosen)throw fail(404,'This open upgrade line is not assigned to you.');
+ }else{
+  const skip=id(after),prefer=id(worklist);
+  const where=base+" AND "+queueConditions[queue]+(skip?" AND i.id<>?":"");
+  const params=skip?[actor,skip]:[actor];
+  // Start with the selected notification's list, then continue across all
+  // allocations. Stable keyset ordering permits Skip without losing the line.
+  [[chosen]]=await db.execute(where+" ORDER BY (i.worklist_id=?) DESC,(i.id>?) DESC,i.id LIMIT 1",[...params,prefer||0,skip||0]);
+ }
+ if(!chosen)return {summary,queue,item:null};
+ const list=await listHeader(db,user,id(chosen.worklist_id));
+ if(id(list.recipient_staff_id)!==actor)throw fail(403,'This worklist is not assigned to you.');
+ const [rows]=await db.execute("SELECT i.id,i.worklist_id,i.client_id,i.status,i.revision,i.last_note,i.contact_name,i.contact_phone,i.contact_evidence,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.id=? AND i.worklist_id=?",[id(chosen.id),id(list.id)]);
+ if(rows.length!==1)throw fail(409,'Conflicting upgrade records require management review.');
+ const r=rows[0];if(closed(r.status))throw fail(409,'This line has already been resolved. Refresh My Upgrades.');
+ const assigned=Number(r.is_active)&&id(r.current_staff_id)===actor;
+ const review=!assigned||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next);
+ await markOpened(db,user,list);
+ const safe={id:id(r.id),worklist_id:id(r.worklist_id),status:r.status,review:!!review,restricted:!assigned};
+ if(review)return {summary,queue,item:safe};
+ return {summary,queue,item:{...safe,revision:Number(r.revision),client_id:id(r.client_id),client_name:r.client_name,cell_number:r.cell_number,account_number:r.account_number,package_name:r.package_name,handset:r.handset,contact_name:r.contact_name,contact_phone:r.contact_phone,contact_evidence:r.contact_evidence,due:r.due,raw_next:r.raw_next,follow_day:r.follow_day,last_note:r.last_note}};
+}
+// Project the existing follow-up dates onto the daily calendar. No second
+// follow-up row or task is created; changing the outcome/date changes this
+// projection automatically. Keep changed assignments/evidence out of staff view.
+async function upgradeFollowUpEvents(db,user,{start,end,team=false,basePath=''}){
+ const actor=id(user?.id);if(!actor)return [];
+ const showTeam=team&&manager(user);
+ const [tables]=await db.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_upgrade_worklists','tk2m_upgrade_worklist_items')");
+ if(tables.length!==2)return [];
+ const [rows]=await db.execute("SELECT i.id,i.worklist_id,i.status,i.last_note,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id,assigned.full_name assigned_name,"+currentFields+" FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.status IN ('contacted','no_answer','follow_up') AND i.follow_up_date BETWEEN ? AND ?"+(showTeam?'':' AND w.recipient_staff_id=?'),showTeam?[start,end]:[start,end,actor]);
+ const multiplicity=new Map(),seen=new Set(),events=[];
+ for(const r of rows)multiplicity.set(id(r.id),(multiplicity.get(id(r.id))||0)+1);
+ for(const r of rows){
+  if(multiplicity.get(id(r.id))!==1||seen.has(id(r.id))||!Number(r.is_active)||id(r.current_staff_id)!==id(r.recipient_staff_id)||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next))continue;
+  seen.add(id(r.id));events.push({id:'upgrade-followup:'+r.id,source:'upgrade-followup',sourceId:id(r.id),type:'follow-up',title:'Upgrade follow-up · '+(r.client_name||'Customer'),details:r.last_note||'',date:r.follow_day,time:null,status:'open',assignedTo:id(r.recipient_staff_id),assignedName:r.assigned_name,clientId:id(r.client_id),clientName:r.client_name,url:id(r.recipient_staff_id)===actor?basePath+'/my-upgrades?item='+id(r.id):basePath+'/upgrade-worklists/'+id(r.worklist_id)+'#item-'+id(r.id),editable:false});
+ }
+ return events;
+}
+module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity,closed,myUpgradeSummary,personalQueue,upgradeFollowUpEvents};

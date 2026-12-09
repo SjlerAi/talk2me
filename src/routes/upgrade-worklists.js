@@ -4,7 +4,7 @@ const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
 const {snapshot,buildReport,reportFingerprint}=require('../services/tk2m-upgrade-report');
-const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard}=require('../services/tk2m-upgrade-worklists');
+const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard,dailyActivity,myUpgradeSummary,personalQueue}=require('../services/tk2m-upgrade-worklists');
 const router=express.Router();
 const token=()=>crypto.randomBytes(32).toString('hex');
 const user=req=>req.session.user;
@@ -22,8 +22,38 @@ function safeToken(a,b){a=String(a||'');b=String(b||'');return /^[a-f0-9]{64}$/.
 function reportCsrf(req){if(!safeToken(req.body.upgrade_csrf,req.session.upgradeReportCsrf))throw fail(403,'The report form expired. Reopen the Upgrade Centre.');}
 function workCsrf(req){if(!req.session.upgradeWorklistCsrf)req.session.upgradeWorklistCsrf=token();return req.session.upgradeWorklistCsrf;}
 function handle(res,next,e){if(e.expose&&[400,403,404,409].includes(e.status))return res.status(e.status).render('error',{title:'Upgrade worklist',message:e.message});return next(e);}
+// Personal My Day entry points use only the authenticated recipient, never a
+// browser-supplied staff identity. The summary does not mark allocations seen.
+function jsonError(res,next,e){if(e.expose&&[400,403,404,409].includes(e.status))return res.status(e.status).json({ok:false,error:e.message});return next(e);}
+router.get('/api/tk2m/my-upgrades/summary',requireAuth,privatePage,async(req,res,next)=>{
+ try{res.json({ok:true,summary:await myUpgradeSummary(db,user(req))});}catch(e){jsonError(res,next,e);}
+});
+router.get('/api/tk2m/my-upgrades',requireAuth,privatePage,async(req,res,next)=>{
+ try{const data=await personalQueue(db,user(req),{queue:String(req.query.queue||'ready'),item:req.query.item,after:req.query.after,worklist:req.query.worklist});return res.json({ok:true,...data,csrf:workCsrf(req)});}catch(e){jsonError(res,next,e);}
+});
+router.post('/api/tk2m/my-upgrades/:worklistId/:itemId/outcome',requireAuth,privatePage,async(req,res,next)=>{
+ try{
+  if(!safeToken(req.body.worklist_csrf,req.session.upgradeWorklistCsrf))throw fail(403,'The worklist form expired. Refresh My Upgrades.');
+  const result=await recordOutcome(db,{actor:user(req),worklistId:id(req.params.worklistId),itemId:id(req.params.itemId),input:req.body});
+  // A successful save is returned independently of the next read, avoiding
+  // false failure/replay if subsequent queue loading is interrupted.
+  return res.json({ok:true,result});
+ }catch(e){jsonError(res,next,e);}
+});
+router.get('/my-upgrades',requireAuth,privatePage,(req,res)=>{
+ // Direct links (including old task links) can open the same workspace; panel
+ // links use its same component rather than nesting a new CRM work window.
+ const params=new URLSearchParams();
+ if(id(req.query.item))params.set('item',String(id(req.query.item)));
+ if(id(req.query.worklist))params.set('worklist',String(id(req.query.worklist)));
+ if(String(req.query.panel)==='1'){
+  return res.render('my-upgrades',{title:'My Upgrades',item:id(req.query.item),worklist:id(req.query.worklist)});
+ }
+ params.set('upgrades','1');
+ return res.redirect(res.locals.basePath+'/workspace?'+params.toString());
+});
 router.get('/upgrade-worklists',requireAuth,privatePage,async(req,res,next)=>{
- try{const data=await dashboard(db,user(req));return res.render('upgrade-worklists',{title:data.management?'Upgrade Work Management':'My Upgrades',...data,notice:req.query.existing==='1'?'These lines already have recorded worklists. No duplicate task was created.':'',created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0)});}catch(e){handle(res,next,e);}
+ try{const data=await dashboard(db,user(req));const activity=data.management?await dailyActivity(db,user(req),{day:req.query.activity_day,page:req.query.activity_page}):null;return res.render('upgrade-worklists',{title:data.management?'Upgrade Work Management':'My Upgrades',...data,activity,notice:req.query.existing==='1'?'These lines already have recorded worklists. No duplicate task was created.':'',created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0)});}catch(e){handle(res,next,e);}
 });
 router.post('/upgrade-worklists/preview',requireAuth,management,privatePage,async(req,res,next)=>{
  try{
@@ -65,7 +95,7 @@ router.get('/upgrade-worklists/task/:taskId',requireAuth,privatePage,async(req,r
   const [[row]]=await db.execute('SELECT id,recipient_staff_id FROM tk2m_upgrade_worklists WHERE task_id=?',[taskId]);
   if(!row)throw fail(404,'Worklist not found.');
   if(!manager(user(req))&&id(row.recipient_staff_id)!==id(user(req).id))throw fail(403,'This worklist is not assigned to you.');
-  return res.redirect(workUrl(req,res,'/upgrade-worklists/'+row.id));
+  return res.redirect(id(row.recipient_staff_id)===id(user(req).id)?workUrl(req,res,'/my-upgrades',{worklist:row.id}):workUrl(req,res,'/upgrade-worklists/'+row.id));
  }catch(e){handle(res,next,e);}
 });
 router.get('/upgrade-worklists/:id',requireAuth,privatePage,async(req,res,next)=>{
