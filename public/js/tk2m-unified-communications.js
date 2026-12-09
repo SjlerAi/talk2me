@@ -140,7 +140,7 @@
  }
  async function act(type,item,button){
    if(busy)return;
-   if(type==='open-worklist'){window.location.assign(base+'/upgrade-worklists/task/'+Number(item.id));return;}
+   if(type==='open-worklist'){if(item.direction==='received'&&window.Talk2MeMyDayUpgrades?.open){if(window.Talk2MeMyDayUpgrades.open({worklist:item.worklistId}))close();}else window.location.assign(base+'/upgrade-worklists/task/'+Number(item.id));return;}
    if(type==='legacy'||type==='reply'){
      const el=button.closest('.tk2m-unified-entry');
      const form=el?.querySelector('.tk2m-unified-inline-reply');
@@ -187,7 +187,7 @@
      // A draft may have opened after the request started. Never replace it.
      if(hasOpenReply())return;
      const focused=focus?[...(data.today||[]),...(data.outstanding||[])].find(i=>i.kind==='task'&&Number(i.id)===focus):null;
-     if(focused?.worklistTask&&focused.direction==='received'){window.location.assign(base+'/upgrade-worklists/task/'+focus);return;}
+     if(focused?.worklistTask&&focused.direction==='received'){if(window.Talk2MeMyDayUpgrades?.open){if(window.Talk2MeMyDayUpgrades.open({worklist:focused.worklistId}))close();}else window.location.assign(base+'/upgrade-worklists/task/'+focus);return;}
      lastItems=Array.isArray(data[activeView])?data[activeView]:[];
      list.replaceChildren();
      for(const item of lastItems)list.appendChild(entry(item));
