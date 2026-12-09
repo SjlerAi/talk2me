@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixed TK2M recovery-only rehearsal. No database/user provisioning or live restore.
 
-This independently installed, pinned helper handles only the known table-only
+This independently installed, pinned helper handles the known table and view
 MariaDB dump format. Unsupported dump features or privileges fail closed.
 It imports into a separately commissioned empty schema, checks every table and
 row count, optionally rehearses the reviewed 040 DDL and ledger, then cleans
@@ -29,8 +29,13 @@ OPS = Path("/home/talk/crm-live/ops")
 BACKUPS = Path("/home/talk/crm-live/backups")
 CLIENT = "/bin/mariadb"
 SOURCE = "talk_crm_stage"
-RECOVERY = "talk_crm_recovery"
-USER = "talk_crm_recover"
+RECOVERY = "talk_crm_recovery_261209"
+USER = "talk_rec261209"
+SOURCE_DEFINER = "talk_crmstg"
+VIEW_NAMES = {"crm_v_master_actionable_upgrades", "crm_v_master_clients",
+              "crm_v_master_service_register", "crm_v_master_upgrade_holds",
+              "crm_v_mobile_events_current", "v_inquiry_daily_summary",
+              "v_today_inquiries", "v_yesterday_inquiries"}
 CONFIG = OPS / "recovery-db.cnf"
 M040 = "040_account_intelligence_identity_decisions.sql"
 H040 = "5e09f62e8026f03301bb6efcfe4a5cf54152ea9a8798457699a6177520d860f6"
@@ -201,8 +206,8 @@ def isolation():
     target = q(USER) + "@" + q("localhost")
     literal_scope = chr(96) + RECOVERY.replace("_", "\\_") + chr(96) + ".*"
     allowed = {"SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REFERENCES",
-               "INDEX", "ALTER", "CREATE TEMPORARY TABLES", "LOCK TABLES"}
-    required = {"SELECT", "INSERT", "CREATE", "DROP", "REFERENCES", "INDEX", "ALTER", "LOCK TABLES"}
+               "INDEX", "ALTER", "CREATE TEMPORARY TABLES", "LOCK TABLES", "CREATE VIEW", "SHOW VIEW"}
+    required = {"SELECT", "INSERT", "CREATE", "DROP", "REFERENCES", "INDEX", "ALTER", "LOCK TABLES", "CREATE VIEW", "SHOW VIEW"}
     seen = set()
     for row in query("SHOW GRANTS;").splitlines():
         match = re.fullmatch(r"GRANT (.+?) ON (.+?) TO (.+)", row)
@@ -222,23 +227,32 @@ def isolation():
             "recovery account sees other databases")
 
 
-def inventory():
-    result = {}
-    text = query("SELECT TABLE_NAME,TABLE_TYPE,ENGINE FROM information_schema.TABLES "
+def object_inventory():
+    tables, views = set(), set()
+    text = query("SELECT TABLE_NAME,TABLE_TYPE,COALESCE(ENGINE,'') FROM information_schema.TABLES "
                  "WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME;")
     for row in text.splitlines():
         if not row:
             continue
         name, kind, engine = row.split("\t")
-        require(bool(NAME.fullmatch(name)) and kind == "BASE TABLE" and engine == "InnoDB",
-                "unsupported recovery object")
-        result[name] = None
-    require(len(result) <= MAX_TABLES, "recovery table limit")
+        require(bool(NAME.fullmatch(name)), "unsupported recovery object name")
+        if kind == "BASE TABLE":
+            require(engine == "InnoDB", "unsupported recovery table engine")
+            tables.add(name)
+        else:
+            require(kind == "VIEW" and not engine and name in VIEW_NAMES,
+                    "unsupported recovery view")
+            views.add(name)
+    require(len(tables) + len(views) <= MAX_TABLES, "recovery object limit")
     objects = query("SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE())"
                     "+(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE())"
                     "+(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE());")
     require(objects == "0", "unexpected recovery executable objects")
-    return set(result)
+    return tables, views
+
+
+def inventory():
+    return object_inventory()[0]
 
 
 def count_rows(names):
@@ -355,12 +369,101 @@ def allowed_session(line):
                    b"@OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS,FOREIGN_KEY_CHECKS=0",
                    b"UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS", b"FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS"},
         b"40111": {b"@OLD_SQL_NOTES=@@SQL_NOTES,SQL_NOTES=0", b"SQL_NOTES=@OLD_SQL_NOTES"},
+        b"50001": {
+            b"@SAVED_CS_CLIENT=@@CHARACTER_SET_CLIENT",
+            b"@SAVED_CS_RESULTS=@@CHARACTER_SET_RESULTS",
+            b"@SAVED_COL_CONNECTION=@@COLLATION_CONNECTION",
+            b"CHARACTER_SET_CLIENT=UTF8MB4", b"CHARACTER_SET_RESULTS=UTF8MB4",
+            b"COLLATION_CONNECTION=UTF8MB4_GENERAL_CI",
+            b"CHARACTER_SET_CLIENT=@SAVED_CS_CLIENT",
+            b"CHARACTER_SET_RESULTS=@SAVED_CS_RESULTS",
+            b"COLLATION_CONNECTION=@SAVED_COL_CONNECTION",
+        },
     }
     return value in exact.get(version, set())
 
 
+# MariaDB emits multiline dummy views, then final canonical CREATE VIEW
+# fragments. Preserve security type and logical SQL, map only the explicitly
+# reviewed source definer to the restricted recovery account, and reject any
+# executable object other than the known views. No arbitrary dump DROP runs.
+VIEW_TOKEN = re.compile(rb"\x60[A-Za-z0-9_]{1,64}\x60|" + STRING +
+                        rb"|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+(?:\.[0-9]+)?|[^\s]")
+DANGEROUS_VIEW_WORDS = {b"INTO", b"OUTFILE", b"DUMPFILE", b"LOAD_FILE", b"SLEEP",
+                        b"BENCHMARK", b"GET_LOCK", b"RELEASE_LOCK", b"IS_FREE_LOCK",
+                        b"IS_USED_LOCK", b"MASTER_POS_WAIT", b"FOUND_ROWS"}
+
+
+def view_tokens(sql, normalize=False):
+    require(0 < len(sql) <= 2 * 1024 * 1024, "view definition bound")
+    tokens = [m for m in VIEW_TOKEN.finditer(sql)]
+    require(tokens and tokens[0].group().upper() == b"SELECT", "view must be SELECT")
+    result, pos, skip_until = [], 0, -1
+    for i, token in enumerate(tokens):
+        require(not sql[pos:token.start()].strip(), "unrecognised view token")
+        pos = token.end()
+        if i <= skip_until:
+            continue
+        value = token.group()
+        plain = value.strip(b"\x60").upper()
+        following = tokens[i + 1].group() if i + 1 < len(tokens) else b""
+        require(value not in (b";", b"@", b"#", b"\\") and
+                not (value == b"/" and following == b"*") and
+                not (value == b"-" and following == b"-"),
+                "unsafe view statement delimiter")
+        if not value.startswith(b"'"):
+            require(plain not in DANGEROUS_VIEW_WORDS, "unsafe view SELECT function")
+        if following == b"." and not value.startswith(b"'"):
+            require(plain not in (b"MYSQL", b"INFORMATION_SCHEMA", b"PERFORMANCE_SCHEMA", b"SYS"),
+                    "cross-system view reference")
+            if plain in (SOURCE.upper().encode(), RECOVERY.upper().encode()):
+                require(normalize or plain == SOURCE.upper().encode(), "unexpected recovery qualifier in source")
+                if normalize:
+                    skip_until = i + 1
+                    continue
+                value = q(RECOVERY).encode()
+        # Preserve original token spelling for literals and identifiers.
+        result.append(value)
+    require(not sql[pos:].strip(), "unrecognised view suffix")
+    return result
+
+
+def mapped_view_sql(sql):
+    # Replace exact source identifier qualifiers only, never quoted literals.
+    view_tokens(sql)
+    tokens = list(VIEW_TOKEN.finditer(sql))
+    edits = []
+    for i, token in enumerate(tokens[:-1]):
+        if token.group().strip(b"\x60").lower() == SOURCE.lower().encode() and \
+                tokens[i+1].group() == b".":
+            edits.append((token.start(), token.end()))
+    for start, end in reversed(edits):
+        sql = sql[:start] + q(RECOVERY).encode() + sql[end:]
+    return sql
+
+
+def verify_views(views):
+    for name, definition in views.items():
+        fields = query("SHOW CREATE VIEW " + q(name) + ";").split("\t")
+        require(len(fields) == 4 and fields[0] == name and fields[2:] == ["utf8mb4", "utf8mb4_general_ci"],
+                "restored view metadata missing")
+        prefix = ("CREATE ALGORITHM=" + definition["algorithm"] + " DEFINER=" +
+                  q(USER) + "@" + q("localhost") + " SQL SECURITY " +
+                  definition["security"] + " VIEW " + q(name) + " AS ")
+        require(fields[1].startswith(prefix), "restored view identity differs")
+        actual = fields[1][len(prefix):].encode()
+        require(view_tokens(actual, normalize=True) ==
+                view_tokens(definition["select"], normalize=True), "restored view definition differs")
+        # A successful SELECT also establishes effective restored access.
+        require(query("SELECT COUNT(*) FROM " + q(name) + ";", timeout=180).isdecimal(),
+                "restored view readback failed")
+
+
 def inspect_dump(p, verified):
     tables, definitions, referenced = {}, {}, set()
+    views, placeholders, view_referenced = {}, set(), set()
+    temp_view = None
+    view_algorithm, view_security = None, None
     ddl = None
     ddl_name = None
     insert_name = None
@@ -379,6 +482,21 @@ def inspect_dump(p, verified):
             require(len(line) <= MAX_LINE and expanded <= MAX_EXPANDED, "dump bound exceeded")
             line = line.strip()
             if not line:
+                continue
+            if temp_view is not None:
+                temp_view += b" " + line
+                require(len(temp_view) <= 2 * 1024 * 1024, "temporary view bound")
+                if line.endswith(b"*/;"):
+                    m = re.fullmatch(rb"/\*!50001 CREATE VIEW \x60([A-Za-z0-9_]{1,64})\x60 AS SELECT\s+"
+                                     rb"(1 AS " + IDENT + rb"(?:,\s*1 AS " + IDENT + rb")*)\s*\*/;",
+                                     temp_view, re.I)
+                    require(m is not None, "unsupported temporary view definition")
+                    name = m[1].decode()
+                    require(name in VIEW_NAMES and name not in placeholders and name not in tables,
+                            "temporary view identity")
+                    placeholders.add(name)
+                    verified.write(b"CREATE VIEW " + q(name).encode() + b" AS SELECT " + m[2] + b";\n")
+                    temp_view = None
                 continue
             if ddl is not None:
                 ddl += b"\n" + line
@@ -418,6 +536,39 @@ def inspect_dump(p, verified):
             if re.fullmatch(br"/\*M!999999\\- enable the sandbox mode \*/", line):
                 verified.write(line + b"\n")
                 continue
+            m = re.fullmatch(rb"/\*!50001 DROP VIEW IF EXISTS \x60([A-Za-z0-9_]{1,64})\x60\s*\*/;", line, re.I)
+            if m:
+                view_referenced.add(m[1].decode())
+                continue
+            if re.match(rb"/\*!50001 CREATE VIEW ", line, re.I):
+                require(not line.endswith(b"*/;") and view_algorithm is None and view_security is None,
+                        "unexpected temporary view format")
+                temp_view = line
+                continue
+            m = re.fullmatch(rb"/\*!50001 CREATE ALGORITHM=(UNDEFINED|MERGE|TEMPTABLE)\s*\*/", line, re.I)
+            if m:
+                require(view_algorithm is None and view_security is None, "nested view definition")
+                view_algorithm = m[1].decode().upper()
+                continue
+            m = re.fullmatch(rb"/\*!50013 DEFINER=\x60([A-Za-z0-9_]{1,64})\x60@\x60localhost\x60 SQL SECURITY (DEFINER|INVOKER)\s*\*/", line, re.I)
+            if m:
+                require(view_algorithm is not None and view_security is None and m[1].decode() == SOURCE_DEFINER,
+                        "unreviewed source view definer")
+                view_security = m[2].decode().upper()
+                continue
+            m = re.fullmatch(rb"/\*!50001 VIEW \x60([A-Za-z0-9_]{1,64})\x60 AS (.+)\s*\*/;", line, re.I)
+            if m:
+                name = m[1].decode()
+                require(view_algorithm is not None and view_security is not None and
+                        name in placeholders and name not in views, "final view identity")
+                body = m[2].rstrip()
+                mapped = mapped_view_sql(body)
+                views[name] = {"algorithm": view_algorithm, "security": view_security, "select": body}
+                verified.write(("CREATE OR REPLACE ALGORITHM=" + view_algorithm + " DEFINER=" +
+                                q(USER) + "@" + q("localhost") + " SQL SECURITY " +
+                                view_security + " VIEW " + q(name) + " AS ").encode() + mapped + b";\n")
+                view_algorithm, view_security = None, None
+                continue
             if allowed_session(line):
                 verified.write(line + b"\n")
                 continue
@@ -453,12 +604,14 @@ def inspect_dump(p, verified):
                     insert_bytes = len(values or b"")
                 continue
             raise Refused("unsupported table-only dump format")
-    require(ddl is None and insert_name is None and header and completed and REQUIRED <= set(tables)
-            and referenced <= set(tables), "dump table inventory incomplete")
+    require(ddl is None and insert_name is None and temp_view is None and view_algorithm is None
+            and view_security is None and header and completed and REQUIRED <= set(tables)
+            and referenced <= set(tables) | set(views) and view_referenced == set(views)
+            and placeholders == set(views) and not set(tables).intersection(views), "dump table/view inventory incomplete")
     verified.flush()
     require(verified.tell() <= MAX_EXPANDED, "verified SQL stream exceeded bound")
     verified.seek(0)
-    return tables, definitions
+    return tables, definitions, views
 
 
 def snapshot_backup(p, before, args, snapshot):
@@ -730,10 +883,10 @@ def main():
         mig = migration_plan(a)
         with tempfile.TemporaryFile(dir=str(OPS)) as snapshot, tempfile.TemporaryFile(dir=str(OPS)) as verified:
             snapshot_backup(p, before, a, snapshot)
-            expected, definitions = inspect_dump(snapshot, verified)
+            expected, definitions, views = inspect_dump(snapshot, verified)
             isolation()
             other_sessions()
-            require(not inventory(), "recovery schema not empty; no cleanup or overwrite authorized")
+            require(object_inventory() == (set(), set()), "recovery schema not empty; no cleanup or overwrite authorized")
             # Durable mutation boundary. Failed, timed out or interrupted SQL
             # is NOT proof of ownership or completion. Keep the marker and
             # all remaining objects, never automatically DROP after failure.
@@ -744,11 +897,12 @@ def main():
                 record_phase(journal, "import_intent", a)
                 isolation()
                 other_sessions()
-                require(not inventory(), "recovery schema changed before import")
+                require(object_inventory() == (set(), set()), "recovery schema changed before import")
                 import_dump(verified)
-                require(inventory() == set(expected), "restored schema inventory mismatch")
+                require(object_inventory() == (set(expected), set(views)), "restored schema inventory mismatch")
                 require(count_rows(set(expected)) == expected, "restored row counts differ from backup")
                 verify_definitions(definitions)
+                verify_views(views)
                 record_phase(journal, "import_verified", a)
                 migration = None
                 if mig is not None:
@@ -760,19 +914,21 @@ def main():
                         and sha256(p) == a.backup_sha256, "backup identity changed during rehearsal")
                 isolation()
                 other_sessions()
-                objects = inventory()
+                objects, restored_views = object_inventory()
                 wanted = set(expected) | (ADDED if mig is not None else set())
-                require(objects == wanted, "unexpected recovery objects; quarantine")
+                require(objects == wanted and restored_views == set(views), "unexpected recovery objects; quarantine")
                 phase_check()
                 record_phase(journal, "cleanup_intent", a)
                 # Only after completely acknowledged import/rehearsal and
                 # exact inventory, under the same exclusive lock.
                 isolation()
                 other_sessions()
-                require(inventory() == wanted, "recovery changed at cleanup boundary")
+                require(object_inventory() == (wanted, set(views)), "recovery changed at cleanup boundary")
+                if views:
+                    query("DROP VIEW " + ",".join(q(n) for n in sorted(views)) + ";", timeout=180)
                 query("SET FOREIGN_KEY_CHECKS=0; DROP TABLE " + ",".join(q(n) for n in sorted(objects))
                       + "; SET FOREIGN_KEY_CHECKS=1;", timeout=180)
-                require(not inventory(), "recovery cleanup incomplete")
+                require(object_inventory() == (set(), set()), "recovery cleanup incomplete")
                 other_sessions()
                 record_phase(journal, "cleanup_verified", a)
             # Preserve the immutable completed attempt evidence. A repeated
@@ -788,7 +944,8 @@ def main():
     print("TK2M_RECOVERY_REHEARSAL_PASS " + json.dumps({
         "request": a.request, "release": a.release, "backup": a.backup,
         "sha256": a.backup_sha256, "size": a.size, "source": SOURCE, "recovery": RECOVERY,
-        "tableCount": len(expected), "rowCountsVerified": True, "cleaned": True,
+        "tableCount": len(expected), "viewCount": len(views), "viewsVerified": True,
+        "rowCountsVerified": True, "cleaned": True,
         "migration": migration,
     }, separators=(",", ":")))
 

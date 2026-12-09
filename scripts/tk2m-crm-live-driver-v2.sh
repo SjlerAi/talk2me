@@ -351,7 +351,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='f5993b5787814d0448d386118153b5f06d0b4432';
+const RECOVERY_HELPER_BLOB='3103a5b802e2b76c4bafed2f4141c3684b7c78f9';
 function recoveryCapability(){
  const helper=path.join(OPS,'tk2m-recovery-rehearsal-v2.py');
  assert(exists(helper)&&exists(path.join(OPS,'recovery-db.cnf')),'commissioned recovery capability missing');
@@ -363,8 +363,9 @@ function recoveryCapability(){
 }
 function checkRecoveryReceipt(b,m,v){
  assert(v&&v.request===request&&v.release===sha&&v.backup===b.name&&v.sha256===b.sha256&&v.size===b.size&&
-  v.source==='talk_crm_stage'&&v.recovery==='talk_crm_recovery'&&Number.isSafeInteger(v.tableCount)&&
-  v.tableCount>0&&v.tableCount<=1000&&v.rowCountsVerified===true&&v.cleaned===true,
+  v.source==='talk_crm_stage'&&v.recovery==='talk_crm_recovery_261209'&&Number.isSafeInteger(v.tableCount)&&
+  v.tableCount>0&&v.tableCount<=1000&&v.rowCountsVerified===true&&v.cleaned===true&&
+  Number.isSafeInteger(v.viewCount)&&v.viewCount>=0&&v.viewCount<=8&&v.viewsVerified===true,
   'exact isolated recovery receipt mismatch');
  if(m)assert(v.migration&&v.migration.file===m.file&&v.migration.sha256===m.sha256&&
   ['applied','already_applied'].includes(v.migration.status),'exact isolated migration rehearsal missing');

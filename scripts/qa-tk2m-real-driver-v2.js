@@ -129,7 +129,7 @@ function exercise(options,body){
   'a=p.parse_args(); s=json.load(open(os.environ["QA_STATE"]))',
   'if s.get("recoveryFails"): sys.exit(1)',
   'm=None if not a.migration_file else {"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied"}',
-  'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery","tableCount":5,"rowCountsVerified":True,"cleaned":True,"migration":m}',
+  'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery_261209","tableCount":5,"viewCount":8,"viewsVerified":True,"rowCountsVerified":True,"cleaned":True,"migration":m}',
   'fault=s.get("recoveryFault")',
   'if fault=="digest": v["sha256"]="f"*64',
   'if fault=="unclean": v["cleaned"]=False',

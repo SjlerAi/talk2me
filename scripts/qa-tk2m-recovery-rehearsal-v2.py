@@ -75,7 +75,7 @@ assert digest(ROOT / "migrations" / M039) == H039
 assert digest(ROOT / "migrations" / M040) == H040
 db("CREATE DATABASE " + qi(SOURCE) + "; CREATE DATABASE " + qi(TARGET) + "; CREATE DATABASE "
    + qi(OTHER) + "; CREATE USER '" + USER + "'@'localhost' IDENTIFIED BY '" + PASSWORD + "';")
-grant("SELECT, INSERT, CREATE, DROP, REFERENCES, INDEX, ALTER, LOCK TABLES", TARGET)
+grant("SELECT, INSERT, CREATE, DROP, REFERENCES, INDEX, ALTER, LOCK TABLES, CREATE VIEW, SHOW VIEW", TARGET)
 db("""
 CREATE TABLE customer_accounts (id INT PRIMARY KEY,label VARCHAR(120) NOT NULL) ENGINE=InnoDB;
 CREATE TABLE clients (id INT PRIMARY KEY,account_id INT NOT NULL,FOREIGN KEY(account_id) REFERENCES customer_accounts(id)) ENGINE=InnoDB;
@@ -93,6 +93,9 @@ INSERT INTO staff_users VALUES (1);
 db((ROOT / "migrations" / M039).read_text(), SOURCE)
 db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
    + M039 + "','" + H039 + "','fixture');", SOURCE)
+db("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW fixture_customers AS SELECT id,label FROM customer_accounts; "
+   "CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW fixture_lines AS "
+   "SELECT c.id,l.account_id FROM fixture_customers c JOIN clients l ON c.id=l.account_id;", SOURCE)
 db("CREATE TABLE sentinel(id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO sentinel VALUES (77);", OTHER)
 before = db("SELECT id,label FROM customer_accounts ORDER BY id; SELECT * FROM clients ORDER BY id;", SOURCE)
 dump = run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID, "mariadb-dump", "-uroot",
@@ -123,8 +126,10 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         '/home/talk/crm-live/backups': str(backups),
         'CLIENT = "/bin/mariadb"': 'CLIENT = "' + str(wrapper) + '"',
         'SOURCE = "talk_crm_stage"': 'SOURCE = "' + SOURCE + '"',
-        'RECOVERY = "talk_crm_recovery"': 'RECOVERY = "' + TARGET + '"',
-        'USER = "talk_crm_recover"': 'USER = "' + USER + '"',
+        'RECOVERY = "talk_crm_recovery_261209"': 'RECOVERY = "' + TARGET + '"',
+        'USER = "talk_rec261209"': 'USER = "' + USER + '"',
+        'SOURCE_DEFINER = "talk_crmstg"': 'SOURCE_DEFINER = "root"',
+        'VIEW_NAMES = {"crm_v_master_actionable_upgrades", "crm_v_master_clients",\n              "crm_v_master_service_register", "crm_v_master_upgrade_holds",\n              "crm_v_mobile_events_current", "v_inquiry_daily_summary",\n              "v_today_inquiries", "v_yesterday_inquiries"}': 'VIEW_NAMES = {"fixture_customers", "fixture_lines"}',
     }
     for old, new in substitutions.items():
         assert text.count(old) == 1, old
@@ -203,13 +208,19 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert v["sha256"] == digest(p) and v["size"] == p.stat().st_size
         assert v["source"] == SOURCE and v["recovery"] == TARGET
         assert v["rowCountsVerified"] and v["cleaned"] and v["tableCount"] == table_count
+        assert v["viewsVerified"] and v["viewCount"] == 2
         return v
 
     p = backup("synthetic", dump)
     v = attempt(p)
     assert v["migration"] is None
     empty()
-    print("PASS exact restricted MariaDB backup restore, all table row counts, cleanup", flush=True)
+    print("PASS exact restricted MariaDB backup restore, table counts, mapped DEFINER/INVOKER views and cleanup", flush=True)
+
+    tampered = dump.replace(b"DEFINER=\x60root\x60@\x60localhost\x60", b"DEFINER=\x60foreign\x60@\x60localhost\x60", 1)
+    assert tampered != dump
+    attempt(backup("wrong-definer", tampered), expected="unreviewed source view definer", request=REQUEST + "-definer")
+    empty()
 
     attempt(p, expected="recovery request already completed")
     v = attempt(p, migration=True, request=REQUEST + "-migration")
