@@ -2,12 +2,13 @@
 <section class="page-head">
   <div><h1>Customers</h1><p>CRM customer and contract-line records linked to the One Master Customer Register. Each business can own several separate lines. Protected changes follow the approval workflow.</p></div>
   <% if(['owner','manager'].includes(currentUser.role)){ %>
-    <% if(currentUser.role==='owner'){ %><a class="btn" href="<%= basePath %>/master-register">Open One Master Register</a><% } %>
+    <% if(currentUser.role==='owner' && !(typeof isLive !== 'undefined' && isLive) && !(typeof isStaging !== 'undefined' && isStaging)){ %><a class="btn" href="<%= basePath %>/master-register">Open One Master Register</a><% } %>
     <a class="btn primary" href="<%= basePath %>/backoffice/clients/new">Add Client / Prospect</a>
   <% } else { %>
     <a class="btn primary" href="<%= basePath %>/queries/new">Quick Add / New Inquiry</a>
   <% } %>
 </section>
+<%- include('partials/tk2m-customer-navigation',{customerSection:'records'}) %>
 <% if(saved){ %><div class="success-box">Client assignment saved.</div><% } %>
 <% if(typeof prospectResult!=='undefined'&&prospectResult){ %><div class="success-box" role="status"><%= ({prospect_archived:'Prospect archived. History retained.',prospect_restored:'Prospect restored.',prospect_converted_to_client:'Won sale recorded. The same customer record and history were retained.'})[prospectResult] %></div><% } %>
 <%

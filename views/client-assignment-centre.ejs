@@ -2,9 +2,10 @@
 <% const viewUrl = key => `${basePath}/clients/assignment-centre?view=${key}${panel}`; %>
 <% const bulk = typeof bulkResult === 'object' && bulkResult ? bulkResult : {}; %>
 <section class="page-head assignment-centre-head">
-  <div><div class="eyebrow">Shared customer ownership</div><h1>Client Assignment Centre</h1><p>Clients are grouped by their unique account number. One claim assigns the main account and every linked mobile line to the same staff member.</p></div>
-  <a class="btn" href="<%= basePath %>/workspace">Return to Workspace</a>
+  <div><div class="eyebrow">Shared customer ownership</div><h1><%= ((typeof isLive !== 'undefined' && isLive) || (typeof isStaging !== 'undefined' && isStaging)) ? 'Account Assignments' : 'Client Assignment Centre' %></h1><p>Clients are grouped by their unique account number. One claim assigns the main account and every linked mobile line to the same staff member.</p></div>
+  <a class="btn" href="<%= basePath %>/workspace" data-tk2m-customer-home>Return to My Day</a>
 </section>
+<%- include('partials/tk2m-customer-navigation',{customerSection:'assignments'}) %>
 <% if(claimed){ %><div class="success-box">Client claimed successfully.</div><% } %>
 <% if(conflict){ %><div class="warning-box">This client is already assigned to <%= conflictOwner||'another staff member' %>. <%= typeof conflictAlreadyResolved!=='undefined'&&conflictAlreadyResolved?'Management has already resolved this claim. Only raise a new dispute with new information.':'Management has been notified to review this conflict.' %></div><% } %>
 <% if(bulk.error){ %><div class="warning-box"><%= bulk.error %></div><% } %>
