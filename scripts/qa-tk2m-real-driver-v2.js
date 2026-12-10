@@ -152,7 +152,7 @@ function exercise(options,body){
   'if a.migration_file:',
   ' j=json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(a.migration_file))),"journal.json")))',
   ' p=j["plan"]["migration"]',
-  ' m={"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied","planSha256":a.plan_sha,"descriptorSha256":p["descriptorSha256"],"preservationSha256":["a"*64],"beforeSchemaSha256":{},"afterSchemaSha256":{"fixture_new":"b"*64},"newTables":["fixture_new"]}',
+  ' m={"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied","planSha256":a.plan_sha,"descriptorSha256":p["descriptorSha256"],"preservationSha256":["a"*64],"beforeSchemaSha256":{},"afterSchemaSha256":{"fixture_new":"b"*64},"newTables":["fixture_new"],"beforeTriggerContext":{},"afterTriggerContext":{}}',
   'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery_261209","tableCount":5,"viewCount":8,"viewsVerified":True,"rowCountsVerified":True,"cleaned":True,"triggersVerified":True,"triggerCount":0,"priorPlanSha256":a.prior_plan_sha,"migration":m}',
   'fault=s.get("recoveryFault")',
   'if fault=="digest": v["sha256"]="f"*64',
