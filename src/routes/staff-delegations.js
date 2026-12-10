@@ -10,6 +10,14 @@ function sameToken(a,b){
 }
 function createRouter({pool=db,authenticate=requireAuth}={}){
   const router=express.Router();
+  router.get('/my-responsibilities',authenticate,async(req,res,next)=>{
+    if(!enabled(res))return res.sendStatus(404);
+    res.set('Cache-Control','private, no-store');
+    try{
+      const tools=await svc.toolsFor(pool,req.session.user);
+      res.render('my-responsibilities',{title:'My Responsibilities',tools});
+    }catch(e){if(e.code==='ER_NO_SUCH_TABLE')return res.status(503).render('error',{title:'Unavailable',message:'Additional responsibilities are not installed.'});next(e);}
+  });
   router.post('/backoffice/staff/:id/delegations',authenticate,async(req,res,next)=>{
     if(!enabled(res))return res.sendStatus(404);
     res.set('Cache-Control','private, no-store');
