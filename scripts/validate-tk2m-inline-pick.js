@@ -120,7 +120,7 @@ const single=ejs.render(pageTemplate,{...ctx(rows.slice(0,2),[rows[0]]),quickMer
 assert.doesNotMatch(single,/id="review-quick-merge-form"/);
 assert.match(single,/This case does not currently have at least two eligible related records/);
 assert.match(route,/candidatesForCase\(selected,req\.session\.user\)/);
-assert.match(route,/quickMerge,quickMergeWarning,formatMergeValue/);
+assert.match(route,/quickMerge,quickMergeWarning,mergeAvailable,formatMergeValue/);
 assert.match(script,/distinct|values\.size===1/);
 assert.match(script,/selected\.size>=2&&primary&&undecided===0/);
 assert.match(script,/preview\.disabled=!ready/);
