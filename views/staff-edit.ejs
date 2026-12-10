@@ -64,6 +64,6 @@
 </div>
 
 <% if (!isNew && typeof delegationPanel !== 'undefined' && delegationPanel) { %>
-  <%- include('staff-delegations-panel',{delegationPanel,delegationsSaved:typeof delegationsSaved!=='undefined'&&delegationsSaved}) %>
+  <%- include('partials/staff-delegations-panel',{delegationPanel,delegationsSaved:typeof delegationsSaved!=='undefined'&&delegationsSaved}) %>
 <% } %>
 <script src="<%= basePath %>/public/js/tk2m-staff-photo-fallback.js" defer></script>
