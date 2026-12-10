@@ -161,6 +161,19 @@ def backup_restore(applied, archive):
     for migration in applied:
         for trigger in migration.triggers:
             assert trigger.name.encode() in full
+            # Exact MariaDB 10.11 trigger-envelope evidence, synthetic only.
+            # Print only the bounded DDL delimiter section, not any table rows.
+            lines = full.splitlines()
+            for i, line in enumerate(lines):
+                if b"TRIGGER " + trigger.name.encode() in line or b"TRIGGER `" + trigger.name.encode() + b"`" in line:
+                    start = max(j for j in range(i + 1) if lines[j].startswith(b"DELIMITER "))
+                    end = next(j for j in range(i + 1, len(lines)) if lines[j].startswith(b"DELIMITER "))
+                    envelope = b"\n".join(lines[start:end+1])
+                    assert len(envelope) <= 8192 and b"INSERT INTO" not in envelope
+                    print("TK2M_SYNTHETIC_TRIGGER_DUMP_ENVELOPE " + repr(envelope))
+                    break
+            else:
+                raise AssertionError("synthetic trigger dump envelope unavailable")
     root("DROP DATABASE " + qi(RECOVERY[0]) + "; CREATE DATABASE " + qi(RECOVERY[0])
          + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
     query_for("root", ROOT_PASSWORD, RECOVERY[0])(tables)
