@@ -651,8 +651,10 @@ def reviewed_trigger_context(mod, applied):
         name, mode, charset, collation, database_collation = fields
         require(re.fullmatch(r"[A-Z0-9_,]*", mode) is not None and "ANSI_QUOTES" not in mode.split(",")
                 and re.fullmatch(r"utf8(?:mb3|mb4)?", charset) is not None
-                and all(re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", x) is not None
-                        for x in (collation, database_collation)), "unsupported reviewed trigger context")
+                and re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", collation) is not None
+                and (database_collation == "latin1_swedish_ci" or
+                     re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", database_collation) is not None),
+                "unsupported reviewed trigger context")
         result[name] = [",".join(sorted(mode.split(","))), charset, collation, database_collation]
     require(set(result) == set(names), "reviewed trigger context missing")
     return result
