@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-hold-customer360-hotfix-20261210-01",
-  "release_branch": "release/tk2m-customer360-hotfix-20261210",
-  "release_sha": "7ad2cc7960937074a0f99f2ae27989cdf77ceccc",
+  "request_id": "tk2m-os-canonical-windows-20261210-01",
+  "release_branch": "release/tk2m-os-canonical-windows-20261210",
+  "release_sha": "3fe0ff328be464021203b6e503926cf5571cbbad",
   "expected_previous_sha": "7ad2cc7960937074a0f99f2ae27989cdf77ceccc",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
