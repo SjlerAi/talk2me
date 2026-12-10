@@ -301,7 +301,7 @@ KEY_COLUMN = IDENT + rb"(?:\(\d+\))?(?:\s+(?:ASC|DESC))?"
 KEY_COLUMNS = rb"\(" + KEY_COLUMN + rb"(?:,\s*" + KEY_COLUMN + rb")*\)"
 KEY = re.compile(rb"(?:PRIMARY KEY|(?:UNIQUE )?KEY " + IDENT + rb") " + KEY_COLUMNS
                  + rb"(?: USING BTREE)?", re.I)
-CHECK = re.compile(rb"CONSTRAINT " + IDENT + rb" CHECK \\(" + IDENT + rb" IS NULL OR " + IDENT + rb" >= " + IDENT + rb"\\)", re.I)
+CHECK = re.compile(rb"CONSTRAINT " + IDENT + rb" CHECK \(" + IDENT + rb" IS NULL OR " + IDENT + rb" >= " + IDENT + rb"\)", re.I)
 FK = re.compile(rb"CONSTRAINT " + IDENT + rb" FOREIGN KEY " + KEY_COLUMNS
                 + rb" REFERENCES " + IDENT + rb"\s*" + KEY_COLUMNS
                 + rb"(?: ON (?:DELETE|UPDATE) (?:RESTRICT|CASCADE|SET NULL|NO ACTION)){0,2}", re.I)
