@@ -1213,7 +1213,7 @@ async function run(){
   assert.equal(await staff.p.locator('a[data-delegated-capability="customers.account_details"]').getAttribute('href'),accountPath);
   await goto(staff.p,accountPath+'?q=Synthetic%20Delegated%20Details&panel=1');
   await staff.p.getByRole('link',{name:'Edit details',exact:true}).click();
-  await staff.p.locator('[name=account_details_csrf]').waitFor();
+  await staff.p.locator('[name=account_details_csrf]').waitFor({state:'attached'});
   await staff.p.setViewportSize({width:820,height:1180});await shot(staff.p,'ipad-delegated-customer-account-details');
   const fields=await staff.p.locator('form[action$="/customers/987/details"]').evaluate(f=>Object.fromEntries(new FormData(f)));
   assert.equal(fields.account_number,'QA-DETAILS');
@@ -1230,6 +1230,14 @@ async function run(){
   assert.deepEqual([Number(changedDetail.account_id),changedDetail.account_number,changedDetail.line_status],[987,'QA-DETAILS','suspended']);
   assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=986 AND account_id=987 AND account_number='QA-DETAILS' AND line_status='active'"),1);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE staff_id=10 AND action_type='delegated_customer_account_details_updated' AND entity_id=987"),1);
+  await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active,lifecycle_status,line_status,contract_term_months) VALUES(984,'Synthetic Unlinked Details','0700000984','27700000984',1,'prospect','active',24)");
+  await db.query("INSERT INTO client_assignments(client_id,assigned_staff_id,is_active,assigned_by) VALUES(984,20,1,1)");
+  await goto(staff.p,'/customers/984/details?panel=1');
+  const linkFields=await staff.p.locator('form[action$="/customers/984/details"]').evaluate(f=>Object.fromEntries(new FormData(f)));
+  const linkPost=await staff.c.request.post(base+'/customers/984/details',{form:{...linkFields,account_number:'QA-DETAILS'},maxRedirects:0});
+  assert.equal(linkPost.status(),302);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=984 AND account_id=987 AND account_number='QA-DETAILS'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id=984 AND assigned_staff_id=20 AND account_number='QA-DETAILS' AND is_active=1"),1);
   await goto(staff.p,'/customers/985/details');assert.equal(await staff.p.locator('[name=account_number]').count(),0);
   await goto(staff.p,detailPath);
   const revokedFields=await staff.p.locator('form[action$="/customers/987/details"]').evaluate(f=>Object.fromEntries(new FormData(f)));
