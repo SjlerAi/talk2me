@@ -148,6 +148,9 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     anchor = 'raise Refused("unsupported table-only dump format")'
     assert text.count(anchor) == 1
     text = text.replace(anchor, 'raise Refused("unsupported table-only dump format: "+repr(line[:160]))')
+    ddl_anchor = '"unsupported table DDL definition"'
+    assert text.count(ddl_anchor) == 1
+    text = text.replace(ddl_anchor, '"unsupported table DDL definition: "+repr(body[:300])')
     helper = ops / "tk2m-recovery-rehearsal-v2.py"
     helper.write_text(text)
     helper.chmod(0o700)
@@ -336,6 +339,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     trigger_dump = run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID, "mariadb-dump",
                         "-uroot", "--single-transaction", "--quick", "--routines", "--events", "--triggers", SOURCE])
     assert b"tk2m_delegations_invalidate_staff" in trigger_dump and b"DELIMITER ;;" in trigger_dump
+    print("TK2M_SYNTHETIC_041_TABLE_DDL " + repr(db("SHOW CREATE TABLE tk2m_staff_delegations;",SOURCE)),flush=True)
     trigger_backup = backup("synthetic-trigger-baseline", trigger_dump)
     grant_before = db(grant_query, SOURCE)
     v = attempt(trigger_backup, previous=first_sha, request=REQUEST + "-trigger-codeonly", table_count=15)
