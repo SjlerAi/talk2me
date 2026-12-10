@@ -484,6 +484,55 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
   } catch(e) { await conn.rollback();throw e; } finally {conn.release();}
 }
 
+// Reallocate a complete verified account, not a single row. This is a separate
+// operation from a contested ownership decision. Never close pending claims or
+// transfer a worklist silently. The visible account/line selection must be fresh.
+async function reassignAccount(clientIdValue, recipientValue, options = {}, database = db) {
+  const actor=options.user, actorId=positiveId(actor?.id), clientId=positiveId(clientIdValue), recipient=positiveId(recipientValue);
+  const reason=clean(options.reason,500);
+  const expected=String(options.expectedClientIds||'').split(',').map(positiveId);
+  const expectedOwner=String(options.expectedOwner??'');
+  if(!actorId||!clientId||!recipient||!reason||!expected.length||expected.some(x=>!x)||!expected.includes(clientId)||
+    (expectedOwner!==''&&!positiveId(expectedOwner)))throw decisionError('Choose a valid account, active recipient and reason.',400);
+  const inherited=['owner','manager'].includes(actor.role);
+  if(!inherited&&(!options.allowDelegated||recipient===actorId))throw decisionError('Account reassignment is not authorised for this recipient.',403);
+  const conn=await database.getConnection();
+  try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+    await conn.beginTransaction();
+    const ids=uniqueIds([actorId,recipient]).sort((a,b)=>a-b);
+    const [staff]=await conn.query('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id IN ('+placeholders(ids)+') ORDER BY id FOR UPDATE',ids);
+    const currentActor=staff.find(x=>Number(x.id)===actorId), target=staff.find(x=>Number(x.id)===recipient);
+    if(!currentActor||currentActor.role!==actor.role||Number(currentActor.is_active)!==1||currentActor.deleted_at!=null)throw decisionError('Staff identity changed.',403);
+    if(!target||Number(target.is_active)!==1||target.deleted_at!=null)throw decisionError('The selected staff member is not active.',409);
+    if(!inherited&&!await require('./tk2m-staff-delegations').allowedInTransaction(conn,actor,'customers.assign'))throw decisionError('This responsibility is no longer authorised.',403);
+    const scope=await loadLockedScope(conn,{client_id:clientId,request_type:'claim_client'},{});
+    const active=scope.clientIds.sort((a,b)=>a-b), beforeIds=uniqueIds(expected).sort((a,b)=>a-b);
+    const account=scope.accounts[0], number=scope.accountNumber;
+    if(!scope.requestedClient||Number(scope.requestedClient.is_active)!==1||JSON.stringify(active)!==JSON.stringify(beforeIds)||
+      normaliseAccount(options.expectedAccount)!==number||scope.accounts.length!==1||!number||
+      !['active','provisional'].includes(clean(account?.account_status,40).toLowerCase())||
+      scope.activeClients.some(c=>Number(c.account_id)!==Number(account.id)||normaliseAccount(c.account_number)!==number)||
+      scope.assignments.some(a=>!active.includes(Number(a.client_id))||normaliseAccount(a.account_number)!==number)||
+      scope.fixedAccounts.some(f=>!['inactive','cancelled'].includes(clean(f.account_status,40).toLowerCase())))
+      throw decisionError('Account links changed, are ambiguous, or include fixed services. Review the account before reallocating.');
+    if(scope.pendingClaims.length)throw decisionError('Resolve the pending ownership claim before reassigning this account.');
+    const owners=uniqueIds([...scope.assignments.map(a=>a.assigned_staff_id),account.assigned_staff_id]);
+    if(owners.length>1||String(owners[0]||'')!==expectedOwner)throw decisionError('Account ownership changed or is disputed. Refresh and review first.');
+    if(owners[0]===recipient)throw decisionError('This account is already assigned to that staff member.');
+    const [open]=await conn.query("SELECT id FROM tk2m_upgrade_worklist_items WHERE client_id IN ("+placeholders(active)+") AND status NOT IN ('upgraded','declined') ORDER BY id FOR UPDATE",active);
+    if(open.length)throw decisionError('An active upgrade worklist exists. Complete or reconcile the outstanding work first.');
+    await conn.query('UPDATE client_assignments SET is_active=0,updated_at=NOW() WHERE is_active=1 AND client_id IN ('+placeholders(active)+')',active);
+    for(const id of active)await conn.execute('INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES (?,?,?,?,1) ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',[id,account.account_number,recipient,actorId]);
+    await conn.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=?',[recipient,actorId,account.id]);
+    const [proof]=await conn.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN ('+placeholders(active)+') ORDER BY client_id FOR UPDATE',active);
+    if(proof.length!==active.length||proof.some((r,i)=>Number(r.client_id)!==active[i]||Number(r.assigned_staff_id)!==recipient))throw decisionError('Assignment verification failed; no changes were saved.');
+    await conn.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[actorId,'account_reassigned','customer_accounts',account.id,'Verified account reassignment',JSON.stringify({staff_id:owners[0]||null,client_ids:active}),JSON.stringify({staff_id:recipient,client_ids:active,reason})]);
+    await conn.commit();
+    return {accountId:Number(account.id),lines:active.length};
+  }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+}
+
 async function decorateLegacyClaimTasks(tasks, user, database = db) {
   const requestIds = uniqueIds(tasks.map(extractLegacyClaimRequestId));
   if (!requestIds.length) return tasks.map(task => ({ ...task, legacyClaim: null }));
@@ -502,4 +551,4 @@ async function decorateLegacyClaimTasks(tasks, user, database = db) {
   });
 }
 
-module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts };
+module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts, reassignAccount };
