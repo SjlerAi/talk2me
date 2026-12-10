@@ -453,17 +453,18 @@ function nextMeta(p){
  delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;
  return x;
 }
-function migrate(candidate,p){
+function migrate(candidate,p,preflightOnly=false){
  const modules=p.depChange?path.join(candidate,'node_modules'):DEPS;
  const result=cmd(process.execPath,['-r',path.join(modules,'dotenv/config'),path.join(candidate,'scripts/migrate.js'),
   '--only='+p.migration.file,'--sha256='+p.migration.sha256,'--plan-sha256='+p.migration.plan_sha256,
-  '--request='+request,'--control-commit='+p.controlCommit,'--release-sha='+sha],{
+  '--request='+request,'--control-commit='+p.controlCommit,'--release-sha='+sha,
+  ...(preflightOnly?['--preflight-only=true']:[])],{
   cwd:candidate,env:{...process.env,NODE_PATH:modules,DOTENV_CONFIG_PATH:RUNTIME}
  });
  const prefix='TK2M_EXACT_MIGRATION ';
  assert(result.startsWith(prefix)&&!result.includes('\n'),'exact reviewed migration receipt unavailable');
  const v=JSON.parse(result.slice(prefix.length));
- assert(v.status==='applied'&&v.migration===p.migration.file&&v.checksum===p.migration.sha256&&
+ assert(v.status===(preflightOnly?'preflight_verified':'applied')&&v.migration===p.migration.file&&v.checksum===p.migration.sha256&&
   v.planSha256===p.migration.plan_sha256&&v.descriptorSha256===p.migration.descriptorSha256,'scoped migration receipt mismatch');
  return v;
 }
@@ -548,6 +549,10 @@ function main(){
   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
   clean();verifyBaselinePermissions(p);approval(p.controlCommit);
   if(p.migration){
+   // A read-only source preflight refusal is an ordinary pre-activation failure.
+   // Preserve uncertainty only once the actual write-capable runner is admitted.
+   j.migrationPreflight=migrate(candidate,p,true);save(j);
+   approval(p.controlCommit);
    j.migrationStarted=true;save(j);
    approval(p.controlCommit);
    assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration bytes changed before execution');
