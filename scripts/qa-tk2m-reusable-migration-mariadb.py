@@ -171,6 +171,8 @@ def backup_restore(applied, archive):
                     envelope = b"\n".join(lines[start:end+1])
                     assert len(envelope) <= 8192 and b"INSERT INTO" not in envelope
                     print("TK2M_SYNTHETIC_TRIGGER_DUMP_ENVELOPE " + repr(envelope))
+                    context = [line for line in lines[max(0, start-18):start] + lines[end+1:end+19] if b"SET " in line and line.lstrip().startswith(b"/*!")]
+                    print("TK2M_SYNTHETIC_TRIGGER_SESSION_CONTEXT " + repr(context))
                     break
             else:
                 raise AssertionError("synthetic trigger dump envelope unavailable")
