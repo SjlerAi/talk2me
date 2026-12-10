@@ -318,3 +318,189 @@ def pending_from_existing_ledger(plan, rows):
         else:
             pending.append(m)
     return tuple(pending)
+
+
+# Reusable execution core, adapted from the Kloka rehearsal/apply sequence.
+# Connections and durable journalling are supplied by separately reviewed
+# adapters. No production invocation is registered by this source slice.
+
+
+def verify_database_identity(query, identity, needs_trigger, recovery=False):
+    schema, user = identity
+    need(type(schema) is str and LOWER_IDENT.fullmatch(schema)
+         and type(user) is str and LOWER_IDENT.fullmatch(user), "database identity format")
+    actual = query("SELECT DATABASE(),CURRENT_USER(),VERSION();").decode().strip().split("\t")
+    need(len(actual) == 3 and actual[0] == schema and actual[1] == user + "@localhost"
+         and "mariadb" in actual[2].lower(), "database connection identity mismatch")
+    need("ANSI_QUOTES" not in query("SELECT @@SESSION.sql_mode;").decode().strip().split(","),
+         "unsupported SQL mode")
+    need(set(query("SHOW DATABASES;").decode().splitlines()) <= {"information_schema", schema},
+         "database identity can access neighboring schemas")
+    tick = chr(96)
+    scope = tick + schema.replace("_", "\\_") + tick + ".*"
+    principal = tick + user + tick + "@" + tick + "localhost" + tick
+    allowed = {"SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "INDEX",
+               "REFERENCES", "CREATE VIEW", "SHOW VIEW", "LOCK TABLES", "TRIGGER",
+               "CREATE TEMPORARY TABLES"}
+    if recovery:
+        allowed.add("DROP")
+    required = {"SELECT", "INSERT", "UPDATE", "CREATE", "ALTER", "INDEX",
+                "REFERENCES", "CREATE VIEW", "SHOW VIEW"}
+    if needs_trigger:
+        required.add("TRIGGER")
+    privileges, usage = set(), False
+    for row in query("SHOW GRANTS;").decode().splitlines():
+        match = re.fullmatch(r"GRANT (.+?) ON (.+?) TO (.+)", row)
+        need(match is not None and not re.search(r"WITH (?:GRANT|ADMIN) OPTION", row, re.I),
+             "unexpected database grant")
+        rights, target, grantee = match.groups()
+        if rights == "USAGE" and target == "*.*":
+            need(not usage and (grantee == principal or grantee.startswith(principal + " IDENTIFIED BY ")),
+                 "unexpected global grant")
+            usage = True
+        else:
+            need(target == scope and grantee == principal, "nonexclusive database grant")
+            privileges.update(x.strip().upper() for x in rights.split(","))
+    need(usage and required <= privileges <= allowed, "database privileges differ from reviewed scope")
+
+
+def ledger_rows(query):
+    raw = query("SELECT migration_name,checksum FROM schema_migrations ORDER BY migration_name;")
+    need(type(raw) is bytes and len(raw) <= 1024 * 1024, "migration ledger result bound")
+    rows = []
+    for row in raw.decode("utf-8").splitlines():
+        fields = row.split("\t")
+        need(len(fields) == 2, "migration ledger row format")
+        rows.append(tuple(fields))
+    need(len(rows) <= 4096, "migration ledger size")
+    return tuple(rows)
+
+
+def trigger_inventory(query, applied, identity):
+    """Verify exact reviewed executable objects, including mapped definer.
+
+    The plan is additive: previously applied trigger definitions may not be
+    edited. A restored trigger must use the restricted recovery identity,
+    never the production definer. This inspects only object metadata.
+    """
+    expected = {}
+    for migration in applied:
+        for sql in migration.sql:
+            match = TRIGGER_HEADER.fullmatch(sql[:-1])
+            if match is None:
+                continue
+            name, table, body, target = match.groups()
+            need(name not in expected, "duplicate historical trigger name")
+            expected[name] = (table, "AFTER", "UPDATE", "ROW",
+                              identity[1] + "@localhost", tuple(TOKEN.findall(body)))
+    raw = query("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,"
+                "ACTION_ORIENTATION,DEFINER,HEX(ACTION_STATEMENT) FROM information_schema.TRIGGERS "
+                "WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;")
+    need(type(raw) is bytes and len(raw) <= 1024 * 1024, "trigger metadata bound")
+    actual = {}
+    for row in raw.decode("utf-8").splitlines():
+        fields = row.split("\t")
+        need(len(fields) == 7 and fields[0] not in actual, "trigger metadata format")
+        name, table, timing, event, orientation, definer, body_hex = fields
+        body = bytes.fromhex(body_hex).decode("utf-8").strip()
+        if body.endswith(";"):
+            body = body[:-1].rstrip()
+        actual[name] = (table, timing, event, orientation, definer, tuple(TOKEN.findall(body)))
+    need(actual == expected, "trigger definition, inventory or definer differs")
+    need(query("SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE())"
+               "+(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE());").strip() == b"0",
+         "unexpected routine or event")
+    return tuple(sorted(actual))
+
+
+def verify_assertions(query, checks):
+    for check in checks:
+        need(digest(query(check.sql)) == check.sha256, "reviewed migration assertion failed")
+
+
+def apply_pending(query, plan, migration, identity, guard, record, recovery=False):
+    """Execute only the single newly approved, unapplied migration.
+
+    Caller must hold exclusive maintenance/release locks, quiesce relevant
+    writers, and supply an approval guard and a durable journal. No automatic
+    adoption, replay or rollback of implicitly committed DDL is attempted.
+    """
+    need(plan and migration == plan[-1], "only the latest exact migration is admitted")
+    needs_trigger = any(m.triggers for m in plan)
+    guard()
+    verify_database_identity(query, identity, needs_trigger, recovery)
+    need(pending_from_existing_ledger(plan, ledger_rows(query)) == (migration,),
+         "migration not the sole pending entry; reconcile without replay")
+    trigger_inventory(query, plan[:-1], identity)
+    verify_assertions(query, migration.before)
+    preserved = tuple(digest(query(sql)) for sql in migration.preserve)
+    fields = {"migration": migration.id, "sql_sha256": migration.sha256,
+              "plan_sha256": migration.plan_sha256}
+    # Durable request intent precedes any potentially auto-committed DDL.
+    record("migration_intent", **fields)
+    try:
+        for sql in migration.sql:
+            guard()
+            query(sql)
+        verify_assertions(query, migration.after)
+        need(tuple(digest(query(sql)) for sql in migration.preserve) == preserved,
+             "protected data changed")
+        trigger_inventory(query, plan, identity)
+        guard()
+        verify_database_identity(query, identity, needs_trigger, recovery)
+        need(pending_from_existing_ledger(plan, ledger_rows(query)) == (migration,),
+             "migration ledger changed during execution")
+        name = migration.file.rsplit("/", 1)[-1]
+        need(MIGRATION_PATH.fullmatch(migration.file) and SHA256.fullmatch(migration.sha256),
+             "invalid reviewed ledger binding")
+        query("INSERT INTO schema_migrations (migration_name,checksum,application_version) VALUES ('"
+              + name + "','" + migration.sha256 + "','tk2m-plan-v1');")
+        need(not pending_from_existing_ledger(plan, ledger_rows(query)), "migration ledger readback incomplete")
+        record("migration_verified", **fields)
+    except BaseException:
+        record("migration_uncertain", **fields)
+        raise
+    return migration.id
+
+
+def rehearse_then_apply(source, recovery, plan, migration, *, source_identity, recovery_identity,
+                        backup_restore, snapshot, guard, record):
+    """Shared Kloka-style workflow, with the existing TK2M migration ledger.
+
+    Adapters must be independently reviewed: snapshot covers schema and data
+    with only expected source/recovery definer mapping normalized; recovery
+    restore verifies the exact protected backup. Guard covers exclusive
+    maintenance, immutable approval and target identities throughout.
+    A failed rehearsal never reaches the source mutation phase.
+    """
+    need(source_identity[0] != recovery_identity[0] and source_identity[1] != recovery_identity[1],
+         "recovery must be isolated by both schema and principal")
+    guard()
+    needs_trigger = any(m.triggers for m in plan)
+    verify_database_identity(source, source_identity, needs_trigger)
+    need(pending_from_existing_ledger(plan, ledger_rows(source)) == (migration,),
+         "source migration is not the sole exact pending entry")
+    trigger_inventory(source, plan[:-1], source_identity)
+    original = snapshot(source, source_identity)
+    record("backup_intent")
+    backup_restore()
+    verify_database_identity(recovery, recovery_identity, needs_trigger, True)
+    trigger_inventory(recovery, plan[:-1], recovery_identity)
+    need(snapshot(recovery, recovery_identity) == original
+         and snapshot(source, source_identity) == original, "restore differs from protected source baseline")
+    record("restore_verified")
+    def rehearsal_record(stage, **fields):
+        record("recovery_" + stage, **fields)
+    def source_record(stage, **fields):
+        record("source_" + stage, **fields)
+    need(apply_pending(recovery, plan, migration, recovery_identity, guard, rehearsal_record, True)
+         == migration.id, "recovery migration incomplete")
+    rehearsed = snapshot(recovery, recovery_identity)
+    need(snapshot(source, source_identity) == original, "source changed during rehearsal")
+    record("rehearsal_verified")
+    guard()
+    need(apply_pending(source, plan, migration, source_identity, guard, source_record) == migration.id,
+         "source migration incomplete")
+    need(snapshot(source, source_identity) == rehearsed, "source result differs from rehearsed migration")
+    record("source_verified")
+    return migration.id
