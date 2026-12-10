@@ -365,6 +365,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/customer-account-details.ejs",
+      "group": "customers and source evidence",
+      "kind": "screen-or-state",
+      "route": "GET /customers/account-details",
+      "purpose": "Focused active-customer lookup for individual account-details responsibility",
+      "scope": "Search up to 50 active non-archived records; canonical existing customer edit route is the sole write path",
+      "roles": "Owner/Manager/Admin or exact customers.account_details grant",
+      "disposition": "New focused entry, not a duplicate edit form",
+      "evidence": "Actual route and browser fixture",
+      "functionalAcceptance": "pending CI",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/customer-details.ejs",
       "group": "customers and source evidence",
       "kind": "screen-or-state",

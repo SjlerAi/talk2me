@@ -61,3 +61,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Monthly import staging upload
 
 `imports.upload` uses the existing multipart parser and staging transaction, with an upload-only view sharing the original form. It exposes no historical batches, matching, decisions or finalisation. The extra grant is checked again under the staging transaction, the session-bound CSRF token is checked after parsing, and the actual actor is recorded in each staged batch and a transactional audit entry. Existing Owner/Manager/Admin access remains. Synthetic browser acceptance checks a real XLSX upload, duplicate prevention, no customer changes, denied other routes, audit and withdrawal. No schema change.
+
+## Customer account details
+
+`customers.account_details` opens a focused active-customer lookup and the existing Customer Details form. It grants only the extra account-number, lifecycle and line-status fields normally inherited by Owner/Manager/Admin. Ordinary staff edit access remains separate. Existing account-link conflict rules, duplicate checks and record readback apply; no archive, merge or linked-account reassignment. A delegated save requires a session CSRF token, full original-row fingerprint, active non-archived record and fresh transaction-level grant. The actual actor and before/after account/status values are audited atomically. No additional schema change.

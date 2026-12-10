@@ -43,6 +43,7 @@
 
 <div class="card form-card">
 <form method="post" action="<%= basePath %>/customers/<%= client.id %>/details">
+  <% if (typeof delegatedAccountDetails!=='undefined' && delegatedAccountDetails) { %><input type="hidden" name="account_details_csrf" value="<%= accountDetailsCsrf %>"><input type="hidden" name="account_details_revision" value="<%= accountDetailsRevision %>"><p class="field-help">Additional account-details responsibility. Existing linked accounts cannot be cleared, merged or reassigned here.</p><% } %>
   <% if (duplicates && duplicates.length) { %><input type="hidden" name="confirm_duplicate" value="1"><% } %>
   <div class="form-grid">
     <div><label>Display / customer name</label><input name="client_name" required value="<%= client.client_name || '' %>"></div>
@@ -63,8 +64,8 @@
     <div><label>Contract term</label><select name="contract_term_months"><option value="24" <%= Number(client.contract_term_months||24)===24?'selected':'' %>>24 months</option><option value="36" <%= Number(client.contract_term_months)===36?'selected':'' %>>36 months</option></select></div>
     <div><label>Cancellation date</label><input type="date" name="cancellation_date" value="<%= client.cancellation_date ? new Date(client.cancellation_date).toISOString().slice(0,10) : '' %>"></div>
 
-    <% if (isManagement) { %>
-      <div><label>Official account number</label><input name="account_number" value="<%= client.account_number || '' %>"><small class="field-help">Management field. Talk2Me customer #<%= client.id %> remains the permanent internal ID even while this is blank.</small></div>
+    <% if (isManagement || (typeof delegatedAccountDetails!=='undefined' && delegatedAccountDetails)) { %>
+      <div><label>Official account number</label><input name="account_number" value="<%= client.account_number || '' %>"><small class="field-help">Verified account field. Talk2Me customer #<%= client.id %> remains the permanent internal ID even while this is blank.</small></div>
       <div><label>Lifecycle status</label><select name="lifecycle_status"><% ['prospect','client','inactive','lost'].forEach(v=>{ %><option value="<%= v %>" <%= (client.lifecycle_status||'prospect')===v?'selected':'' %>><%= v.replace('_',' ') %></option><% }) %></select></div>
       <div><label>Line status</label><select name="line_status"><% ['unknown','active','inactive','cancelled','suspended'].forEach(v=>{ %><option value="<%= v %>" <%= (client.line_status||'unknown')===v?'selected':'' %>><%= v %></option><% }) %></select></div>
     <% } %>

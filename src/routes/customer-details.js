@@ -1,4 +1,6 @@
 const express = require('express');
+const crypto = require('node:crypto');
+const staffDelegation = require('../middleware/tk2m-staff-delegation');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
@@ -6,6 +8,19 @@ const { resolveCustomerAccountForWrite } = require('../services/customer-account
 
 const router = express.Router();
 const MANAGEMENT = new Set(['owner', 'manager', 'admin']);
+const ACCOUNT_CAP='customers.account_details';
+const extraFields=['account_number','lifecycle_status','line_status'];
+const managementUser=req=>MANAGEMENT.has(String(req.session.user?.role||'').toLowerCase());
+const activeRecord=client=>Number(client.is_active)===1&&client.lifecycle_status!=='archived';
+function sameToken(a,b){return typeof a==='string'&&typeof b==='string'&&/^[0-9a-f]{64}$/.test(a)&&/^[0-9a-f]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));}
+function accountToken(req){if(!req.session.accountDetailsCsrf)req.session.accountDetailsCsrf=crypto.randomBytes(32).toString('hex');return req.session.accountDetailsCsrf;}
+function accountRevision(client){return crypto.createHash('sha256').update(JSON.stringify(client)).digest('hex');}
+function accountDenied(res,message='This account-details responsibility has not been granted or is no longer active.') {return res.status(403).render('error',{title:'Access denied',message});}
+async function accountForm(req,res,client){
+  const delegatedAccountDetails=!managementUser(req)&&activeRecord(client)&&await staffDelegation.has(req,res,ACCOUNT_CAP,{log:false});
+  return {delegatedAccountDetails,accountDetailsCsrf:delegatedAccountDetails?accountToken(req):'',accountDetailsRevision:delegatedAccountDetails?accountRevision(client):''};
+}
+const accountSearchGuard=staffDelegation.guard(ACCOUNT_CAP,[...MANAGEMENT],(req,res,next)=>managementUser(req)?next():accountDenied(res));
 
 function text(value, max = 255) {
   return String(value || '').trim().slice(0, max);
@@ -88,6 +103,24 @@ async function verifySavedCustomer(id, values, connection = db) {
   return saved;
 }
 
+// Search the existing active customer records; the canonical edit form and
+// canonical account-link transaction remain the only write path.
+router.get('/customers/account-details',requireAuth,accountSearchGuard,async(req,res,next)=>{
+  try{
+    res.set('Cache-Control','private, no-store');
+    const q=text(req.query.q,100);
+    let customers=[];
+    if(q.length>=3){
+      const [rows]=await db.execute(`SELECT id,client_name,cell_number,account_number,line_status FROM clients
+        WHERE is_active=1 AND COALESCE(lifecycle_status,'')<>'archived'
+        AND (LOCATE(:q,COALESCE(client_name,''))>0 OR LOCATE(:q,COALESCE(cell_number,''))>0 OR LOCATE(:q,COALESCE(cell_number_normalised,''))>0 OR LOCATE(:q,COALESCE(account_number,''))>0)
+        ORDER BY client_name,id LIMIT 50`,{q});
+      customers=rows;
+    }
+    res.render('customer-account-details',{title:'Customer Account Details',q,customers});
+  }catch(e){next(e);}
+});
+
 router.get('/customers/:id/details', requireAuth, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -97,7 +130,8 @@ router.get('/customers/:id/details', requireAuth, async (req, res, next) => {
     res.render('customer-details', {
       title:'Edit Customer Details',
       client,
-      isManagement: MANAGEMENT.has(String(req.session.user.role || '').toLowerCase()),
+      isManagement: managementUser(req),
+      ...await accountForm(req,res,client),
       saved: String(req.query.saved || '') === '1',
       converted: String(req.query.converted || '') === '1',
       duplicates: [],
@@ -112,9 +146,22 @@ router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
     const id = Number(req.params.id);
     conn = await db.getConnection();
     await conn.beginTransaction();
+    const isManagement=managementUser(req);
+    const requestedExtra=!isManagement&&(extraFields.some(k=>Object.prototype.hasOwnProperty.call(req.body,k))||Object.prototype.hasOwnProperty.call(req.body,'account_details_revision'));
+    if(requestedExtra&&(!sameToken(req.body.account_details_csrf,req.session.accountDetailsCsrf)||!await staffDelegation.inTransaction(req,res,conn,ACCOUNT_CAP))){
+      await conn.rollback();return accountDenied(res);
+    }
     const client = await getClient(id, conn, true);
     if (!client) { await conn.rollback(); return res.status(404).render('error', { title:'Not found', message:'Customer could not be found.' }); }
-    const isManagement = MANAGEMENT.has(String(req.session.user.role || '').toLowerCase());
+    const delegatedAccountDetails=requestedExtra;
+    if(delegatedAccountDetails){
+      if(!activeRecord(client)){await conn.rollback();return accountDenied(res,'Only active, non-archived customer records are eligible.');}
+      if(!sameToken(req.body.account_details_revision,accountRevision(client))){await conn.rollback();return res.status(409).render('error',{title:'Customer changed',message:'Reopen the customer record before saving the delegated account details.'});}
+      if(!['prospect','client','inactive','lost'].includes(req.body.lifecycle_status)||!['unknown','active','inactive','cancelled','suspended'].includes(req.body.line_status)||typeof req.body.account_number!=='string'){
+        await conn.rollback();return res.status(400).render('error',{title:'Invalid account details',message:'Submit the account and supported status fields from the existing customer edit form.'});
+      }
+    }
+    const canEditAccountDetails=isManagement||delegatedAccountDetails;
     const values = {
       client_name: text(req.body.client_name, 255),
       first_name: text(req.body.first_name, 120),
@@ -134,10 +181,10 @@ router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
       contract_term_months: Number(req.body.contract_term_months) === 36 ? 36 : 24,
       cancellation_date: dateOrNull(req.body.cancellation_date),
       notes: text(req.body.notes, 5000),
-      account_number: isManagement && Object.prototype.hasOwnProperty.call(req.body, 'account_number') ? String(req.body.account_number ?? '').trim() : text(client.account_number, 100),
+      account_number: canEditAccountDetails && Object.prototype.hasOwnProperty.call(req.body, 'account_number') ? String(req.body.account_number ?? '').trim() : text(client.account_number, 100),
       account_id: client.account_id || null,
-      lifecycle_status: isManagement && ['prospect','client','inactive','lost'].includes(req.body.lifecycle_status) ? req.body.lifecycle_status : (client.lifecycle_status || 'prospect'),
-      line_status: isManagement && ['unknown','active','inactive','cancelled','suspended'].includes(req.body.line_status) ? req.body.line_status : (client.line_status || 'unknown')
+      lifecycle_status: canEditAccountDetails && ['prospect','client','inactive','lost'].includes(req.body.lifecycle_status) ? req.body.lifecycle_status : (client.lifecycle_status || 'prospect'),
+      line_status: canEditAccountDetails && ['unknown','active','inactive','cancelled','suspended'].includes(req.body.line_status) ? req.body.line_status : (client.line_status || 'unknown')
     };
     if (!values.client_name) values.client_name = client.client_name || `Customer ${id}`;
     if (!values.birthday && values.id_number) values.birthday = birthdayFromSaId(values.id_number);
@@ -146,12 +193,12 @@ router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
     if (duplicates.length && String(req.body.confirm_duplicate || '') !== '1') {
       await conn.rollback();
       return res.status(409).render('customer-details', {
-        title:'Possible Duplicate Customer', client:{...client,...values}, isManagement, saved:false, converted:false,
+        title:'Possible Duplicate Customer', client:{...client,...values}, isManagement, delegatedAccountDetails,accountDetailsCsrf:delegatedAccountDetails?accountToken(req):'',accountDetailsRevision:delegatedAccountDetails?accountRevision(client):'', saved:false, converted:false,
         duplicates, error:'Talk2Me found another customer with matching contact, ID or identity information on a different account. Check the records below before saving.'
       });
     }
 
-    if (isManagement) {
+    if (canEditAccountDetails) {
       const link = await resolveCustomerAccountForWrite(conn, client, values.account_number, values.client_name, req.session.user.id);
       values.account_number = link.accountNumber;
       values.account_id = link.accountId;
@@ -169,6 +216,11 @@ router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
 
     if (!updateResult.affectedRows) throw new Error('Customer details were not updated.');
     const saved = await verifySavedCustomer(id, values, conn);
+    if(delegatedAccountDetails){
+      if(saved.lifecycle_status!==values.lifecycle_status||saved.line_status!==values.line_status)throw new Error('Delegated status readback did not match.');
+      const snapshot=c=>JSON.stringify({account_id:c.account_id,account_number:c.account_number,lifecycle_status:c.lifecycle_status,line_status:c.line_status});
+      await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[req.session.user.id,'delegated_customer_account_details_updated','clients',id,'Delegated customer account details updated',snapshot(client),snapshot(saved)]);
+    }
     await conn.commit();
 
     try {

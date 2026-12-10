@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'customers.account_details',label:'Customer Details — set verified account number, lifecycle and line status (no merge, archive or linked-account reassignment)',group:'Customers & assignments',path:'/customers/account-details',icon:'C',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'imports.upload',label:'Monthly Import — upload supplier reports into staging only (no matching, decisions or finalisation)',group:'Data & verification',path:'/backoffice/data-import/upload',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'attendance.leave',label:'Attendance — manage leave for other active non-owner staff (no time corrections or system settings)',group:'Staff & team work',path:'/backoffice/attendance?tab=leave',icon:'◷',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'attendance.time',label:'Attendance — add and correct time records for other active non-owner staff (no leave or system settings)',group:'Staff & team work',path:'/backoffice/attendance?tab=time',icon:'◷',baseline:Object.freeze(['owner','manager','admin'])}),
@@ -32,7 +33,7 @@ const PROTECTED = Object.freeze([
   'Owner email, Zippy identity and external customer sending', 'Global working-hours and attendance rule configuration'
 ]);
 const PENDING = Object.freeze([
-  'Customer editing and account-detail corrections','Optional Excel delivery',
+  'Protected account identity corrections and additional customer workflows','Optional Excel delivery',
   'Merge Planner proposal storage and independent approval','Monthly import matching, exception correction, approvals and finalisation','Other task administration',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
