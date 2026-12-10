@@ -1,6 +1,8 @@
 'use strict';
 const express=require('express');
 const {requireOwner}=require('../middleware/auth');
+const {guard}=require('../middleware/tk2m-staff-delegation');
+const dailyAccess=guard('staff.usage.daily',['owner','manager'],requireOwner);
 const daily=require('../services/tk2m-daily-screen-usage');
 const {captureStatus}=require('../services/usage-telemetry');
 const router=express.Router();
@@ -52,6 +54,6 @@ async function build(req,res,next,format){
   return next(error);
  }
 }
-router.get('/backoffice/staff-usage/daily',requireOwner,(req,res,next)=>build(req,res,next,'html'));
-router.get('/backoffice/staff-usage/daily.csv',requireOwner,(req,res,next)=>build(req,res,next,'csv'));
+router.get('/backoffice/staff-usage/daily',dailyAccess,(req,res,next)=>build(req,res,next,'html'));
+router.get('/backoffice/staff-usage/daily.csv',dailyAccess,(req,res,next)=>build(req,res,next,'csv'));
 module.exports=router;

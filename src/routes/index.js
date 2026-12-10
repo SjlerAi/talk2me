@@ -15,6 +15,7 @@ const { hasPermission, requirePermission, requireRole } = require('../middleware
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
 const {changeProspect,returnFilters}=require('../services/tk2m-prospect-row-actions');
+const staffDelegation=require('../middleware/tk2m-staff-delegation');
 
 const router = express.Router();
 
@@ -703,12 +704,14 @@ router.post('/backoffice/staff', requireAuth, requireRole('owner','manager'), st
   } catch(e){ next(e); }
 });
 
+router.use(require('./staff-delegations').createRouter());
 router.get('/backoffice/staff/:id', requireAuth, requireRole('owner','manager'), async (req,res,next) => {
   try {
     const [[staff]]=await db.execute('SELECT * FROM staff_users WHERE id=:id LIMIT 1',{id:Number(req.params.id)});
     if(!staff) return res.status(404).render('error',{title:'Not found',message:'Staff member not found.'});
     const [documents]=await db.execute('SELECT * FROM staff_documents WHERE staff_id=:id ORDER BY uploaded_at DESC',{id:staff.id});
-    res.render('staff-edit',{title:staff.full_name,isNew:false,staff,documents,saved:req.query.saved});
+    const delegationPanel=await staffDelegation.panel(req,res,staff.id);
+    res.render('staff-edit',{title:staff.full_name,isNew:false,staff,documents,saved:req.query.saved,delegationPanel,delegationsSaved:req.query.delegations_saved==='1'});
   } catch(e){ next(e); }
 });
 

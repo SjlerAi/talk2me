@@ -3,6 +3,8 @@
 const express=require('express');
 const db=require('../config/db');
 const {requireOwner}=require('../middleware/auth');
+const {guard}=require('../middleware/tk2m-staff-delegation');
+const weeklyAccess=guard('staff.usage.weekly',['owner','manager'],requireOwner);
 const communication=require('../services/staff-communication-usage');
 const router=express.Router();
 const pad=n=>String(n).padStart(2,'0');
@@ -209,7 +211,7 @@ function filters(req){
  if(raw&&!staff)return{error:'Invalid staff member'};
  return{week,staff};
 }
-router.get('/backoffice/staff-usage',requireOwner,async(req,res,next)=>{
+router.get('/backoffice/staff-usage',weeklyAccess,async(req,res,next)=>{
  try{
   const f=filters(req);
   if(f.error)return res.status(400).render('error',{title:'Invalid report filter',message:f.error});
@@ -228,7 +230,7 @@ router.get('/backoffice/staff-usage',requireOwner,async(req,res,next)=>{
    weekIsCurrent:r.start===currentWeek(),formatAt,eventKind,safeTarget});
  }catch(e){next(e)}
 });
-router.get('/backoffice/staff-usage.csv',requireOwner,async(req,res,next)=>{
+router.get('/backoffice/staff-usage.csv',weeklyAccess,async(req,res,next)=>{
  try{
   const f=filters(req);
   if(f.error)return res.status(400).type('text/plain').send(f.error);
