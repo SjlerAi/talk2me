@@ -114,7 +114,28 @@ async function assertions(query,checks){
   for(const c of checks)need(sha(await query(c.sql))===c.sha256,'reviewed migration assertion failed');
 }
 
-async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expectedPlanSha,guard,record}){
+async function verifySchema(query,schemaDigests){
+  need(schemaDigests&&Object.getPrototypeOf(schemaDigests)===Object.prototype&&Object.keys(schemaDigests).length<=128,
+    'invalid rehearsal schema evidence');
+  for(const name of Object.keys(schemaDigests).sort()){
+    need(identOk(name)&&digestOk(schemaDigests[name]),'invalid rehearsal table contract');
+    const tick=String.fromCharCode(96);
+    const raw=await query('SHOW CREATE TABLE '+tick+name+tick+';');
+    need(raw.length<=2*1024*1024&&raw.toString('utf8').startsWith(name+'\t'),'reviewed table definition unavailable');
+    const normalized=raw.toString('utf8').replace(/ AUTO_INCREMENT=\d+(?= |[\r\n]|$)/g,'');
+    need(sha(Buffer.from(normalized,'utf8'))===schemaDigests[name],'source table definition differs from rehearsal');
+  }
+}
+async function verifyNewTablesAbsent(query,names){
+  need(Array.isArray(names)&&names.length<=128&&new Set(names).size===names.length&&names.every(identOk),
+    'invalid rehearsal new table inventory');
+  for(const name of names){
+    const count=await query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='"+name+"';");
+    need(count.toString('utf8').trim()==='0','reviewed new table already exists');
+  }
+}
+
+async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expectedPlanSha,expectedRecovery,guard,record}){
   // Plan is the output of the separately pinned read-only Python validator,
   // not untrusted request SQL. The driver supplies the exact approved hashes.
   need(plan&&digestOk(expectedPlanSha)&&plan.planSha256===expectedPlanSha&&
@@ -141,6 +162,18 @@ async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expe
     await assertions(query,migration.before);
     const preserved=[];
     for(const sql of migration.preserve)preserved.push(sha(await query(sql)));
+    // A production runner must bind to actual isolated recovery evidence.
+    // CI-only adapters may test the pure operation without a driver receipt.
+    if(expectedRecovery!==undefined){
+      need(expectedRecovery.descriptorSha256===migration.descriptorSha256&&
+        equal(expectedRecovery.preservationSha256,preserved),'source data differs from isolated rehearsal');
+      await verifySchema(query,expectedRecovery.beforeSchemaSha256);
+      await verifyNewTablesAbsent(query,expectedRecovery.newTables);
+      need(equal(Object.keys(expectedRecovery.afterSchemaSha256).sort(),
+        [...new Set([...Object.keys(expectedRecovery.beforeSchemaSha256),...expectedRecovery.newTables])].sort()),
+        'incomplete rehearsal schema evidence');
+    }else need(process.env.GITHUB_ACTIONS==='true'&&identity.schema==='tk2m_plan_node_qa',
+      'exact isolated rehearsal evidence required');
     await record('migration_intent',fields);
     started=true;
     for(const sql of migration.sql){
@@ -152,6 +185,7 @@ async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expe
     for(const sql of migration.preserve)after.push(sha(await query(sql)));
     need(equal(after,preserved),'protected data changed');
     await triggerInventory(query,plan.migrations,identity);
+    if(expectedRecovery!==undefined)await verifySchema(query,expectedRecovery.afterSchemaSha256);
     await guard();
     await verifyIdentity(query,identity,needsTrigger);
     const current=await pending(query,plan);
