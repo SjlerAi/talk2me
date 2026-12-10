@@ -61,7 +61,7 @@ async function run(){
   // Only the disposable loopback database and a private synthetic upload folder.
   privateFixture=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'tk2m-qa-staff-'));
   process.env.PRIVATE_UPLOAD_DIR=privateFixture;
-  await db.query("ALTER TABLE staff_users ADD username VARCHAR(100), ADD job_title VARCHAR(100), ADD contact_number VARCHAR(40), ADD profile_photo_path VARCHAR(500), ADD last_login_at DATETIME, ADD first_name VARCHAR(100), ADD surname VARCHAR(100), ADD alternate_contact_number VARCHAR(40), ADD id_number VARCHAR(40), ADD date_of_birth DATE, ADD branch_name VARCHAR(100), ADD employment_start_date DATE, ADD internal_notes TEXT, ADD password_hash VARCHAR(255)");
+  await db.query("ALTER TABLE staff_users ADD username VARCHAR(100), ADD job_title VARCHAR(100), ADD contact_number VARCHAR(40), ADD profile_photo_path VARCHAR(500), ADD last_login_at DATETIME, ADD first_name VARCHAR(100), ADD surname VARCHAR(100), ADD alternate_contact_number VARCHAR(40), ADD id_number VARCHAR(40), ADD date_of_birth DATE, ADD branch_name VARCHAR(100), ADD employment_start_date DATE, ADD internal_notes TEXT, ADD password_hash VARCHAR(255), ADD deleted_at DATETIME NULL");
   await db.query("CREATE TABLE staff_documents(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,document_type VARCHAR(40),original_filename VARCHAR(255),stored_filename VARCHAR(255),storage_path VARCHAR(500),mime_type VARCHAR(100),size_bytes BIGINT,uploaded_by BIGINT UNSIGNED,uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
   await db.query("CREATE TABLE os_external_launchers(slot_key VARCHAR(100),display_name VARCHAR(100))");
   const photo=path.join(privateFixture,'synthetic-avatar.png');
@@ -70,6 +70,7 @@ async function run(){
   await db.query('ALTER TABLE staff_tasks ADD related_fixed_account_id BIGINT UNSIGNED NULL, ADD related_fixed_service_id BIGINT UNSIGNED NULL');
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
   await db.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
+  await db.query(read('migrations/041_staff_delegations.sql'));
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
   const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
   for(const n of [101,102])await addLine(n);
@@ -83,7 +84,7 @@ async function run(){
   inject('../src/services/work-dispatch',{taskAttachments:async()=>[],getTaskAttachmentDownload:async()=>{throw Error('No fixture attachments');},storeUploadedFile:async()=>{throw Error('No external or Excel dispatch');},createWorkDispatch:async()=>{throw Error('No external or Excel dispatch');}});
   const {businessDate}=require('../src/middleware/auth');
   const app=express();app.set('views',path.join(ROOT,'views'));app.set('view engine','ejs');
-  app.use(express.urlencoded({extended:false}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
+  app.use(express.urlencoded({extended:true}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
   app.use('/public',express.static(path.join(ROOT,'public')));
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
    const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
@@ -163,7 +164,7 @@ async function run(){
   app.use(require('../src/routes/staff-usage-daily'));
   app.use(require('../src/routes/staff-usage-weekly').router);
   const staffRoutes=require('../src/routes/index');
-  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/photo)?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
@@ -190,6 +191,82 @@ async function run(){
   const wait=async(p,part)=>p.waitForURL(url=>url.pathname===part);
   async function has(p,s){await p.getByText(s,{exact:false}).first().waitFor({state:'visible'});}
   const count=async(sql,params=[])=>Number((await db.execute(sql,params))[0][0].n);
+  // Real staff profile, real POST router, actual report HTML/CSV guards,
+  // synthetic users and database. No business record is changed.
+  const cap='staff.usage.daily', weeklyCap='staff.usage.weekly';
+  const profile='/backoffice/staff/10';
+  const grantEndpoint=base+profile+'/delegations';
+  const today=require('../src/middleware/auth').businessDate();
+  const dayAfter=day=>new Date(new Date(day+'T12:00:00Z').getTime()+86400000).toISOString().slice(0,10);
+  const dayBefore=day=>new Date(new Date(day+'T12:00:00Z').getTime()-86400000).toISOString().slice(0,10);
+  const report=base+'/backoffice/staff-usage/daily';
+  const reportCsv=report+'.csv', week=base+'/backoffice/staff-usage';
+  const openGrant=async()=>{
+    await goto(owner.p,profile);
+    const form=owner.p.locator('#staff-responsibilities form');
+    await form.waitFor();
+    return {form,csrf:await form.locator('[name=csrf]').inputValue(),revision:await form.locator('[name=revision]').inputValue(),role:await form.locator('[name=role]').inputValue()};
+  };
+  const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
+  const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
+  const stale=await openGrant();
+  assert.equal(await stale.form.locator('input[name=selected]').count(),2);
+  assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
+  assert.equal(await code(manager.c,report),200);
+  let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(forged.status(),403);
+  forged=await postGrant(owner.c,{csrf:'bad',revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(forged.status(),403);
+  forged=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:'staff.role.owner',['starts[staff.role.owner]']:today});
+  assert.equal(forged.status(),400);
+  await stale.form.locator('input[value="'+cap+'"]').check();
+  await stale.form.locator('[name="starts['+cap+']"]').fill(today);
+  await stale.form.locator('[name="ends['+cap+']"]').fill(today);
+  await stale.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await shot(owner.p,'staff-delegations-owner');
+  assert.equal(await code(staff.c,report),200);assert.equal(await code(staff.c,reportCsv),200);
+  assert.equal(await code(staff.c,week),403);assert.equal(await code(other.c,report),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE staff_id=10 AND capability=?",[cap]),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_granted' AND entity_id=10"),1);
+  assert.ok(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_permission_authorised' AND staff_id=10")>=2);
+  let replay=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(replay.status(),409);
+  // An actual account lifecycle change invalidates an existing grant, even if
+  // the same old session and role later return. No resurrection.
+  await db.execute('UPDATE staff_users SET is_active=0 WHERE id=10');
+  assert.equal(await code(staff.c,report),403);
+  await db.execute('UPDATE staff_users SET is_active=1 WHERE id=10');
+  assert.equal(await code(staff.c,report),403);
+  let f=await openGrant();assert.equal(await f.form.locator('input[value="'+cap+'"]').isChecked(),false);
+  await f.form.locator('input[value="'+cap+'"]').check();
+  await f.form.locator('[name="starts['+cap+']"]').fill(dayAfter(today));
+  await f.form.locator('[name="ends['+cap+']"]').fill('');
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403,'future grant is not effective');
+  f=await openGrant();
+  await f.form.locator('[name="starts['+cap+']"]').fill(dayBefore(today));
+  await f.form.locator('[name="ends['+cap+']"]').fill(dayBefore(today));
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403,'expired grant is not effective');
+  f=await openGrant();
+  await f.form.locator('input[value="'+cap+'"]').uncheck();
+  await f.form.locator('input[value="'+weeklyCap+'"]').check();
+  await f.form.locator('[name="starts['+weeklyCap+']"]').fill(today);
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403);assert.equal(await code(staff.c,week),200);
+  f=await openGrant();await f.form.locator('input[value="'+weeklyCap+'"]').uncheck();
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,week),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE staff_id=10"),0);
+  assert.ok(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_revoked' AND entity_id=10")>=2);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
+  console.log('TK2M_INDIVIDUAL_STAFF_DELEGATION_BROWSER_PASS: actual owner profile grant, role preserved, named report+CSV, other staff denied, protected/forged/stale requests rejected, lifecycle/future/expiry/revocation enforced.');
+
   const contract=async(n)=>(await db.execute("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') old,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next,contract_term_months term FROM clients WHERE id=?",[n]))[0][0];
   // Navigate through the actual OS rather than opening standalone CRM pages.
   for(const actor of [owner,manager]){

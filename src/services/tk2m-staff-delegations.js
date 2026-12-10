@@ -38,12 +38,12 @@ function inherited(role,key) {
   return Boolean(c&&c.baseline.includes(role));
 }
 function active(grant,role,day) {
-  return Boolean(grant&&BY_KEY.has(grant.capability)&&validRole(role)&&role!=='owner'&&grant.granted_role===role&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
+  return Boolean(grant&&BY_KEY.has(grant.capability)&&validRole(role)&&role!=='owner'&&grant.granted_role===role&&!grant.invalidated_at&&staffId(grant.granted_by)>0&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
 }
 function normalize(rows) {
-  return rows.map(r=>({capability:String(r.capability),granted_role:String(r.granted_role),starts_on:String(r.starts_on),ends_on:r.ends_on==null?null:String(r.ends_on),granted_by:staffId(r.granted_by)})).sort((a,b)=>a.capability.localeCompare(b.capability));
+  return rows.map(r=>({capability:String(r.capability),granted_role:String(r.granted_role),starts_on:String(r.starts_on),ends_on:r.ends_on==null?null:String(r.ends_on),granted_by:staffId(r.granted_by),invalidated_at:r.invalidated_at==null?null:String(r.invalidated_at)})).sort((a,b)=>a.capability.localeCompare(b.capability));
 }
-function revision(rows) { return crypto.createHash('sha256').update(JSON.stringify(normalize(rows))).digest('hex'); }
+function revision(rows,history=0) { return crypto.createHash('sha256').update(JSON.stringify({rows:normalize(rows),history:String(history)})).digest('hex'); }
 function selection(body,role) {
   if(!validRole(role)||role==='owner')throw fail(403,'Additional permissions are available only for eligible non-owner staff.');
   const selected=body?.selected===undefined?[]:Array.isArray(body.selected)?body.selected:[body.selected];
@@ -68,8 +68,12 @@ async function people(conn,ids,lock=false) {
 function eligible(row) { return Boolean(row&&Number(row.is_active)===1&&row.deleted_at==null&&validRole(row.role)); }
 function sameActor(row,user) { return eligible(row)&&staffId(row.id)===staffId(user?.id)&&row.role===user?.role; }
 async function grants(conn,id,lock=false) {
-  const [rows]=await conn.execute("SELECT capability,granted_role,DATE_FORMAT(starts_on,'%Y-%m-%d') starts_on,DATE_FORMAT(ends_on,'%Y-%m-%d') ends_on,granted_by FROM tk2m_staff_delegations WHERE staff_id=? ORDER BY capability"+(lock?' FOR UPDATE':''),[id]);
+  const [rows]=await conn.execute("SELECT capability,granted_role,DATE_FORMAT(starts_on,'%Y-%m-%d') starts_on,DATE_FORMAT(ends_on,'%Y-%m-%d') ends_on,granted_by,DATE_FORMAT(invalidated_at,'%Y-%m-%d %H:%i:%s.%f') invalidated_at FROM tk2m_staff_delegations WHERE staff_id=? ORDER BY capability"+(lock?' FOR UPDATE':''),[id]);
   return normalize(rows);
+}
+async function history(conn,id) {
+  const [[row]]=await conn.execute("SELECT COALESCE(MAX(id),0) revision FROM audit_log WHERE entity_type='staff_delegation' AND entity_id=? AND action_type IN ('staff_permission_granted','staff_permission_revoked','staff_permission_changed')",[id]);
+  return row.revision;
 }
 async function audit(conn,actor,subject,action,key,before,after) {
   await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',
@@ -84,9 +88,9 @@ async function panel(pool,user,targetId,day=businessDay()) {
   if(!eligible(target)||target.role==='owner')return {available:false,reason:'Owner, inactive and deleted staff accounts cannot receive additional responsibilities.'};
   const current=await grants(pool,id);
   if(current.some(r=>!BY_KEY.has(r.capability)))return {available:false,reason:'A newer or unknown grant exists. Review the permissions configuration before saving.'};
-  return {available:true,role:target.role,revision:revision(current),day,rows:CATALOG.map(c=>{
+  return {available:true,role:target.role,revision:revision(current,await history(pool,id)),day,rows:CATALOG.map(c=>{
     const g=current.find(r=>r.capability===c.key);
-    return {...c,inherited:inherited(target.role,c.key),selected:Boolean(g&&g.granted_role===target.role),status:g?(active(g,target.role,day)?'Active':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not granted',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
+    return {...c,inherited:inherited(target.role,c.key),selected:Boolean(g&&g.granted_role===target.role&&!g.invalidated_at&&g.granted_by),status:g?(g.invalidated_at||!g.granted_by?'Invalidated — new Owner approval required':active(g,target.role,day)?'Active':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not granted',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
   }),protected:PROTECTED,pending:PENDING};
 }
 async function save(pool,user,targetId,body) {
@@ -99,19 +103,19 @@ async function save(pool,user,targetId,body) {
     if(!sameActor(rows.find(r=>staffId(r.id)===actor),user)||!eligible(target)||target.role==='owner')throw fail(403,'The owner or staff account is no longer eligible.');
     const old=await grants(conn,id,true);
     if(old.some(r=>!BY_KEY.has(r.capability)))throw fail(409,'Unknown existing permissions. Nothing was changed.');
-    if(typeof body?.revision!=='string'||body.revision!==revision(old)||body.role!==target.role)throw fail(409,'Permissions or role changed. Reopen the staff profile before saving.');
+    if(typeof body?.revision!=='string'||body.revision!==revision(old,await history(conn,id))||body.role!==target.role)throw fail(409,'Permissions or role changed. Reopen the staff profile before saving.');
     const desired=selection(body,target.role);
     for(const c of CATALOG){
       const before=old.find(r=>r.capability===c.key)||null;
       const item=desired.find(r=>r.capability===c.key)||null;
       if(!before&&!item)continue;
-      if(before&&item&&before.granted_role===item.granted_role&&before.starts_on===item.starts_on&&before.ends_on===item.ends_on)continue;
+      if(before&&item&&!before.invalidated_at&&before.granted_by&&before.granted_role===item.granted_role&&before.starts_on===item.starts_on&&before.ends_on===item.ends_on)continue;
       if(!item){
         await conn.execute('DELETE FROM tk2m_staff_delegations WHERE staff_id=? AND capability=?',[id,c.key]);
         await audit(conn,actor,id,'staff_permission_revoked',c.key,before,null);
       }else{
         const after={...item,granted_by:actor};
-        await conn.execute('INSERT INTO tk2m_staff_delegations (staff_id,capability,granted_role,starts_on,ends_on,granted_by) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE granted_role=VALUES(granted_role),starts_on=VALUES(starts_on),ends_on=VALUES(ends_on),granted_by=VALUES(granted_by),granted_at=CURRENT_TIMESTAMP(6)',[id,c.key,item.granted_role,item.starts_on,item.ends_on,actor]);
+        await conn.execute('INSERT INTO tk2m_staff_delegations (staff_id,capability,granted_role,starts_on,ends_on,granted_by) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE granted_role=VALUES(granted_role),starts_on=VALUES(starts_on),ends_on=VALUES(ends_on),granted_by=VALUES(granted_by),granted_at=CURRENT_TIMESTAMP(6),invalidated_at=NULL',[id,c.key,item.granted_role,item.starts_on,item.ends_on,actor]);
         await audit(conn,actor,id,before?'staff_permission_changed':'staff_permission_granted',c.key,before,after);
       }
     }
@@ -130,7 +134,7 @@ async function allowed(pool,user,key,{day=businessDay(),log=true}={}) {
     if(!sameActor(row,user)){await conn.rollback();return false;}
     const g=(await grants(conn,id,true)).find(x=>x.capability===key);
     if(!active(g,row.role,day)){await conn.rollback();return false;}
-    if(log)await audit(conn,id,id,'delegated_permission_used',key,null,{capability:key,granted_by:g.granted_by,starts_on:g.starts_on,ends_on:g.ends_on});
+    if(log)await audit(conn,id,id,'delegated_permission_authorised',key,null,{capability:key,granted_by:g.granted_by,starts_on:g.starts_on,ends_on:g.ends_on});
     await conn.commit();return true;
   }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
