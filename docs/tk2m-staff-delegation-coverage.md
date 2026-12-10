@@ -73,3 +73,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Staging exception correction and review
 
 `imports.correct` and `imports.review` independently reuse the existing exception queue and actions. Delegated users see only eligible pending rows and their permitted forms. A session token, original-row revision, locked fresh grant and eligibility checks protect every write. Ordinary correction does not reset previously decided or completed rows or protected identity/historical evidence. Review can link a stored existing candidate or defer/reject another staff member's row; it cannot approve fixed creation, review its own uploaded/corrected row, retry live writes, or finalise. Existing Owner/Manager workflow remains unchanged. Actual actor audit and matching safety checks remain transactional. No schema change.
+
+### Grouped upgrade reporting and exception hardening
+
+`upgrades.grouped_report` provides the existing grouped-account report and review CSV without correction, account creation or master-register navigation. Owner/Manager baseline is unchanged. Delegated import correction and review revalidate unresolved evidence in the existing locked transaction; the queue suppresses a user's own corrected rows for independent review, and search follows the per-row review entitlement.

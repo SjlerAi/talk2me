@@ -7,6 +7,7 @@ const {requireOwner}=require('../middleware/auth');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const registerAccess=delegation.guardAny(['register.read','register.resolve'],['owner','manager'],requireOwner);
 const resolveAccess=delegation.guard('register.resolve',['owner','manager'],requireOwner);
+const groupedReportAccess=delegation.guard('upgrades.grouped_report',['owner','manager'],requireOwner);
 const router=express.Router();
 const n=v=>Number.isInteger(Number(v))&&Number(v)>0?Number(v):null;
 const text=(v,max=100)=>String(v||'').trim().slice(0,max);
@@ -20,7 +21,7 @@ function validCsrf(req){
  return /^[a-f0-9]{48}$/.test(got)&&/^[a-f0-9]{48}$/.test(correct)&&
   crypto.timingSafeEqual(Buffer.from(got,'hex'),Buffer.from(correct,'hex'));
 }
-router.get('/grouped-upgrade-accounts/review.csv',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts/review.csv',groupedReportAccess,async(req,res,next)=>{
  try{
   const [[batch]]=await db.query('SELECT id FROM ga26_batches ORDER BY id DESC LIMIT 1');
   if(!batch)return res.status(404).send('No grouped upgrade import staged.');
@@ -45,10 +46,11 @@ router.get('/grouped-upgrade-accounts/review.csv',requireOwner,async(req,res,nex
  }catch(error){next(error)}
 });
 
-router.get('/grouped-upgrade-accounts',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts',groupedReportAccess,async(req,res,next)=>{
  try{
+  const readOnly=!['owner','manager'].includes(req.session.user.role);
   const [[batch]]=await db.query("SELECT * FROM ga26_batches ORDER BY id DESC LIMIT 1");
-  if(!batch)return res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch:null,stats:{},accounts:[],q:'',mode:'all',page:1,pages:1,total:0,flash:''});
+  if(!batch)return res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch:null,readOnly,stats:{},accounts:[],q:'',mode:'all',page:1,pages:1,total:0,flash:''});
   const q=text(req.query.q,80),mode=['all','review','new','existing'].includes(req.query.mode)?req.query.mode:'all',requested=n(req.query.page)||1;
   const where=['g.batch_id=?'],params=[batch.id];
   if(q){
@@ -90,7 +92,7 @@ router.get('/grouped-upgrade-accounts',requireOwner,async(req,res,next)=>{
    "(SELECT COUNT(*) FROM ga26_lines WHERE batch_id=? AND base_line_id IS NOT NULL) base_links,"+
    "(SELECT COUNT(*) FROM bf26_actions) sent_tasks",
    [batch.id,batch.id,batch.id,batch.id,batch.id,batch.id]);
-  res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch,stats,accounts,q,mode,page,pages,total,flash:text(req.query.message,350)});
+  res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch,readOnly,stats,accounts,q,mode,page,pages,total,flash:text(req.query.message,350)});
  }catch(error){next(error)}
 });
 // Read-only owner handoff for cases left after safe automatic reconciliation.

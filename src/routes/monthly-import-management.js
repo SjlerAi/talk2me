@@ -2,6 +2,7 @@
 
 const express = require('express');
 const crypto=require('node:crypto');
+const db=require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const staffDelegation = require('../middleware/tk2m-staff-delegation');
 const {
@@ -17,7 +18,7 @@ const {
 } = require('../services/monthly-import-bulk-finaliser');
 const {
   loadExceptionQueue,
-  exceptionRevision,delegatedExceptionEligible,
+  exceptionRevision,delegatedExceptionEligible,classifyRowInCurrentScope,
   correctExceptionRow,
   linkExistingTarget,
   decideException
@@ -60,6 +61,8 @@ function exceptionOptions(req,res,cap){
     validateRow:async(conn,row)=>{
       if(!delegatedExceptionEligible(row,{review,actor:req.session.user.id}))throw exceptionError(403,'This record requires management or independent protected review.');
       if(!sameToken(req.body.exception_revision,exceptionRevision(row)))throw exceptionError(409,'The exception changed. Reopen it before submitting.');
+      const {safety}=await classifyRowInCurrentScope(conn,row.id);
+      if(safety.safe||['completed','evidence_only'].includes(safety.category))throw exceptionError(409,'This record no longer requires an exception action. Reopen the queue.');
       if(review){
         const [[prior]]=await conn.execute("SELECT COUNT(*) n FROM audit_log WHERE staff_id=? AND entity_type='monthly_import_rows' AND entity_id=? AND action_type='monthly_import_exception_corrected'",[req.session.user.id,row.id]);
         if(Number(prior.n))throw exceptionError(403,'A different authorised reviewer must decide a record you corrected.');
@@ -135,13 +138,16 @@ router.get('/backoffice/monthly-import-management/exceptions',
       const manager=canManageImports(req);
       const allowCorrection=manager||await staffDelegation.has(req,res,'imports.correct',{log:false});
       const allowReview=manager||await staffDelegation.has(req,res,'imports.review',{log:false});
-      const eligibleRow=row=>manager||(allowCorrection&&delegatedExceptionEligible(row))||(allowReview&&delegatedExceptionEligible(row,{review:true,actor:req.session.user.id}));
-      const queue = await loadExceptionQueue(req.query, { panelMode: panelMode(req),eligibleRow,allowLiveSearch:allowReview,candidateOnly:!manager });
+      const [priorCorrections]=!manager&&allowReview?await db.execute("SELECT DISTINCT entity_id FROM audit_log WHERE staff_id=? AND entity_type='monthly_import_rows' AND action_type='monthly_import_exception_corrected'",[req.session.user.id]):[[]];
+      const ownCorrections=new Set(priorCorrections.map(row=>Number(row.entity_id)));
+      const canReviewRow=row=>manager||allowReview&&!ownCorrections.has(Number(row.row_id))&&delegatedExceptionEligible(row,{review:true,actor:req.session.user.id});
+      const eligibleRow=row=>manager||(allowCorrection&&delegatedExceptionEligible(row))||canReviewRow(row);
+      const queue = await loadExceptionQueue(req.query, { panelMode: panelMode(req),eligibleRow,allowLiveSearch:canReviewRow,candidateOnly:!manager });
       res.render('monthly-import-exceptions', {
         title: 'Resolve Monthly Import Exceptions',
         ...queue,
         manager,allowCorrection,allowReview,exceptionCsrf:manager?'':exceptionCsrf(req),
-        rows:queue.rows.map(row=>({...row,canCorrect:manager||allowCorrection&&delegatedExceptionEligible(row),canReview:manager||allowReview&&delegatedExceptionEligible(row,{review:true,actor:req.session.user.id}),exceptionRevision:exceptionRevision(row)})),
+        rows:queue.rows.map(row=>({...row,canCorrect:manager||allowCorrection&&delegatedExceptionEligible(row),canReview:canReviewRow(row),exceptionRevision:exceptionRevision(row)})),
         returnQuery: new URLSearchParams(req.query).toString(),
         notice: String(req.query.notice || '').slice(0, 500),
         error: String(req.query.error || '').slice(0, 500)

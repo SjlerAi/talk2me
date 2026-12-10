@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'upgrades.grouped_report',label:'Grouped Upgrade Accounts — view account groups, telephone lines and review CSV (no corrections or customer creation)',group:'Upgrades',path:'/grouped-upgrade-accounts',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.correct',label:'Monthly Import — correct and recheck unresolved staging rows (no approvals or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.review',label:'Monthly Import — resolve pending match conflicts or defer/reject other staff’s staging records (no fixed creation approval or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.process',label:'Monthly Import — process and automatically approve deterministic exact matches only (no manual approvals or finalisation)',group:'Data & verification',path:'/backoffice/data-import/process',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),

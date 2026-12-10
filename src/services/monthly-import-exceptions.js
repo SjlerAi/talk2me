@@ -151,7 +151,7 @@ async function loadExceptionQueue(input, { connection = db, panelMode = false, e
   const start = (filters.page - 1) * filters.page_size;
   const rows = outstanding.slice(start, start + filters.page_size);
   const focused = rows.find(row => Number(row.row_id) === Number(filters.focus_row));
-  const found = focused && filters.live_search && allowLiveSearch
+  const found = focused && filters.live_search && (typeof allowLiveSearch==='function'?allowLiveSearch(focused):allowLiveSearch)
     ? await searchLiveTargets(connection, filters.live_search, focused.match_domain)
     : [];
   const liveMatches=candidateOnly?found.filter(item=>candidateIds(focused.candidate_json,item.kind==='client'?'clients':'accounts').includes(Number(item.id))):found;
