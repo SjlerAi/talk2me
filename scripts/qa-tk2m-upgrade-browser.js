@@ -68,6 +68,13 @@ async function run(){
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
    const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
   app.get('/__qa/session/:role',(req,res)=>{const user=users[req.params.role];if(!user)return res.sendStatus(404);req.session.user=user;req.session.loginDate=businessDate();res.send('Synthetic session ready');});
+  // Isolated visual fixture: actual approval template and production layout/CSS,
+  // synthetic names and records only. No decision endpoint is exercised here.
+  app.get('/__qa/ownership-layout',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   if(!['owner','manager'].includes(req.session.user.role))return res.sendStatus(403);
+   const items=[1,2,3].map(id=>({id,kind:'change',category:'client_claims',typeLabel:'Ownership conflict',title:'Synthetic account '+id,customerName:'Synthetic customer '+id,accountNumber:'QA-'+id,canResolveOwnership:true,ownershipConflict:true,currentAssigneeName:'QA Previous Consultant',competingCount:2,competingClaimants:['QA Staff A','QA Staff B'],requiredRole:'owner',requestedBy:'QA Staff A',affectedCount:2,createdAt:'2026-12-01T12:00:00Z',reason:'Synthetic conflict evidence',details:[]}));
+   res.render('approval-centre',{title:'Approval Centre',tab:'client_claims',tabs:[['all','All Pending'],['client_claims','Client Claims'],['history','History']],q:'',counts:{all:3,client_claims:3},totalPending:3,items,updated:false,ownershipReview:true,batchConflictStaff:[{id:10,full_name:'QA Staff A — Long Consultant Name'},{id:20,full_name:'QA Staff B'}],claimResolutionToken:'a'.repeat(64)});
+  });
   app.get('/login',(req,res)=>res.status(401).send('Authentication required'));
   app.get('/api/session/status',(req,res)=>res.json({ok:true,active:true}));
   app.get('/api/tasks/unread-latest',(req,res)=>res.json({task:null}));
@@ -108,6 +115,38 @@ async function run(){
   async function has(p,s){await p.getByText(s,{exact:false}).first().waitFor({state:'visible'});}
   const count=async(sql,params=[])=>Number((await db.execute(sql,params))[0][0].n);
   const contract=async(n)=>(await db.execute("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') old,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next,contract_term_months term FROM clients WHERE id=?",[n]))[0][0];
+  for(const width of [320,390,768,1280]){
+   await owner.p.setViewportSize({width,height:900});
+   await goto(owner.p,'/__qa/ownership-layout?panel=1');
+   const form=owner.p.locator('#resolve-ownership');
+   await form.waitFor({state:'visible'});
+   const geometry=await form.evaluate(f=>{
+    const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom};};
+    return {form:box(f),select:box(f.querySelector('select')),reason:box(f.querySelector('textarea')),intro:box(f.querySelector('.ownership-resolution-intro')),confirm:box(f.querySelector('.ownership-resolution-confirm')),button:box(f.querySelector('button')),check:box(f.querySelector('input[type=checkbox]')),columns:getComputedStyle(f).gridTemplateColumns,viewport:innerWidth};
+   });
+   const g=geometry;
+   for(const k of ['select','reason','intro','confirm','button']){
+    assert.ok(g[k].x>=g.form.x-1 && g[k].right<=g.form.right+1 && g[k].right<=width+1,'Ownership form '+k+' exceeds container at '+width+': '+JSON.stringify(g));
+   }
+   assert.ok(g.select.w>=Math.min(220,g.form.w-2),'Staff dropdown too narrow at '+width);
+   assert.ok(g.reason.w>=Math.min(220,g.form.w-2)&&g.reason.h>=88,'Reason field too narrow or short at '+width);
+   assert.ok(g.select.y>=g.intro.bottom&&g.reason.y>=g.intro.bottom,'Intro overlaps fields at '+width);
+   assert.ok(g.confirm.y>=Math.max(g.select.bottom,g.reason.bottom)&&g.button.y>=g.confirm.bottom,'Confirmation or action overlaps fields at '+width);
+   assert.ok(g.check.w>=18&&g.check.w<=24,'Checkbox expanded into text at '+width);
+   if(width<=700)assert.ok(g.reason.y>=g.select.bottom,'Mobile fields did not stack at '+width);
+   else assert.ok(g.reason.x>=g.select.right,'Desktop fields did not separate at '+width);
+   await form.locator('select').selectOption('10');
+   await form.locator('textarea').fill('Synthetic reason for layout test');
+   await owner.p.locator('input[form="resolve-ownership"]').nth(0).check();
+   await owner.p.locator('input[form="resolve-ownership"]').nth(1).check();
+   await form.locator('input[name="confirm_resolution"]').check();
+   assert.deepEqual(await form.evaluate(f=>new FormData(f).getAll('request_ids[]')),['1','2']);
+   assert.equal(await form.evaluate(f=>f.checkValidity()),true);
+   await shot(owner.p,'ownership-resolution-'+width);
+   // Never submit; this is a visual/control test, not an assignment.
+  }
+  await owner.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_OWNERSHIP_RESOLUTION_LAYOUT_PASS: 320/390/768/1280 CSS px, actual template, controls, nonoverlapping fields and batch form association.');
   await goto(owner.p,'/upgrade-centre?panel=1');
   await owner.p.locator('#upgrade-window').selectOption('overdue');await owner.p.locator('#upgrade-staff').selectOption('10');
   await owner.p.getByRole('button',{name:'Run report'}).click();await owner.p.waitForURL(u=>u.searchParams.get('staff_id')==='10');
