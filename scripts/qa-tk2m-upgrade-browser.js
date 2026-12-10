@@ -109,6 +109,14 @@ async function run(){
   app.get('/data-review',require('../src/middleware/auth').requireAuth,(req,res,next)=>{
    ejs.renderFile(path.join(ROOT,'views/tk2m-review-portal.ejs'),{...res.locals,title:'Data Review Centre',canManage:req.session.user.role!=='staff',notice:null,selected:null,history:[],kinds:{}},(err,html)=>err?next(err):res.send(html));
   });
+  // Navigation-only fixtures render the actual shared partial and layout.
+  // Existing production route guards are unchanged and separately tested.
+  for(const [url,customerSection] of [['/backoffice/clients','records'],['/clients/assignment-centre','assignments'],['/master-register','register']]){
+   app.get(url,require('../src/middleware/auth').requireAuth,(req,res)=>{
+    if(customerSection==='register' && req.session.user.role!=='owner')return res.sendStatus(403);
+    res.render('partials/tk2m-customer-navigation',{title:'Customer navigation QA',customerSection});
+   });
+  }
   app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
    try{const u=req.session.user;res.json(await require('../src/services/tk2m-myday-communications').myDayCommunications(db,u.id,{scope:req.query.scope==='team'&&u.role!=='staff'?'team':'mine',now:new Date(d.today+'T12:00:00Z')}));}catch(error){next(error);}
   });
@@ -187,6 +195,34 @@ async function run(){
   assert.equal(await staff.p.getByRole('button',{name:'Upgrades',exact:true}).count(),0);
   assert.equal(await staff.p.getByRole('button',{name:'Open approval centre',exact:true}).count(),0);
   console.log('TK2M_OS_APPROVAL_NAVIGATION_BROWSER_PASS: actual shell modules, owner/manager tabs, one window and staff menu restriction.');
+  for(const actor of [owner,manager,staff]){
+   await goto(actor.p,'/__qa/os-navigation');
+   await actor.p.locator('.t2m-simple-nav').getByRole('button',{name:'Customers',exact:true}).click();
+   const list=actor.p.locator('[data-window-id="route:/backoffice/clients"]');
+   const listNav=list.frameLocator('iframe').locator('[data-tk2m-customer-navigation]');
+   await listNav.locator('[aria-current="page"]').waitFor();
+   assert.equal(await listNav.locator('[data-tk2m-customer-target="register"]').count(),actor===owner?1:0);
+   await listNav.locator('[data-tk2m-customer-target="assignments"]').click();
+   const assignments=actor.p.locator('[data-window-id="route:/clients/assignment-centre"]');
+   const assignmentNav=assignments.frameLocator('iframe').locator('[data-tk2m-customer-navigation]');
+   await assignmentNav.locator('[aria-current="page"]').filter({hasText:'Account Assignments'}).waitFor();
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
+   assert.equal(await assignmentNav.locator('[data-tk2m-customer-target="register"]').count(),actor===owner?1:0);
+   if(actor===owner){
+    await assignmentNav.locator('[data-tk2m-customer-target="register"]').click();
+    const register=actor.p.locator('[data-window-id="route:/master-register"]');
+    const registerNav=register.frameLocator('iframe').locator('[data-tk2m-customer-navigation]');
+    await registerNav.locator('[aria-current="page"]').filter({hasText:'Master Register'}).waitFor();
+    await registerNav.locator('[data-tk2m-customer-target="records"]').click();
+    assert.equal(await actor.p.locator('.t2m-os-window').count(),3,'Returning to Customers must reuse its existing window');
+   } else {
+    await assignmentNav.locator('[data-tk2m-customer-target="records"]').click();
+    assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
+   }
+   assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
+   await shot(actor.p,'os-customer-navigation-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
+  }
+  console.log('TK2M_OS_CUSTOMER_NAVIGATION_PHASE2A_BROWSER_PASS: actual shared partial and OS window manager, three role fixtures.');
   for(const width of [320,390,768,1280]){
    await owner.p.setViewportSize({width,height:900});
    await goto(owner.p,'/__qa/ownership-layout?panel=1');
