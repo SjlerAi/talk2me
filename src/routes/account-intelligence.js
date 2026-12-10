@@ -7,6 +7,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const db=require('../config/db');
 const {requireOwner}=require('../middleware/auth');
+const delegation=require('../middleware/tk2m-staff-delegation');
 const {audit}=require('../services/audit');
 const core=require('../services/account-intelligence-core');
 const {extractPdfText}=require('../services/account-intelligence-pdf');
@@ -18,6 +19,15 @@ const communication=require('../services/account-intelligence-communication-revi
 
 const router=express.Router();
 const URL='/backoffice/account-intelligence';
+const roles=['owner','manager'];
+const management=req=>roles.includes(req.session?.user?.role);
+const billingAccess=delegation.guardAny(['billing.report','billing.upload','billing.investigate'],roles,requireOwner);
+const sourceAccess=delegation.guardAny(['billing.report','billing.investigate'],roles,requireOwner);
+const uploadAccess=delegation.guard('billing.upload',roles,requireOwner);
+const investigationAccess=delegation.guard('billing.investigate',roles,requireOwner);
+const fail=(status,message)=>Object.assign(Error(message),{status});
+function billingError(res,e){return res.status(e.status).render('error',{title:'Account Intelligence',message:e.message});}
+async function flags(req,res){const manager=management(req);const investigate=manager||await delegation.has(req,res,'billing.investigate',{log:false});return {manager,investigate,read:manager||investigate||await delegation.has(req,res,'billing.report',{log:false}),upload:manager||await delegation.has(req,res,'billing.upload',{log:false})};}
 const MAX_FILES=6;
 const upload=multer({storage:multer.memoryStorage(),
  limits:{files:MAX_FILES,fileSize:8*1024*1024,fields:5},
@@ -59,14 +69,15 @@ function invoiceDetails(text) {
  const sourceDate=issued?issued.slice(6)+'-'+issued.slice(3,5)+'-'+issued.slice(0,2):null;
  return {number,totalCents:total?core.cents(total):null,sourceDate};
 }
-async function accountRows(accountNumber,conn=db) {
+async function accountRows(accountNumber,conn=db,{lock=false,complete=false}={}) {
  const [rows]=await conn.execute(
   'SELECT e.billing_month month,e.transaction_date date,e.transaction_type type,'+
   'e.category,e.item_number itemNo,e.source_reference reference,e.match_key matchingKey,'+
   'e.amount_cents amountCents,e.source_line lineNo,d.id documentId,d.uploaded_at uploadedAt '+
   'FROM account_intelligence_entries e JOIN account_intelligence_documents d ON d.id=e.document_id '+
   'WHERE d.account_number=:account AND d.document_kind="statement" '+
-  'ORDER BY d.uploaded_at DESC,d.id DESC,e.id ASC LIMIT 40000',{account:accountNumber});
+  'ORDER BY d.uploaded_at DESC,d.id DESC,e.id ASC LIMIT '+(complete?40001:40000)+(lock?' FOR UPDATE':''),{account:accountNumber});
+ if(complete&&rows.length>40000)throw fail(409,'The source exceeds the bounded verification scope. Management must investigate the complete evidence.');
  const seen=new Set(),unique=[];
  // Uploaded multi-month statements overlap. Keep the most recent copy of each source transaction.
  for (const r of rows){
@@ -113,7 +124,7 @@ async function crmSnapshot(accountNumber,conn=db) {
  return {status:confirmed?'linked':'candidate',account,lines:lines.slice(0,5000),truncated,fixedServices,fixedTruncated,confirmedAt:link?.confirmed_at||null,link:confirmed?link:null};
 }
 
-async function accountActivity(crm,month) {
+async function accountActivity(crm,month,{includeTasks=true}={}) {
  if(crm?.status!=='linked')return {events:null,upcomingTasks:null,warnings:['CRM account identity is not verified']};
  const warnings=[];
  let events=null,upcomingTasks=null;
@@ -127,7 +138,7 @@ async function accountActivity(crm,month) {
      {account:crm.account.id,start:month+'-01'});
    events=rows;
  }catch(e){warnings.push('Monthly CRM event history is not available or could not be verified');}
- try {
+ if(includeTasks)try {
    const [rows]=await db.execute(
      'SELECT t.id,t.title,DATE_FORMAT(t.due_at,"%Y-%m-%d %H:%i") due_at '+
      'FROM staff_tasks t WHERE t.related_client_id IN (SELECT c.id FROM clients c '+
@@ -149,9 +160,51 @@ function crmAnnotations(changes,lines) {
      crmLine:found.length===1?found[0]:null};
  });
 }
+async function investigationEvidence(conn,{account,month,actor,lock=false}){
+ const prior=previousMonth(month);
+ const [documents]=await conn.execute("SELECT id,document_sha256,document_kind,uploaded_by FROM account_intelligence_documents WHERE account_number=:account ORDER BY id"+(lock?' FOR UPDATE':''),{account});
+ if(!documents.length)throw fail(404,'The original billing documents are no longer available.');
+ const entries=await accountRows(account,conn,{lock,complete:true});
+ const [reviews]=await conn.execute('SELECT id,match_key,status,reason,reviewer_id,reviewed_at FROM account_intelligence_reviews WHERE account_number=:account AND prior_month=:prior AND current_month=:month ORDER BY match_key'+(lock?' FOR UPDATE':''),{account,prior,month});
+ const reviewByKey=new Map(reviews.map(row=>[row.match_key,row]));
+ const comparison=core.compareMonths(entries,prior,month);
+ const monthDocs=new Set(entries.filter(e=>e.month===prior||e.month===month).map(e=>Number(e.documentId)));
+ const independent=monthDocs.size>0&&entries.some(e=>e.month===prior)&&entries.some(e=>e.month===month)&&documents.filter(d=>monthDocs.has(Number(d.id))).every(d=>Number(d.uploaded_by)>0&&Number(d.uploaded_by)!==Number(actor));
+ const allowed=key=>{
+   const existing=reviewByKey.get(key);
+   return independent&&comparison.changes.some(c=>c.key===key)&&(!existing||existing.status!=='verified'&&Number(existing.reviewer_id)===Number(actor));
+ };
+ const revision=crypto.createHash('sha256').update(JSON.stringify({account,prior,month,documents,entries,reviews})).digest('hex');
+ return {revision,allowed};
+}
+async function saveInvestigation(req,res,{account,month,prior,key,status,reason}){
+ if(status!=='investigate'||reason.length<12||!csrfValid(req))throw fail(403,'This responsibility records internal investigation evidence only. Verification and external communication remain with management.');
+ const conn=await db.getConnection();
+ try{
+   await conn.beginTransaction();
+   if(!await delegation.inTransaction(req,res,conn,'billing.investigate'))throw fail(403,'The billing investigation responsibility was withdrawn.');
+   const current=await investigationEvidence(conn,{account,month,actor:req.session.user.id,lock:true});
+   const supplied=String(req.body.billing_revision||'');
+   if(!/^[a-f0-9]{64}$/.test(supplied)||!crypto.timingSafeEqual(Buffer.from(supplied,'hex'),Buffer.from(current.revision,'hex')))throw fail(409,'Source or review evidence changed. Reopen the comparison; no investigation was saved.');
+   if(!current.allowed(key))throw fail(403,'This comparison requires an independent reviewer or contains a protected decision.');
+   const [[before]]=await conn.execute('SELECT * FROM account_intelligence_reviews WHERE account_number=:account AND prior_month=:prior AND current_month=:month AND match_key=:key FOR UPDATE',{account,prior,month,key});
+   await conn.execute('INSERT INTO account_intelligence_reviews (account_number,prior_month,current_month,match_key,status,reason,reviewer_id) VALUES (:account,:prior,:month,:key,:status,:reason,:reviewer) ON DUPLICATE KEY UPDATE status=VALUES(status),reason=VALUES(reason),reviewer_id=VALUES(reviewer_id)',{account,prior,month,key,status,reason,reviewer:req.session.user.id});
+   await conn.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,description,before_json,after_json,ip_address,user_agent) VALUES(?,?,?,?,?,?,?,?)',[req.session.user.id,'delegated_billing_investigation','billing_comparison','Recorded internal billing investigation, not a verified customer explanation',JSON.stringify(before||null),JSON.stringify({account,prior,month,key,status,reason}),String(req.ip||'').slice(0,64),String(req.get('user-agent')||'').slice(0,255)]);
+   await conn.commit();
+ }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+ setNotice(req,'Internal investigation recorded. Management verification is still required; no CRM billing records changed.');
+ return res.redirect(303,URL+'?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(month)+'&view=investigate');
+}
 async function dashboard(req,res) {
  const message=req.session.accountIntelNotice||null;
  delete req.session.accountIntelNotice;
+ const access=await flags(req,res);
+ let investigation=null;
+ if(!access.read){
+   await db.execute('SELECT id FROM account_intelligence_documents LIMIT 0');
+   res.set('Cache-Control','private,no-store');
+   return res.render('account-intelligence',{title:'Account Intelligence',access,investigation,csrf:csrf(req),message,schemaRequired:false,documents:[],accounts:[],report:null});
+ }
  const [documents]=await db.execute(
   'SELECT id,account_number,original_filename,document_kind,source_customer_name,invoice_number,total_cents,DATE_FORMAT(source_date,"%Y-%m-%d") source_date,uploaded_at,'+
   'extraction_warnings,(SELECT ca.display_name FROM account_intelligence_account_links al JOIN customer_accounts ca ON ca.id=al.crm_account_id WHERE al.account_number=account_intelligence_documents.account_number LIMIT 1) verified_customer_name FROM account_intelligence_documents ORDER BY uploaded_at DESC,id DESC LIMIT 80');
@@ -166,9 +219,9 @@ async function dashboard(req,res) {
    crm=await crmSnapshot(selected);
    sourceName=documents.find(x=>x.account_number===selected&&x.source_customer_name)?.source_customer_name||null;
    displayCustomer=presentation.customerName(crm,sourceName);
-   identityProposal=await identityReview.loadProposal(db,{source:selected,account:crm.account,link:crm.link});
-   communicationState=await communication.context(db,{source:selected,month,crm,proposal:identityProposal});
-   if(req.query.correct==='1'){
+   if(access.manager){identityProposal=await identityReview.loadProposal(db,{source:selected,account:crm.account,link:crm.link});
+   communicationState=await communication.context(db,{source:selected,month,crm,proposal:identityProposal});}
+   if(access.manager&&req.query.correct==='1'){
      const q=String(req.query.q||'').slice(0,100);
      const candidates=await identityCorrection.searchAccounts(db,q);
      try{
@@ -182,7 +235,7 @@ async function dashboard(req,res) {
        correction={account:null,row:null,q,candidates,error:e.message};
      }
    }
-   activity=await accountActivity(crm,month);
+   activity=await accountActivity(crm,month,{includeTasks:access.manager});
    report.top=crmAnnotations(report.top,crm.lines);
    const [existing]=await db.execute(
     'SELECT match_key,status,reason,reviewed_at FROM account_intelligence_reviews '+
@@ -191,6 +244,10 @@ async function dashboard(req,res) {
    reviews=existing;
    const byKey=new Map(existing.map(x=>[x.match_key,x]));
    report.top=report.top.map(x=>({...x,review:byKey.get(x.key)||null}));
+   if(!access.manager&&access.investigate){
+     try{investigation=await investigationEvidence(db,{account:selected,month,actor:req.session.user.id});report.top=report.top.map(x=>({...x,canInvestigate:investigation.allowed(x.key)}));}
+     catch(e){if(e.status!==409)throw e;investigation={revision:'',limitReached:true};}
+   }
    const statements=documents.filter(d=>d.account_number===selected&&d.document_kind==='statement');
    const invoiceDocs=documents.filter(d=>d.account_number===selected&&d.document_kind==='invoice'&&d.source_date&&String(d.source_date).slice(0,7)===month);
    // Supporting detailed invoices are evidence only, never double-counted as statement charges.
@@ -205,22 +262,22 @@ async function dashboard(req,res) {
  }
  res.set('Cache-Control','private,no-store');
  res.render('account-intelligence',{
-   title:'Account Intelligence',csrf:csrf(req),documents,accounts,selected,month,prior,
+   title:'Account Intelligence',access,investigation,csrf:csrf(req),documents,accounts,selected,month,prior,
    report,crm,activity,reviews,sourceMatches,sourceName,displayCustomer,correction,identityProposal,communicationState,message,schemaRequired:false,renderError:null,rand:core.rand,monthLabel:presentation.monthLabel
  });
 }
-router.get(URL,requireOwner,async(req,res,next)=>{
+router.get(URL,billingAccess,async(req,res,next)=>{
  try {await dashboard(req,res);}
  catch(e) {
    if(e.code==='ER_NO_SUCH_TABLE')return res.status(503).render('account-intelligence',{
-     title:'Account Intelligence',csrf:csrf(req),documents:[],accounts:[],selected:'',month:'',prior:'',
+     title:'Account Intelligence',access:await flags(req,res),investigation:null,csrf:csrf(req),documents:[],accounts:[],selected:'',month:'',prior:'',
      report:null,crm:null,activity:null,reviews:[],sourceMatches:[],sourceName:null,displayCustomer:null,correction:null,identityProposal:null,communicationState:null,message:null,schemaRequired:true,monthLabel:presentation.monthLabel,
      renderError:null,rand:core.rand
    });
    next(e);
  }
 });
-router.post(URL+'/upload',requireOwner,(req,res,next)=>{
+router.post(URL+'/upload',uploadAccess,(req,res,next)=>{
  upload(req,res,err=>err?res.status(400).type('text/plain').send('PDF upload rejected: '+String(err.message).slice(0,140)):next());
 },async(req,res,next)=>{
  if(!csrfValid(req))return res.status(403).type('text/plain').send('Expired form. Reload and retry.');
@@ -228,11 +285,13 @@ router.post(URL+'/upload',requireOwner,(req,res,next)=>{
  if(!files.length)return res.status(400).type('text/plain').send('Select at least one PDF');
  const kind=req.body.kind==='invoice'?'invoice':'statement';
  const addedFiles=[];
- let connection=null,committed=false;
+ let connection=null,committed=false,commitAttempted=false;
  try {
    connection=await db.getConnection();
    await fs.mkdir(privateRoot(),{recursive:true,mode:0o700});
    await connection.beginTransaction();
+   const delegated=!management(req);
+   if(delegated&&!await delegation.inTransaction(req,res,connection,'billing.upload'))throw fail(403,'The source upload responsibility was withdrawn.');
    let imported=0,skipped=0;
    for(const file of files){
      const content=await extractPdfText(file.buffer);
@@ -270,19 +329,24 @@ router.post(URL+'/upload',requireOwner,(req,res,next)=>{
      }
      imported++;
    }
-   await connection.commit();committed=true;
-   try {await audit(req,{actionType:'account_intelligence_upload',entityType:'billing_documents',
+   if(delegated)await connection.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,description,after_json,ip_address,user_agent) VALUES(?,?,?,?,?,?,?)',[req.session.user.id,'delegated_billing_source_upload','billing_documents','Imported original supplier evidence only',JSON.stringify({imported,skipped,kind}),String(req.ip||'').slice(0,64),String(req.get('user-agent')||'').slice(0,255)]);
+   commitAttempted=true;await connection.commit();committed=true;
+   if(!delegated)try {await audit(req,{actionType:'account_intelligence_upload',entityType:'billing_documents',
      description:'Account intelligence billing source import',after:{imported,skipped,kind}});}catch(e){console.error('Account intelligence audit failed:',e.message);}
    setNotice(req,imported+' documents saved; '+skipped+' identical duplicates skipped. No CRM lines changed.');
    res.redirect(303,URL);
  }catch(e){
    if(connection&&!committed)try{await connection.rollback();}catch(_){}
-   if(!committed)for(const name of addedFiles)try{await fs.unlink(path.join(privateRoot(),name+'.pdf'));}catch(_){}
+   if(!committed)for(const name of addedFiles)try{
+     if(commitAttempted){const [stored]=await db.execute('SELECT id FROM account_intelligence_documents WHERE stored_filename=? LIMIT 1',[name]);if(stored.length)continue;}
+     await fs.unlink(path.join(privateRoot(),name+'.pdf'));
+   }catch(_){} // Preserve a private file if the commit outcome cannot be verified.
+   if(!management(req)&&e.status===403)return billingError(res,e);
    setNotice(req,'Import not completed: '+String(e.message||'unknown error').slice(0,180));
    res.redirect(303,URL);
  }finally{if(connection)connection.release();}
 });
-router.get(URL+'/source/:id',requireOwner,async(req,res,next)=>{
+router.get(URL+'/source/:id',sourceAccess,async(req,res,next)=>{
  try {
    const id=Number(req.params.id);
    if(!Number.isSafeInteger(id)||id<=0)return res.sendStatus(404);
@@ -295,7 +359,7 @@ router.get(URL+'/source/:id',requireOwner,async(req,res,next)=>{
      err=>{if(err&&!res.headersSent)next(err)});
  }catch(e){next(e);}
 });
-router.post(URL+'/review',requireOwner,async(req,res,next)=>{
+router.post(URL+'/review',investigationAccess,async(req,res,next)=>{
  try {
    if(!csrfValid(req))return res.sendStatus(403);
    const account=core.normaliseAccount(req.body.account);
@@ -307,6 +371,7 @@ router.post(URL+'/review',requireOwner,async(req,res,next)=>{
    if(!account||!month||prior!==previousMonth(month)||key.length>110||!key||
       !['pending','verified','investigate'].includes(status)||
       (status==='verified'&&!reason))return res.status(400).type('text/plain').send('Invalid review');
+   if(!management(req))return await saveInvestigation(req,res,{account,month,prior,key,status,reason});
    const [docs]=await db.execute('SELECT id FROM account_intelligence_documents WHERE account_number=:num LIMIT 1',{num:account});
    if(!docs.length)return res.sendStatus(404);
    const entries=await accountRows(account);
@@ -321,7 +386,7 @@ router.post(URL+'/review',requireOwner,async(req,res,next)=>{
      description:'Management reviewed a monthly billing difference',after:{account,month,key,status}});
    setNotice(req,'Difference review recorded. No CRM billing records have been changed.');
    res.redirect(303,URL+'?account='+encodeURIComponent(account)+'&month='+encodeURIComponent(month));
- }catch(e){next(e);}
+ }catch(e){if(!management(req)&&[400,403,404,409].includes(e.status))return billingError(res,e);next(e);}
 });
 
 router.get(URL+'/customer-report',requireOwner,async(req,res,next)=>{

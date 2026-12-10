@@ -38,11 +38,12 @@
 .ai-changes .ai-review textarea,.ai-changes .ai-review select,.ai-changes .ai-review button{width:100%;max-width:100%;box-sizing:border-box}
 }
 </style>
+<% const aiAccess=typeof access==='undefined'?{manager:true,read:true,upload:true,investigate:true}:access;const aiInvestigation=typeof investigation==='undefined'?null:investigation; %>
 <section class="ai-shell">
-  <p><a href="<%= basePath %>/backoffice">← Back to Administration</a></p>
+  <p><a href="<%= basePath %><%= aiAccess.manager?'/backoffice':'/my-responsibilities' %>"><%= aiAccess.manager?'Back to Administration':'My Responsibilities' %></a></p>
   <h1>Account Intelligence</h1>
-  <p><a class="ai-button" href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review spreadsheet identity discrepancies (YES / NO)</a></p>
-  <p class="ai-sub">Monthly billing review, CRM line cross-check and customer report preparation. Verified CRM identity corrections and explanations require management approval.</p>
+  <% if(aiAccess.manager){ %><p><a class="ai-button" href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review spreadsheet identity discrepancies (YES / NO)</a></p><% } %>
+  <p class="ai-sub"><%= aiAccess.manager?'Monthly billing review, CRM line cross-check and customer report preparation.':'Internal supplier billing evidence and the responsibilities granted to you.' %> Verified CRM identity corrections and explanations require management approval.</p>
   <% if(message){ %><p class="ai-warning"><%= message %></p><% } %>
   <% if(schemaRequired){ %>
     <div class="ai-card ai-warning"><h2>Database setup has not been authorised</h2>
@@ -50,7 +51,7 @@
       <p>No existing CRM records have been changed.</p></div>
   <% } else { %>
     <div class="ai-grid">
-      <section class="ai-card">
+      <% if(aiAccess.upload){ %><section class="ai-card">
         <h2>1. Upload statements</h2>
         <form method="post" action="<%= basePath %>/backoffice/account-intelligence/upload" enctype="multipart/form-data">
           <input type="hidden" name="csrf" value="<%= csrf %>">
@@ -61,8 +62,8 @@
           <p class="ai-sub">Maximum 8 MB per file. Files must contain genuine PDF content. Different client accounts may be uploaded together.</p>
           <button type="submit">Upload &amp; extract</button>
         </form>
-      </section>
-      <section class="ai-card">
+      </section><% } %>
+      <% if(aiAccess.read){ %><section class="ai-card">
         <h2>2. Compare billing months</h2>
         <form method="get" action="<%= basePath %>/backoffice/account-intelligence">
           <label for="ai-account">Account</label>
@@ -74,14 +75,14 @@
           <p class="ai-sub">Compares with the preceding billing month using invoice charges; credits and payments appear separately.</p>
           <button type="submit">Compare</button>
         </form>
-      </section>
+      </section><% } %>
     </div>
-    <% if(report){ %>
-      <%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath,identityProposal:typeof identityProposal==='undefined'?null:identityProposal}) %>
+    <% if(aiAccess.read&&report){ %>
+      <% if(aiAccess.manager){ %><%- include('partials/account-intelligence-correction', {correction,crm,sourceName,selected,month,csrf,basePath,identityProposal:typeof identityProposal==='undefined'?null:identityProposal}) %><% } %>
       <% const comm=typeof communicationState==='undefined'?null:communicationState; %>
-      <% if(comm?.blocked){ %>
+      <% if(aiAccess.manager&&comm?.blocked){ %>
         <div class="ai-card ai-warning"><strong>Customer communication on hold.</strong> Decide the outstanding supplier identity discrepancy first. Historical statements remain available internally.</div>
-      <% }else if(comm?.required&&!comm.approved){ %>
+      <% }else if(aiAccess.manager&&comm?.required&&!comm.approved){ %>
         <section class="ai-card ai-warning">
           <h2>Reverify customer communication</h2>
           <p>CRM identity has been corrected or a supplier identity discrepancy reviewed. Verify that the current customer is entitled to the historical billing periods shown, service details and explanations before preparing a report or email.</p>
@@ -93,7 +94,7 @@
             <button type="submit">Approve this customer communication scope</button>
           </form>
         </section>
-      <% }else if(comm?.required){ %><p class="ai-good">Customer and billing period reverified. Confirm a fresh recipient for the email.</p><% } %>
+      <% }else if(aiAccess.manager&&comm?.required){ %><p class="ai-good">Customer and billing period reverified. Confirm a fresh recipient for the email.</p><% } %>
       <section class="ai-card">
         <h2><%= displayCustomer||'Customer name pending' %></h2>
         <p class="ai-sub"><strong>Account number: <%= crm?.status==='linked'?crm.account.account_number:selected %></strong><% if(crm?.status==='linked'&&crm.account.account_number!==selected){ %> · Original supplier account: <%= selected %><% } %> · <strong><%= monthLabel(prior) %> compared with <%= monthLabel(month) %></strong></p>
@@ -108,7 +109,7 @@
           <span class="ai-tag">Payments recorded: R<%= rand(report.current.payments) %></span>
           <span class="ai-tag">Net charges after credits: R<%= rand(report.current.netCharges) %></span></p>
         <p class="ai-sub">A reduction in charges is not proof of a tariff correction. Billing reason must be verified against an invoice or CRM change history.</p>
-        <% if(comm?.blocked||(comm?.required&&!comm.approved)){ %><p class="ai-warning">Report and external email preparation are on hold pending management verification.</p><% }else{ %>
+        <% if(!aiAccess.manager){ %><p class="ai-sub">Internal comparison only. Customer reports and email preparation remain separately authorised.</p><% }else if(comm?.blocked||(comm?.required&&!comm.approved)){ %><p class="ai-warning">Report and external email preparation are on hold pending management verification.</p><% }else{ %>
         <a class="ai-button" href="<%= basePath %>/backoffice/account-intelligence/customer-report?account=<%= encodeURIComponent(selected) %>&month=<%= encodeURIComponent(month) %>" target="_blank" rel="noopener">Preview customer report (not sent)</a>
         <a class="ai-button" style="background:#344d67;margin-left:8px" href="<%= basePath %>/backoffice/account-intelligence/email-draft?account=<%= encodeURIComponent(selected) %>&month=<%= encodeURIComponent(month) %>">Prepare editable client email</a><% } %>
       </section>
@@ -116,6 +117,7 @@
         <h2>Top 10 monetary differences</h2>
         <p class="ai-sub">Largest absolute rand changes first. Every other line remains in the underlying reconciliation. No artificial tenth entry is added.</p>
         <% if(report.categoryMatchedPending){ %><p class="ai-warning">A recurring supplier invoice changes its reference every month. Its category totals were compared rather than treating the new invoice number as a new service. Gerda should verify the underlying recurring service before explaining it to the client.</p><% } %>
+        <% if(aiAccess.investigate&&!aiAccess.manager){ %><p class="ai-sub">Investigations require both billing periods and evidence uploaded independently. Existing verified or another reviewer’s decisions cannot be replaced. <% if(aiInvestigation?.limitReached){ %>The source exceeds the verification limit.<% } %></p><% } %>
         <div class="ai-table-wrap"><table class="ai-table ai-changes">
           <thead><tr><th>Source reference</th><th>Status / CRM</th><th class="ai-num"><%= monthLabel(prior) %></th><th class="ai-num"><%= monthLabel(month) %></th><th class="ai-num">Difference</th><th>Gerda’s explanation / review</th></tr></thead>
           <tbody>
@@ -126,18 +128,18 @@
               <td class="ai-num" data-label="<%= monthLabel(month) %>">R<%= rand(change.newCents) %></td>
               <td class="ai-num" data-label="Difference"><strong><%= change.deltaCents>0?'+':change.deltaCents<0?'−':'' %>R<%= rand(Math.abs(change.deltaCents)) %></strong></td>
               <td class="ai-review-cell" data-label="Review &amp; explanation">
-                <form class="ai-review" method="post" action="<%= basePath %>/backoffice/account-intelligence/review">
+                <% if(aiAccess.manager||(aiAccess.investigate&&change.canInvestigate)){ %><form class="ai-review" method="post" action="<%= basePath %>/backoffice/account-intelligence/review">
                   <input type="hidden" name="csrf" value="<%= csrf %>">
                   <input type="hidden" name="account" value="<%= selected %>">
                   <input type="hidden" name="month" value="<%= month %>">
                   <input type="hidden" name="prior" value="<%= prior %>">
                   <input type="hidden" name="key" value="<%= change.key %>">
-                  <select name="status">
+                  <% if(!aiAccess.manager){ %><input type="hidden" name="billing_revision" value="<%= aiInvestigation.revision %>"><input type="hidden" name="status" value="investigate"><strong>Internal investigation only</strong><% }else{ %><select name="status">
                     <% ['pending','investigate','verified'].forEach(function(s){ %><option value="<%= s %>" <%= (change.review?.status||'pending')===s?'selected':'' %>><%= s==='verified'?'Confirmed — explanation verified':s==='investigate'?'Needs investigation':'Not reviewed' %></option><% }); %>
-                  </select>
-                  <textarea name="reason" maxlength="2000" placeholder="Gerda: enter the reason, evidence or question"><%= change.review?.reason||'' %></textarea>
-                  <button type="submit">Save review</button>
-                </form>
+                  </select><% } %>
+                  <textarea name="reason" maxlength="2000" <%= aiAccess.manager?'':'required minlength=12' %> placeholder="Enter the reason, evidence or question"><%= change.review?.reason||'' %></textarea>
+                  <button type="submit"><%= aiAccess.manager?'Save review':'Save investigation' %></button>
+                </form><% }else{ %><strong><%= change.review?.status||'Not reviewed' %></strong><p><%= change.review?.reason||'No investigation recorded' %></p><% } %>
               </td>
             </tr><% }); %>
             <% if(!report.top.length){ %><tr><td colspan="6">No monetary differences were found for these months. Confirm that both source periods were uploaded.</td></tr><% } %>
@@ -147,18 +149,18 @@
       <section class="ai-card">
         <h2>CRM account snapshot</h2>
         <% if(!crm?.account){ %>
-          <p class="ai-warning">No verified CRM account has been found for <strong><%= selected %></strong>. Use the CRM correction panel above to search and select the correct existing customer. No customer lines will be joined automatically.</p>
+          <p class="ai-warning">No verified CRM account has been found for <strong><%= selected %></strong>. <%= aiAccess.manager?'Use the CRM correction panel above to search and select the correct existing customer.':'Management must verify the source identity.' %> No customer lines will be joined automatically.</p>
         <% } else { %>
           <% if(crm.status!=='linked'){ %>
             <div class="ai-warning"><strong>Suggested CRM match (not yet confirmed):</strong> <%= crm.account.display_name %> / <%= crm.account.account_number %>.
             Please check the supplier statement against this CRM account before confirming.</div>
-            <form method="post" action="<%= basePath %>/backoffice/account-intelligence/confirm-account" style="margin:12px 0">
+            <% if(aiAccess.manager){ %><form method="post" action="<%= basePath %>/backoffice/account-intelligence/confirm-account" style="margin:12px 0">
              <input type="hidden" name="csrf" value="<%= csrf %>">
              <input type="hidden" name="account" value="<%= selected %>">
              <input type="hidden" name="crm_account_id" value="<%= crm.account.id %>">
              <input type="hidden" name="month" value="<%= month %>">
              <button type="submit">Confirm this exact CRM account</button>
-            </form>
+            </form><% } %>
           <% }else{ %><p class="ai-good">CRM account identity confirmed by management.</p><% } %>
           <p><strong>CRM customer:</strong> <%= crm.account.display_name||crm.account.account_number %> · <%= crm.lines.length %> CRM line records</p>
           <p class="ai-tag"><strong>Allocated staff member (internal only):</strong> <%= crm.account.assigned_staff_name||'No confirmed staff allocation' %></p>
@@ -186,14 +188,14 @@
         <% } %>
       </section>
       <section class="ai-card">
-        <h2>Recorded CRM activity and next 28 days</h2>
+        <h2><%= aiAccess.manager?'Recorded CRM activity and next 28 days':'Recorded CRM activity' %></h2>
         <p class="ai-sub">This is evidence recorded by the CRM, not independently verified proof of activation or supplier completion. Review source events before explaining them to customers.</p>
         <% if(activity?.warnings?.length){ %><p class="ai-warning"><%= activity.warnings.join('. ') %></p><% } %>
         <div class="ai-grid">
           <div><span class="ai-muted">Events recorded this billing month</span>
             <h2><%= activity?.events==null?'Not available':activity.events.length %></h2></div>
-          <div><span class="ai-muted">Outstanding tasks due in the next four weeks</span>
-            <h2><%= activity?.upcomingTasks==null?'Not available':activity.upcomingTasks.length %></h2></div>
+          <% if(aiAccess.manager){ %><div><span class="ai-muted">Outstanding tasks due in the next four weeks</span>
+            <h2><%= activity?.upcomingTasks==null?'Not available':activity.upcomingTasks.length %></h2></div><% } %>
         </div>
         <% if(activity?.events?.length){ %><h3>Monthly event evidence</h3>
           <div class="ai-table-wrap"><table class="ai-table"><thead><tr><th>Event date</th><th>Event type</th><th>Description / package</th></tr></thead>
@@ -218,7 +220,7 @@
         </table></div>
       </section>
     <% } %>
-    <section class="ai-card">
+    <% if(aiAccess.read){ %><section class="ai-card">
       <h2>Document register (latest 80)</h2>
       <div class="ai-table-wrap"><table class="ai-table"><thead><tr><th>Account</th><th>Document</th><th>Type</th><th>Uploaded</th><th>Original</th></tr></thead>
        <tbody><% documents.forEach(function(x){ %><tr>
@@ -226,6 +228,6 @@
         <td><%= x.uploaded_at %></td><td><a href="<%= basePath %>/backoffice/account-intelligence/source/<%= x.id %>">View PDF</a></td>
        </tr><% }); %></tbody>
       </table></div>
-    </section>
+    </section><% } %>
   <% } %>
 </section>

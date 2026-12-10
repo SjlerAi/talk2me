@@ -184,6 +184,7 @@ async function run(){
   app.use(require('../src/routes/monthly-import-management'));
   app.use(require('../src/routes/monthly-source-evidence-refresh'));
   app.use(require('../src/routes/base-details-centre'));
+  app.use(require('../src/routes/account-intelligence'));
   app.use(require('../src/routes/grouped-upgrade-accounts'));
   app.use(require('../src/routes/grouped-upgrade-line-review'));
   const officeRoot=path.join(privateFixture,'office');fs.mkdirSync(officeRoot,{mode:0o700});
@@ -1573,6 +1574,87 @@ async function run(){
   assert.equal(await code(staff.c,base+'/fixed-centre.csv'),403);for(const path of reportPaths)assert.equal(await code(other.c,base+path),403);
   assert.equal(await code(manager.c,base+'/work-centre?view=all'),200);assert.equal(await code(manager.c,base+'/fixed-centre.csv'),200);
   console.log('TK2M_DELEGATED_ADMIN_REPORTS_BROWSER_PASS: command aggregate, actual work-centre inquiries, grouped birthdays and fixed-services report/CSV; exact independent grants and revoke, no protected command links or fixed writes, baseline retained');
+  // Account Intelligence uses actual original PDF bytes, private file storage, canonical views and MariaDB.
+  await db.query(read('migrations/039_account_intelligence.sql'));
+  function makeBillingPdf(lines){
+  const escape=s=>s.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');
+  const content=['BT','/F1 9 Tf','12 TL','40 750 Td'];
+  for(const [i,line] of lines.entries()){
+    if(i)content.push('T*');
+    content.push('('+escape(line)+') Tj');
+  }
+  content.push('ET');
+  const stream=Buffer.from(content.join('\n'),'latin1');
+  const objects=[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 620 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length '+stream.length+' >>\nstream\n'+stream.toString('latin1')+'\nendstream'
+  ];
+  let pdf='%PDF-1.4\n',offsets=[0];
+  for(let i=0;i<objects.length;i++){
+    offsets.push(Buffer.byteLength(pdf,'latin1'));
+    pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n';
+  }
+  const start=Buffer.byteLength(pdf,'latin1');
+  pdf+='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n';
+  for(let i=1;i<offsets.length;i++)pdf+=String(offsets[i]).padStart(10,'0')+' 00000 n \n';
+  pdf+='trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n';
+  return Buffer.from(pdf,'latin1');
+}
+  const billingPath='/backoffice/account-intelligence',billingCaps=['billing.report','billing.upload','billing.investigate'];
+  const setBilling=async keys=>{const f=await openGrant();for(const cap of billingCaps)await f.form.locator('input[value="'+cap+'"]').setChecked(keys.includes(cap));await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  const makeStatement=(account,name,reference)=>({name:account+'.pdf',mimeType:'application/pdf',buffer:makeBillingPdf(['Account Holder: '+name,'Account Number: '+account,'2026/10/03 INV B600001003 '+reference+' R17.29 R600.00','2026/11/03 INV B600001005 '+reference+' R30.00 R630.00'])});
+  const billFile=makeStatement('B0001963','Synthetic independent billing','999196301'),ownBillFile=makeStatement('B0001964','Synthetic own billing','999196401');
+  const billPost=(ctx,csrf,file)=>ctx.request.post(base+billingPath+'/upload',{multipart:{csrf,kind:'statement',documents:file},maxRedirects:0});
+  const initialBillingClients=await count('SELECT COUNT(*) n FROM clients'),initialBillingAccounts=await count('SELECT COUNT(*) n FROM customer_accounts');
+  await goto(manager.p,billingPath);const managerBillingCsrf=await manager.p.locator('form[action$="/upload"] [name=csrf]').inputValue();
+  assert.equal((await billPost(manager.c,managerBillingCsrf,billFile)).status(),303);
+  const [[billDoc]]=await db.execute("SELECT * FROM account_intelligence_documents WHERE account_number='B0001963'");assert.equal(Number(billDoc.uploaded_by),2);
+  assert.equal(await code(staff.c,base+billingPath),403);
+  await setBilling(['billing.upload']);await goto(staff.p,billingPath+'?view=upload');
+  assert.equal(await staff.p.locator('#ai-account').count(),0);assert.equal(await staff.p.getByText('Document register (latest 80)',{exact:true}).count(),0);
+  assert.equal(await code(staff.c,base+billingPath+'/source/'+billDoc.id),403);
+  const uploadBillingCsrf=await staff.p.locator('form[action$="/upload"] [name=csrf]').inputValue();
+  assert.equal((await billPost(staff.c,'bad',ownBillFile)).status(),403);
+  await staff.p.locator('#ai-files').setInputFiles(ownBillFile);await staff.p.getByRole('button',{name:'Upload & extract'}).click();await has(staff.p,'1 documents saved');
+  const [[ownBillDoc]]=await db.execute("SELECT * FROM account_intelligence_documents WHERE account_number='B0001964'");assert.equal(Number(ownBillDoc.uploaded_by),10);
+  assert.equal(await count("SELECT COUNT(*) n FROM account_intelligence_entries WHERE document_id=?",[ownBillDoc.id]),2);
+  assert.equal((await billPost(staff.c,uploadBillingCsrf,ownBillFile)).status(),303);
+  assert.equal(await count("SELECT COUNT(*) n FROM account_intelligence_documents WHERE account_number='B0001964'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_billing_source_upload' AND staff_id=10"),2);
+  await setBilling(['billing.report']);
+  const independentBill=billingPath+'?account=B0001963&month=2026-11';
+  await goto(staff.p,independentBill);
+  await has(staff.p,'R12.71');assert.equal(await staff.p.locator('form[method=post]').filter({has:staff.p.locator('button')}).count(),0);
+  assert.equal(await staff.p.locator('a[href*="/email-draft"],a[href*="/identity-reviews"],a[href*="/customer-report"]').count(),0);
+  const downloadedBill=await staff.c.request.get(base+billingPath+'/source/'+billDoc.id);assert.equal(downloadedBill.status(),200);assert.deepEqual(await downloadedBill.body(),billFile.buffer);
+  for(const path of ['/identity-reviews','/customer-report?account=B0001963&month=2026-11','/email-draft?account=B0001963&month=2026-11'])assert.equal(await code(staff.c,base+billingPath+path),403);
+  assert.equal((await billPost(staff.c,uploadBillingCsrf,ownBillFile)).status(),403);
+  await setBilling(['billing.investigate']);await goto(staff.p,independentBill);
+  const billReview=staff.p.locator('form[action$="/review"]').first(),reviewFields=await billReview.evaluate(f=>Object.fromEntries(new FormData(f)));
+  const postReview=form=>staff.c.request.post(base+billingPath+'/review',{form,maxRedirects:0});
+  const decision={...reviewFields,reason:'Independent synthetic evidence requires supplier investigation'};
+  assert.equal((await postReview({...decision,csrf:'bad'})).status(),403);
+  assert.equal((await postReview({...decision,status:'verified'})).status(),403);
+  await db.execute("UPDATE account_intelligence_entries SET amount_cents=3100 WHERE document_id=? AND billing_month='2026-11'",[billDoc.id]);
+  assert.equal((await postReview(decision)).status(),409);
+  await goto(staff.p,independentBill);await billReview.locator('textarea[name=reason]').fill(decision.reason);await staff.p.setViewportSize({width:820,height:1180});await shot(staff.p,'delegated-billing-investigation');
+  await billReview.getByRole('button',{name:'Save investigation'}).click();await has(staff.p,'Internal investigation recorded');
+  assert.equal(await count("SELECT COUNT(*) n FROM account_intelligence_reviews WHERE account_number='B0001963' AND status='investigate' AND reviewer_id=10"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_billing_investigation' AND staff_id=10"),1);
+  await goto(staff.p,billingPath+'?account=B0001964&month=2026-11');assert.equal(await staff.p.locator('form[action$="/review"]').count(),0);
+  await goto(manager.p,independentBill);
+  const managerReview=manager.p.locator('form[action$="/review"]').first();await managerReview.locator('select[name=status]').selectOption('verified');await managerReview.locator('textarea[name=reason]').fill('Independent management evidence reviewed');await managerReview.getByRole('button',{name:'Save review'}).click();
+  await has(manager.p,'Difference review recorded');
+  await goto(staff.p,independentBill);assert.equal(await staff.p.locator('form[action$="/review"]').count(),0);
+  assert.equal(await count("SELECT COUNT(*) n FROM account_intelligence_reviews WHERE account_number='B0001963' AND status='verified' AND reviewer_id=2"),1);
+  for(const path of ['/confirm-account','/correct-account','/identity-reviews/decision','/approve-communication','/email-draft'])assert.equal((await staff.c.request.post(base+billingPath+path,{form:decision,maxRedirects:0})).status(),403);
+  await setBilling([]);assert.equal(await code(staff.c,base+billingPath),403);assert.equal((await postReview(decision)).status(),403);assert.equal(await code(staff.c,base+billingPath+'/source/'+billDoc.id),403);assert.equal(await code(other.c,base+billingPath),403);
+  assert.equal(await count('SELECT COUNT(*) n FROM clients'),initialBillingClients);assert.equal(await count('SELECT COUNT(*) n FROM customer_accounts'),initialBillingAccounts);
+  await staff.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_DELEGATED_ACCOUNT_INTELLIGENCE_BROWSER_PASS: real PDF upload/readback, separate original evidence and report access, independent internal investigations, locked revision, protected verified decision and external communication, actual actor audit, withdrawal and manager baseline');
   // Independent task coordination, actual status and recipient history retained.
   const coordinatePath='/tasks?view=coordinate',coordCap='tasks.coordinate';
   const setCoord=async on=>{const f=await openGrant();await f.form.locator('input[value="'+coordCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
