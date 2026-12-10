@@ -21,47 +21,65 @@ async function run(){
  const admin=await mysql.createConnection(cfg);
  try{await admin.query('CREATE DATABASE '+DB+' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');}finally{await admin.end();}
  const db=mysql.createPool({...cfg,database:DB,connectionLimit:6});
- let server,browser;
+ let server,browser,privateFixture;
  try{
   const [[identity]]=await db.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,DB);assert.match(identity.version,/MariaDB/i);
   await db.query(`
    CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT,email VARCHAR(120)) ENGINE=InnoDB;
-   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,client_name VARCHAR(100),cell_number VARCHAR(30),query_text TEXT,action_taken TEXT,follow_up_at DATETIME,status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,staff_id BIGINT UNSIGNED) ENGINE=InnoDB;
+   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,client_name VARCHAR(100),cell_number VARCHAR(30),query_text TEXT,action_taken TEXT,follow_up_at DATETIME,status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,staff_id BIGINT UNSIGNED,category_id BIGINT UNSIGNED,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+   CREATE TABLE inquiry_categories(id BIGINT UNSIGNED PRIMARY KEY,category_name VARCHAR(100));
    CREATE TABLE calendar_personal_items(id BIGINT UNSIGNED PRIMARY KEY,item_type VARCHAR(30),title VARCHAR(200),details TEXT,starts_at DATETIME,assigned_to BIGINT UNSIGNED,client_id BIGINT UNSIGNED,status VARCHAR(30));
    CREATE TABLE customer_followups(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,customer_name VARCHAR(100),contact_number VARCHAR(40),reason TEXT,notes TEXT,scheduled_at DATETIME,assigned_to BIGINT UNSIGNED,status VARCHAR(30));
    CREATE TABLE customer_callbacks LIKE customer_followups;
    CREATE TABLE staff_attention_acknowledgments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,source_kind VARCHAR(40),source_id BIGINT UNSIGNED,source_key VARCHAR(100),acknowledged_at DATETIME DEFAULT CURRENT_TIMESTAMP,ack_method VARCHAR(20));
    CREATE TABLE staff_chat_messages(id BIGINT UNSIGNED PRIMARY KEY,body TEXT,message_type VARCHAR(30),conversation_key VARCHAR(100),sender_staff_id BIGINT UNSIGNED,created_at DATETIME);
-   CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED);
+   CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
    CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),birthday DATE,id_number VARCHAR(30),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
    CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,display_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
-   CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
+   CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30),account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(30),linked_mobile_account_number VARCHAR(30)) ENGINE=InnoDB;
+   CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED) ENGINE=InnoDB;
    CREATE TABLE crm_master_runs(id INT PRIMARY KEY,state VARCHAR(30));
    CREATE TABLE crm_master_active(singleton INT PRIMARY KEY,run_id INT);
    CREATE TABLE crm_master_customers(run_id INT,customer_key VARCHAR(100),display_name VARCHAR(100),account_number VARCHAR(30),verification_state VARCHAR(30),crm_account_id BIGINT UNSIGNED);
-   CREATE VIEW crm_v_master_clients AS SELECT c.*,CONCAT('qa:',c.account_id) master_customer_key,'linked' master_link_state,c.account_number master_account_number FROM clients c;
+   CREATE VIEW crm_v_master_clients AS SELECT c.*,CONCAT('qa:',c.account_id) master_customer_key,CONCAT('qa:line:',c.id) master_service_key,'linked' master_link_state,c.account_number master_account_number FROM clients c;
    CREATE VIEW crm_v_master_actionable_upgrades AS SELECT * FROM crm_v_master_clients WHERE is_active=1 AND next_upgrade_date IS NOT NULL;
    CREATE TABLE mobile_base_current(id INT PRIMARY KEY,account_code VARCHAR(30),account_code_core VARCHAR(30),account_name VARCHAR(100),first_name VARCHAR(100),surname VARCHAR(100),msisdn_original VARCHAR(30),msisdn_normalised VARCHAR(30),email_address VARCHAR(120),master_account_holder VARCHAR(1));
-   CREATE TABLE crm_v_master_service_register(mobile_base_id INT,master_customer_key VARCHAR(100),link_state VARCHAR(30));
+   CREATE TABLE crm_v_master_service_register(mobile_base_id INT,master_customer_key VARCHAR(100),link_state VARCHAR(30),service_key VARCHAR(100),phone VARCHAR(40),service_type VARCHAR(20),crm_client_id BIGINT UNSIGNED,fixed_service_id BIGINT UNSIGNED,display_name VARCHAR(100));
    CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
    INSERT INTO staff_users VALUES(1,'QA Owner','owner',1,NULL),(2,'QA Manager','manager',1,NULL),(10,'QA Staff A','staff',1,NULL),(20,'QA Staff B','staff',1,NULL);
    INSERT INTO customer_accounts VALUES(1,'Synthetic Account','QA-ACCOUNT');
    INSERT INTO crm_master_runs VALUES(1,'ready'); INSERT INTO crm_master_active VALUES(1,1);
    INSERT INTO crm_master_customers VALUES(1,'qa:1','Synthetic Account','QA-ACCOUNT','account_reference',1);
+   ALTER TABLE crm_master_customers ADD service_count INT DEFAULT 0;
   `);
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
   await db.query(read('migrations/014_staff_tasks_notifications.sql'));
+  await db.query(read('migrations/020_v3_0_6_login_attendance.sql'));
+  await db.query(read('migrations/037_staff_chat_read_reply_audit_20261113.sql'));
+  // Only the disposable loopback database and a private synthetic upload folder.
+  privateFixture=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'tk2m-qa-staff-'));
+  process.env.PRIVATE_UPLOAD_DIR=privateFixture;
+  await db.query("ALTER TABLE staff_users ADD username VARCHAR(100), ADD job_title VARCHAR(100), ADD contact_number VARCHAR(40), ADD profile_photo_path VARCHAR(500), ADD last_login_at DATETIME, ADD first_name VARCHAR(100), ADD surname VARCHAR(100), ADD alternate_contact_number VARCHAR(40), ADD id_number VARCHAR(40), ADD date_of_birth DATE, ADD branch_name VARCHAR(100), ADD employment_start_date DATE, ADD internal_notes TEXT, ADD password_hash VARCHAR(255)");
+  await db.query("CREATE TABLE staff_documents(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,document_type VARCHAR(40),original_filename VARCHAR(255),stored_filename VARCHAR(255),storage_path VARCHAR(500),mime_type VARCHAR(100),size_bytes BIGINT,uploaded_by BIGINT UNSIGNED,uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
+  await db.query("CREATE TABLE os_external_launchers(slot_key VARCHAR(100),display_name VARCHAR(100))");
+  const photo=path.join(privateFixture,'synthetic-avatar.png');
+  fs.writeFileSync(photo,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ9sAAAAASUVORK5CYII=','base64'));
+  await db.execute("UPDATE staff_users SET first_name='QA',email=CONCAT('qa',id,'@example.invalid'),profile_photo_path=CASE id WHEN 10 THEN ? WHEN 20 THEN ? ELSE NULL END",[path.join(privateFixture,'missing-photo.png'),photo]);
   await db.query('ALTER TABLE staff_tasks ADD related_fixed_account_id BIGINT UNSIGNED NULL, ADD related_fixed_service_id BIGINT UNSIGNED NULL');
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
   await db.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
   const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
   for(const n of [101,102])await addLine(n);
+  await db.query("UPDATE crm_master_customers SET service_count=2 WHERE customer_key='qa:1'");
+  await db.query("INSERT INTO crm_v_master_service_register(master_customer_key,link_state,service_key,phone,service_type,crm_client_id,display_name) SELECT 'qa:1','linked',CONCAT('qa:line:',id),cell_number,'mobile',id,client_name FROM clients WHERE id IN (101,102)");
   // Use actual auth/authorization, routes, report snapshot, database and templates.
   // Attachment storage/external dispatch is outside the operational CRM-list test.
   inject('../src/config/db',db);
+  await require('../src/services/usage-telemetry').ensureUsageSchema();
+  await db.query("INSERT INTO crm_usage_events(staff_id,event_type,screen_key,route_path) VALUES(10,'screen_view','workspace','/workspace')");
   inject('../src/services/work-dispatch',{taskAttachments:async()=>[],getTaskAttachmentDownload:async()=>{throw Error('No fixture attachments');},storeUploadedFile:async()=>{throw Error('No external or Excel dispatch');},createWorkDispatch:async()=>{throw Error('No external or Excel dispatch');}});
   const {businessDate}=require('../src/middleware/auth');
   const app=express();app.set('views',path.join(ROOT,'views'));app.set('view engine','ejs');
@@ -140,6 +158,12 @@ async function run(){
     res.json(rows.map(row=>({...row,record_type:'crm',service_type:'mobile',url:'/customers/'+row.id+'/360'})));
    }catch(e){next(e);}
   });
+  // Actual report routes and actual staff routes; don't mount unrelated
+  // production routes from index.js. No real data or network services.
+  app.use(require('../src/routes/staff-usage-daily'));
+  app.use(require('../src/routes/staff-usage-weekly').router);
+  const staffRoutes=require('../src/routes/index');
+  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/photo)?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
@@ -596,7 +620,9 @@ async function run(){
   await main.click();
   const line1=owner.p.locator('[data-window-id="customer:101"]');
   await line1.frameLocator('iframe').getByRole('heading',{name:'Synthetic Line 101',exact:true}).waitFor();
-  assert.equal(await line1.getAttribute('aria-label'),'Synthetic Line 101');
+  await line1.locator('.t2m-os-window-title strong').filter({hasText:'Synthetic Line 101 · 0700000101 · #101'}).waitFor();
+  assert.equal(await line1.getAttribute('aria-label'),'Synthetic Line 101 · 0700000101 · #101');
+  assert.equal(await owner.p.locator('[data-taskbar-window="customer:101"] .t2m-taskbar-detail').textContent(),'0101 · #101');
   await line1.getByRole('button',{name:'Minimize',exact:true}).click();
   await assignment.getByRole('button',{name:'Minimize',exact:true}).click();
   await owner.p.locator('#os-global-search').fill('0700000101');
@@ -607,6 +633,28 @@ async function run(){
   const line2=owner.p.locator('[data-window-id="customer:102"]');
   await line2.frameLocator('iframe').getByRole('heading',{name:'Synthetic Line 102',exact:true}).waitFor();
   assert.equal(await owner.p.locator('[data-window-id^="customer:"]').count(),2);
+  await line2.locator('.t2m-os-window-title strong').filter({hasText:'Synthetic Line 102 · 0700000102 · #102'}).waitFor();
+  assert.equal(await owner.p.locator('[data-taskbar-window="customer:102"] .t2m-taskbar-detail').textContent(),'0102 · #102');
+  // Same business name; distinct line title and taskbar suffix.
+  await db.query("UPDATE clients SET client_name='Synthetic Shared Business With A Very Long Name' WHERE id IN (101,102)");
+  await goto(owner.p,'/customers/101/360');
+  const same1=owner.p.locator('[data-window-id="customer:101"]');
+  await same1.locator('.t2m-os-window-title strong').filter({hasText:'Synthetic Shared Business With A Very Long Name · 0700000101 · #101'}).waitFor();
+  await same1.frameLocator('iframe').locator('a[href*="/customers/102/360"]').first().click();
+  const same2=owner.p.locator('[data-window-id="customer:102"]');
+  await same2.locator('.t2m-os-window-title strong').filter({hasText:'Synthetic Shared Business With A Very Long Name · 0700000102 · #102'}).waitFor();
+  assert.notEqual(await same1.getAttribute('aria-label'),await same2.getAttribute('aria-label'));
+  assert.notEqual(await owner.p.locator('[data-taskbar-window="customer:101"] .t2m-taskbar-detail').textContent(),await owner.p.locator('[data-taskbar-window="customer:102"] .t2m-taskbar-detail').textContent());
+  for(const width of [1280,390]){
+   await owner.p.setViewportSize({width,height:900});
+   const item=owner.p.locator('[data-taskbar-window="customer:102"]');
+   await item.scrollIntoViewIfNeeded();
+   const visible=await item.evaluate(el=>{const suffix=el.querySelector('.t2m-taskbar-detail'),a=el.getBoundingClientRect(),b=suffix.getBoundingClientRect();return b.width>0&&b.left>=a.left-1&&b.right<=a.right+1;});
+   assert.ok(visible,'Line suffix must remain inside taskbar button at '+width);
+   await shot(owner.p,'same-business-distinct-line-titles-'+width);
+  }
+  await owner.p.setViewportSize({width:1280,height:900});
+  await db.query("UPDATE clients SET client_name=CONCAT('Synthetic Line ',id) WHERE id IN (101,102)");
   // In the actual assignment form, a selected account must not disappear
   // silently if the user changes tabs. Cancel once, then confirm the change.
   await goto(owner.p,'/clients/assignment-centre?view=unassigned');
@@ -626,8 +674,104 @@ async function run(){
   await unassigned.locator('.assignment-centre-tabs a.active').filter({hasText:'My Accounts'}).waitFor();
   assert.equal(await owner.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1);
   console.log('TK2M_CUSTOMER_WINDOWS_REAL_FORMS_PASS: actual assignment route, one window, filter inputs, selection cancel/confirm, actual details duplicate rejection and saved-row verification, role fields, old bookmark OS entry, separate linked lines.');
+  // Actual owner/manager report queries and CSV responses, not static screen mocks.
+  for(const actor of [owner,manager]){
+   await goto(actor.p,'/backoffice/staff-usage/daily');
+   const dailyWin=actor.p.locator('[data-window-id="route:/backoffice/staff-usage/daily"]');
+   const daily=dailyWin.frameLocator('iframe');
+   await daily.getByRole('heading',{name:'Daily Screen Usage',exact:true}).waitFor();
+   await daily.getByRole('link',{name:'30-day overview',exact:true}).click();
+   await daily.locator('select[name=days] option[value="30"]:checked').waitFor({state:'attached'});
+   assert.equal(await actor.p.locator('[data-window-id^="route:/backoffice/staff-usage/daily"]').count(),1);
+   await daily.locator('select[name=days]').selectOption('7');
+   await daily.locator('select[name=staff]').selectOption('10');
+   const dailyFilter=actor.p.waitForResponse(r=>new URL(r.url()).pathname==='/backoffice/staff-usage/daily'&&new URL(r.url()).searchParams.get('days')==='7'&&r.status()===200);
+   await daily.getByRole('button',{name:'Show usage',exact:true}).click();
+   await dailyFilter;
+   await daily.locator('select[name=staff] option[value="10"]:checked').waitFor({state:'attached'});
+   assert.equal(await daily.locator('select[name=days]').inputValue(),'7');
+   const csvLink=daily.getByRole('link',{name:'Export screen usage (CSV)',exact:true});
+   const dailyCsv=await actor.c.request.get(base+await csvLink.getAttribute('href'));
+   assert.equal(dailyCsv.status(),200);
+   assert.match(dailyCsv.headers()['content-type'],/text\/csv/);
+   assert.match(await dailyCsv.text(),/Employee by screen/);
+   const dailyCount=await actor.p.locator('.t2m-os-window').count();
+   const downloaded=actor.p.waitForEvent('download');
+   await csvLink.click();
+   assert.match((await downloaded).suggestedFilename(),/^tk2m-screen-usage-.*\.csv$/);
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),dailyCount,'CSV must not create a dead OS window');
+   await daily.getByRole('link',{name:'Weekly detailed audit',exact:true}).click();
+   const weeklyWin=actor.p.locator('[data-window-id="route:/backoffice/staff-usage"]');
+   const weekly=weeklyWin.frameLocator('iframe');
+   await weekly.getByRole('heading',{name:'What every staff member uses',exact:true}).waitFor();
+   const firstWeek=await weekly.locator('input[name=week]').inputValue();
+   const previousHref=await weekly.getByRole('link',{name:'Previous week',exact:true}).getAttribute('href');
+   const previousWeek=new URL(previousHref,base).searchParams.get('week');
+   await weekly.getByRole('link',{name:'Previous week',exact:true}).click();
+   await weekly.locator('input[name=week][value="'+previousWeek+'"]').waitFor({state:'attached'});
+   await weekly.getByRole('link',{name:'Next week',exact:true}).click();
+   await weekly.locator('input[name=week][value="'+firstWeek+'"]').waitFor({state:'attached'});
+   await weekly.locator('select[name=staff]').selectOption('10');
+   await weekly.getByRole('button',{name:'Show activity',exact:true}).click();
+   await weekly.getByRole('heading',{name:'QA Staff A — CRM activity',exact:true}).waitFor();
+   assert.equal(await actor.p.locator('[data-window-id^="route:/backoffice/staff-usage"]').count(),2,'Only one daily and one weekly window');
+   const weeklyCsvLink=weekly.getByRole('link',{name:'Export weekly audit (CSV)',exact:true});
+   const weeklyCsv=await actor.c.request.get(base+await weeklyCsvLink.getAttribute('href'));
+   assert.equal(weeklyCsv.status(),200);
+   assert.match(weeklyCsv.headers()['content-type'],/text\/csv/);
+   const weeklyCount=await actor.p.locator('.t2m-os-window').count();
+   const weeklyDownload=actor.p.waitForEvent('download');
+   await weeklyCsvLink.click();
+   assert.match((await weeklyDownload).suggestedFilename(),/\.csv$/);
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),weeklyCount);
+   await shot(actor.p,'staff-usage-weekly-'+(actor===owner?'owner':'manager'));
+  }
+  for(const route of ['/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff-usage/daily.csv','/backoffice/staff-usage.csv','/backoffice/staff','/backoffice/staff/10','/backoffice/staff/10/photo']){
+   assert.equal((await staff.c.request.get(base+route)).status(),403,'Staff must not reach '+route);
+  }
+  // Staff profile names and missing private-photo fallback use the actual
+  // existing roster/profile/photo routes. No permission model change.
+  for(const actor of [owner,manager]){
+   await goto(actor.p,'/backoffice/staff');
+   const list=actor.p.locator('[data-window-id="route:/backoffice/staff"]');
+   const roster=list.frameLocator('iframe');
+   await roster.getByRole('heading',{name:'Staff Management',exact:true}).waitFor();
+   const row=roster.locator('[data-staff-row="10"]');
+   await row.locator('[data-tk2m-photo-fallback]').waitFor({state:'visible'});
+   assert.equal(await row.locator('[data-tk2m-staff-photo]').isVisible(),false);
+   await row.getByRole('link',{name:'Open',exact:true}).click();
+   const profile=actor.p.locator('[data-window-id="staff-profile:10"]');
+   const profileFrame=profile.frameLocator('iframe');
+   await profileFrame.getByRole('heading',{name:'Staff Profile',exact:true}).waitFor();
+   await profile.locator('.t2m-os-window-title strong').filter({hasText:'QA Staff A · Staff profile'}).waitFor();
+   await profileFrame.locator('[data-tk2m-photo-fallback]').waitFor({state:'visible'});
+   await profileFrame.locator('input[name=job_title]').fill('Synthetic unfinished staff draft');
+   await profileFrame.getByRole('link',{name:'Back to Staff',exact:true}).click();
+   await roster.getByRole('heading',{name:'Staff Management',exact:true}).waitFor();
+   await row.getByRole('link',{name:'Open',exact:true}).click();
+   assert.equal(await profileFrame.locator('input[name=job_title]').inputValue(),'Synthetic unfinished staff draft');
+   await profileFrame.locator('input[name=job_title]').fill('');
+   await profileFrame.getByRole('link',{name:'Back to Staff',exact:true}).click();
+   await roster.locator('[data-staff-row="20"]').getByRole('link',{name:'Open',exact:true}).click();
+   const second=actor.p.locator('[data-window-id="staff-profile:20"]');
+   const secondFrame=second.frameLocator('iframe');
+   await second.locator('.t2m-os-window-title strong').filter({hasText:'QA Staff B · Staff profile'}).waitFor();
+   await secondFrame.locator('[data-tk2m-staff-photo]').waitFor({state:'visible'});
+   assert.ok(await secondFrame.locator('[data-tk2m-staff-photo]').evaluate(img=>img.complete&&img.naturalWidth>0));
+   assert.equal(await secondFrame.locator('[data-tk2m-photo-fallback]').isVisible(),false);
+   assert.equal(await actor.p.locator('[data-window-id^="staff-profile:"]').count(),2);
+   await secondFrame.getByRole('link',{name:'Back to Staff',exact:true}).click();
+   await roster.getByRole('link',{name:'Add Staff Member',exact:true}).click();
+   const add=actor.p.locator('[data-window-id="route:/backoffice/staff/new"]').frameLocator('iframe');
+   await add.getByRole('heading',{name:'Add Staff Member',exact:true}).waitFor();
+   await add.locator('input[name=first_name]').fill('Synthetic new staff');
+   await add.locator('input[name=first_name]').fill('');
+   await shot(actor.p,'named-staff-windows-'+(actor===owner?'owner':'manager'));
+  }
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE job_title='Synthetic unfinished staff draft'"),0,'Live-like navigation tests must not save staff drafts');
+  console.log('TK2M_REPORT_STAFF_WINDOWS_BROWSER_PASS: actual daily/weekly reports, date/staff filters and CSV downloads, management roles, staff denial, named independent profile windows and unavailable-photo fallback.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
- }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();}
+ }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

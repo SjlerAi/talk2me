@@ -1,5 +1,5 @@
 <section class="page-head">
-  <div><h1><%= isNew ? 'Add Staff Member' : 'Staff Profile' %></h1><p>Identity, contact information, role, import identities and private documents.</p></div>
+  <div><h1<% if (!isNew) { %> data-tk2m-record-kind="staff-profile" data-tk2m-record-name="<%= staff.full_name %>" data-tk2m-record-detail="Staff profile" data-tk2m-record-short="Staff"<% } %>><%= isNew ? 'Add Staff Member' : 'Staff Profile' %></h1><p>Identity, contact information, role, import identities and private documents.</p></div>
   <a class="btn" href="<%= basePath %>/backoffice/staff">Back to Staff</a>
 </section>
 <% if (saved) { %><div class="success-banner">Staff record saved successfully.</div><% } %>
@@ -41,7 +41,7 @@
   </form>
   <aside class="card staff-side-card">
     <h2>Profile & Documents</h2>
-    <% if (!isNew && staff.profile_photo_path) { %><img class="large-profile-photo" src="<%= basePath %>/backoffice/staff/<%= staff.id %>/photo" alt="Profile photo"><% } %>
+    <% if (!isNew && staff.profile_photo_path) { %><img data-tk2m-staff-photo class="large-profile-photo" src="<%= basePath %>/backoffice/staff/<%= staff.id %>/photo" alt="Profile photo"><span data-tk2m-photo-fallback class="large-profile-photo avatar-placeholder" role="img" aria-label="Profile photo unavailable" hidden><%= (staff.full_name||'?').charAt(0) %></span><% } %>
     <% if (!isNew) { %>
       <p><strong>Last login:</strong><br><%= staff.last_login_at ? new Date(staff.last_login_at).toLocaleString('en-ZA') : 'Never' %></p>
       <h3>Import identities</h3>
@@ -62,3 +62,5 @@
     <% } else { %><p>Create the staff record first. Then add report / agent codes and uploaded files to the profile.</p><% } %>
   </aside>
 </div>
+
+<script src="<%= basePath %>/public/js/tk2m-staff-photo-fallback.js" defer></script>

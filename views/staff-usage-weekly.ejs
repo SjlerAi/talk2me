@@ -60,7 +60,7 @@
       </select>
     </label>
     <button class="primary" type="submit">Show activity</button>
-    <a class="btn" href="<%= basePath %>/backoffice/staff-usage.csv?week=<%= week %><%= person?'&staff='+person.id:'' %>">Export weekly audit (CSV)</a>
+    <a class="btn" download href="<%= basePath %>/backoffice/staff-usage.csv?week=<%= week %><%= person?'&staff='+person.id:'' %>">Export weekly audit (CSV)</a>
   </form>
 
   <div class="panel">

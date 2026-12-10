@@ -318,13 +318,18 @@
               if (actual.origin !== location.origin || actual.pathname.replace(/\/$/, '') !== record.options.recordPath) return;
               // The authenticated record page is the authority for its name.
               // Do not turn generic link text or an error page into its title.
-              const heading = doc?.querySelector('.customer-head h1');
-              const name = heading?.textContent.trim().replace(/\s+/g, ' ').slice(0, 140);
+              const heading = doc?.querySelector('[data-tk2m-record-kind]');
+              if (heading?.dataset.tk2mRecordKind !== record.options.id.split(':')[0]) return;
+              const clean = (value, max) => String(value || '').trim().replace(/\s+/g, ' ').slice(0, max);
+              const name = clean(heading.dataset.tk2mRecordName || heading.textContent, 140);
+              const detail = clean(heading.dataset.tk2mRecordDetail, 90);
+              const short = clean(heading.dataset.tk2mRecordShort || detail, 32);
               if (name) {
-                record.options.title = name;
-                record.node.setAttribute('aria-label', name);
-                record.node.querySelector('.t2m-os-window-title strong').textContent = name;
-                frame.title = name;
+                const title = detail ? name + ' · ' + detail : name;
+                Object.assign(record.options, {title, taskbarName: name, taskbarDetail: short});
+                record.node.setAttribute('aria-label', title);
+                record.node.querySelector('.t2m-os-window-title strong').textContent = title;
+                frame.title = title;
                 this.renderTaskbar(record.node.classList.contains('is-focused') ? record.options.id : undefined);
               }
             } catch (_) {}
@@ -493,7 +498,7 @@
 
     renderTaskbar(activeId) {
       if (!taskbarItems) return;
-      taskbarItems.innerHTML = [...this.windows.entries()].map(([id, record]) => `<button type="button" class="t2m-os-taskbar-item ${record.minimized ? 'is-minimized' : ''} ${activeId === id ? 'is-active' : ''}" data-taskbar-window="${esc(id)}" title="${esc(record.options.title)}"><b>${esc(record.options.icon || '▣')}</b><span>${esc(record.options.title)}</span></button>`).join('');
+      taskbarItems.innerHTML = [...this.windows.entries()].map(([id, record]) => `<button type="button" class="t2m-os-taskbar-item ${record.minimized ? 'is-minimized' : ''} ${activeId === id ? 'is-active' : ''}" data-taskbar-window="${esc(id)}" title="${esc(record.options.title)}"><b>${esc(record.options.icon || '▣')}</b><span class="t2m-taskbar-name">${esc(record.options.taskbarName || record.options.title)}</span>${record.options.taskbarDetail ? `<small class="t2m-taskbar-detail">${esc(record.options.taskbarDetail)}</small>` : ''}</button>`).join('');
     }
   }
 
@@ -567,7 +572,11 @@
       '/command-centre': ['Command Centre', '◆'],
       '/upgrade-centre': ['Upgrade Centre', '↗'],
       '/backoffice': ['Administration', '⚙'],
-      '/library': ['Library', 'L']
+      '/library': ['Library', 'L'],
+      '/backoffice/staff-usage/daily': ['Daily Screen Usage', '▦'],
+      '/backoffice/staff-usage': ['Weekly Detailed Staff Audit', '▦'],
+      '/backoffice/staff': ['Staff Management', '⚙'],
+      '/backoffice/staff/new': ['Add Staff Member', '⚙']
     };
     if (basePath && !path.startsWith(basePath + '/')) return null;
     const relative = path.slice(basePath.length);
@@ -580,7 +589,8 @@
       [/^\/fixed\/accounts\/([1-9]\d*)$/, 'fixed', 'Fixed Customer 360', 'T'],
       [/^\/mobile-base\/([1-9]\d*)$/, 'mobile-source', 'Mobile Source Record', 'C'],
       [/^\/master-register\/customer\/([^/]+)$/, 'master-account', 'Master Account', 'C'],
-      [/^\/master-register\/service\/([^/]+)$/, 'master-service', 'Master Service', 'C']
+      [/^\/master-register\/service\/([^/]+)$/, 'master-service', 'Master Service', 'C'],
+      [/^\/backoffice\/staff\/([1-9]\d*)$/, 'staff-profile', 'Staff Profile', '⚙']
     ];
     for (const [pattern, kind, label, icon] of recordRoutes) {
       const match = relative.match(pattern);
@@ -588,7 +598,7 @@
       let recordKey;
       try { recordKey = decodeURIComponent(match[1]); } catch (_) { return null; }
       if (!recordKey || recordKey.length > 180 || /[\/\\\u0000-\u001f]/.test(recordKey)) return null;
-      return { id: kind + ':' + recordKey, appKey: 'customer', title: label + ' · ' + recordKey,
+      return { id: kind + ':' + recordKey, appKey: kind === 'staff-profile' ? 'route' : 'customer', title: label + ' · ' + recordKey,
         icon, subtitle: label, url: destination.href, width: 1120, height: 700,
         canonicalRoute: true, canonicalRecord: true, recordPath: path };
     }
@@ -596,7 +606,7 @@
     const [title, icon] = routes[relative];
     // Assignment and approval views are tabs within the same business function.
     // Preserve the actual query for navigation, but never duplicate their window.
-    const singleWindow = ['/approvals','/clients/assignment-centre'].includes(relative);
+    const singleWindow = ['/approvals','/clients/assignment-centre','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff'].includes(relative);
     const key = singleWindow ? path : path + destination.search + destination.hash;
     return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };

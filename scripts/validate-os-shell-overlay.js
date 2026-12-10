@@ -190,3 +190,23 @@ assert.match(client,/location\.pathname === basePath \+ '\/workspace'/);
 console.log('TK2M_SCOPED_OS_ENTRY_PASS');
 
 require('./validate-tk2m-screen-source-audit');
+
+for (const route of ['/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff']) {
+ assert.equal(canonical(route+'?day=2026-12-10&staff=10').id,canonical(route).id);
+ assert.equal(entryTarget(route+'?panel=1&staff=10'),route+'?staff=10');
+}
+assert.notEqual(canonical('/backoffice/staff-usage').id,canonical('/backoffice/staff-usage/daily').id);
+assert.equal(canonical('/backoffice/staff/10').id,'staff-profile:10');
+assert.notEqual(canonical('/backoffice/staff/10').id,canonical('/backoffice/staff/20').id);
+assert.equal(canonical('/backoffice/staff/new').title,'Add Staff Member');
+assert.equal(entryTarget('/backoffice/staff/10?panel=1'),'/backoffice/staff/10');
+for(const path of ['/backoffice/staff/10/photo','/backoffice/staff/10/documents/1','/backoffice/staff-usage.csv','/backoffice/staff-usage/daily.csv','/api/uat/staff/10/status']){
+ assert.equal(entryTarget(path),null);
+ assert.equal(canonical(path),null);
+}
+for (const [template,kind] of [['customer-360','customer'],['fixed-account-360','fixed'],['master-customer-register-detail','master-account'],['master-customer-service-detail','master-service'],['mobile-base-view','mobile-source'],['staff-edit','staff-profile']]){
+ assert.ok(read('views/'+template+'.ejs').includes('data-tk2m-record-kind="'+kind+'"'),template+' declares its authenticated record title');
+}
+assert.match(client,/taskbarDetail: short/);
+assert.match(read('public/js/tk2m-staff-photo-fallback.js'),/naturalWidth === 0/);
+console.log('TK2M_REPORT_STAFF_CANONICAL_ROUTE_PASS');

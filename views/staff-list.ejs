@@ -8,7 +8,7 @@
     <tbody>
       <% staff.forEach(person => { %>
       <tr data-staff-row="<%= person.id %>">
-        <td data-label="Staff member"><div class="staff-cell"><% if (person.profile_photo_path) { %><img src="<%= basePath %>/backoffice/staff/<%= person.id %>/photo" alt=""><% } else { %><span class="avatar-placeholder"><%= (person.full_name || '?').charAt(0) %></span><% } %><div><strong><%= person.full_name %></strong><small><%= person.role ? person.role.charAt(0).toUpperCase()+person.role.slice(1) : 'Staff' %></small></div></div></td>
+        <td data-label="Staff member"><div class="staff-cell"><% if (person.profile_photo_path) { %><img data-tk2m-staff-photo src="<%= basePath %>/backoffice/staff/<%= person.id %>/photo" alt=""><span data-tk2m-photo-fallback class="avatar-placeholder" hidden><%= (person.full_name||'?').charAt(0) %></span><% } else { %><span class="avatar-placeholder"><%= (person.full_name || '?').charAt(0) %></span><% } %><div><strong><%= person.full_name %></strong><small><%= person.role ? person.role.charAt(0).toUpperCase()+person.role.slice(1) : 'Staff' %></small></div></div></td>
         <td data-label="Login"><%= person.email || person.username || '—' %></td>
         <td data-label="Role"><span class="role-badge"><%= person.role %></span></td>
         <td data-label="Contact"><%= person.contact_number || '—' %></td>
@@ -81,3 +81,5 @@
 })();
 </script>
 <% } %>
+
+<script src="<%= basePath %>/public/js/tk2m-staff-photo-fallback.js" defer></script>
