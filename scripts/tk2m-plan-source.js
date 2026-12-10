@@ -3,7 +3,6 @@
 // configured application pool supply admission, authentication and locks.
 // No credentials are retrieved, printed or accepted by this module.
 const crypto=require('node:crypto');
-const assert=require('node:assert/strict');
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex');
 const digestOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const identOk=x=>typeof x==='string'&&/^[a-z_][a-z0-9_]{0,63}$/.test(x);
@@ -27,16 +26,17 @@ function queryAdapter(conn){
 }
 
 async function verifyIdentity(query,identity,needsTrigger){
-  const {schema,user,allowExistingScopedAll=false}=identity;
+  const {schema,user,host='localhost',allowExistingScopedAll=false}=identity;
   need(identOk(schema)&&identOk(user),'database identity format');
+  need(host==='localhost'||(process.env.GITHUB_ACTIONS==='true'&&schema==='tk2m_plan_node_qa'&&user==='tk2m_plan_node_src'&&host==='%'),'database principal host mismatch');
   const actual=rows(await query('SELECT DATABASE(),CURRENT_USER(),VERSION(),@@autocommit;'));
   need(actual.length===1&&actual[0].length===4&&actual[0][0]===schema&&
-    actual[0][1]===user+'@localhost'&&/MariaDB/i.test(actual[0][2])&&actual[0][3]==='1','database identity/autocommit mismatch');
+    actual[0][1]===user+'@'+host&&/MariaDB/i.test(actual[0][2])&&actual[0][3]==='1','database identity/autocommit mismatch');
   const sqlMode=(await query('SELECT @@SESSION.sql_mode;')).toString().trim().split(',');
   need(!sqlMode.includes('ANSI_QUOTES'),'unsupported SQL mode');
   const databases=rows(await query('SHOW DATABASES;')).flat();
   need(databases.every(n=>n==='information_schema'||n===schema),'neighboring database visibility');
-  const tick=String.fromCharCode(96),principal=tick+user+tick+'@'+tick+'localhost'+tick,
+  const tick=String.fromCharCode(96),principal=tick+user+tick+'@'+tick+host+tick,
         scope=tick+schema.replaceAll('_','\\_')+tick+'.*';
   const allowed=new Set(['SELECT','INSERT','UPDATE','DELETE','CREATE','ALTER','INDEX','REFERENCES',
     'CREATE VIEW','SHOW VIEW','LOCK TABLES','TRIGGER','CREATE TEMPORARY TABLES']);
@@ -94,7 +94,7 @@ async function triggerInventory(query,migrations,identity){
   for(const m of migrations)for(const t of m.triggers){
     need(!expected.has(t.name)&&identOk(t.name)&&identOk(t.table)&&identOk(t.target)&&t.timing==='AFTER'&&t.event==='UPDATE',
       'invalid historical trigger contract');
-    expected.set(t.name,[t.table,'AFTER','UPDATE','ROW',identity.user+'@localhost',t.tokens]);
+    expected.set(t.name,[t.table,'AFTER','UPDATE','ROW',identity.user+'@'+(identity.host||'localhost'),t.tokens]);
   }
   const raw=await query('SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORIENTATION,DEFINER,HEX(ACTION_STATEMENT) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;');
   need(raw.length<=1024*1024,'trigger metadata bound');
