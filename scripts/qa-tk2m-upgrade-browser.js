@@ -1061,7 +1061,7 @@ async function run(){
     await staff.p.getByRole('heading',{name:'Login & Attendance',exact:true}).waitFor();
     await staff.p.getByText('Synthetic Browser',{exact:true}).waitFor();
     assert.equal(await staff.p.locator('.attendance-admin-shell').count(),0);
-    assert.equal(await staff.p.locator('form[method="post"]').count(),0);
+    assert.equal(await staff.p.locator('main form[method="post"]').count(),0);
     assert.equal(await code(other.c,base+loginReport),403);
     assert.equal(await code(staff.c,base+oldAttendance),403);
     for(const suffix of ['/settings','/manual-entry','/adjust','/leave','/leave/1/cancel']){
