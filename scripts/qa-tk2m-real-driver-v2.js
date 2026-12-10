@@ -55,11 +55,10 @@ function exercise(options,body){
  write(src+'/scripts/migrate.js',[
   "const fs=require('node:fs'),p=process.env.QA_STATE;",
   "const s=JSON.parse(fs.readFileSync(p,'utf8'));",
-  "s.migrationCalls=(s.migrationCalls||0)+1;fs.writeFileSync(p,JSON.stringify(s));",
-  "if(s.failMigration)process.exit(1);",
-  "const a=process.argv.slice(2);if(a.length!==6||!/^--only=04[12]_/.test(a[0])||!/^--sha256=[a-f0-9]{64}$/.test(a[1])||!/^--plan-sha256=[a-f0-9]{64}$/.test(a[2]))process.exit(2);",
+  "const a=process.argv.slice(2),pre=a[6]==='--preflight-only=true';if(a.length!==(pre?7:6)||!/^--only=04[12]_/.test(a[0])||!/^--sha256=[a-f0-9]{64}$/.test(a[1])||!/^--plan-sha256=[a-f0-9]{64}$/.test(a[2]))process.exit(2);",
   "const j=JSON.parse(fs.readFileSync(process.cwd()+'/../journal.json','utf8')),m=j.plan.migration;if(a[3]!=='--request='+j.request||a[4]!=='--control-commit='+j.plan.controlCommit||a[5]!=='--release-sha='+j.sha||a[2]!=='--plan-sha256='+m.plan_sha256||j.recovery.migration.descriptorSha256!==m.descriptorSha256)process.exit(2);",
-  "console.log('TK2M_EXACT_MIGRATION '+JSON.stringify({status:'applied',migration:a[0].slice(7),checksum:a[1].slice(9),planSha256:a[2].slice(14),descriptorSha256:m.descriptorSha256}));"
+  "if(pre){if(j.migrationStarted===true)process.exit(2);s.preflightCalls=(s.preflightCalls||0)+1;fs.writeFileSync(p,JSON.stringify(s));if(s.failPreflight)process.exit(1)}else{if(j.migrationStarted!==true||j.migrationPreflight?.status!=='preflight_verified')process.exit(2);s.migrationCalls=(s.migrationCalls||0)+1;fs.writeFileSync(p,JSON.stringify(s));if(s.failMigration)process.exit(1)}",
+  "console.log('TK2M_EXACT_MIGRATION '+JSON.stringify({status:pre?'preflight_verified':'applied',migration:a[0].slice(7),checksum:a[1].slice(9),planSha256:a[2].slice(14),descriptorSha256:m.descriptorSha256}));"
  ].join('\n'));
  // This module is a fake read-only DB adapter for testing the exact adoption
  // query flow. Existing CI separately tests actual MariaDB migration/recovery.
@@ -111,7 +110,7 @@ function exercise(options,body){
   "if(s.cancelDuringBackup){const root=process.env.QA_ROOT,o=path.join(root,'origin'),f=path.join(o,'deploy/tk2m-crm-live-control.json'),m=JSON.parse(fs.readFileSync(f,'utf8'));m.action='hold';m.owner_approved=false;m.route='none';delete m.migration;delete m.adoption;fs.writeFileSync(f,JSON.stringify(m));const git=(...a)=>require('child_process').execFileSync('git',['-C',o,...a],{stdio:'ignore'});git('add','deploy/tk2m-crm-live-control.json');git('commit','-m','fixture owner withdrew approval');}",
   "console.log('BACKUP_READY '+name+' BYTES='+b.length);"
  ].join('\n'));
- setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,badSchema:!!options.badSchema,cancelDuringBackup:!!options.cancelDuringBackup,migrationCalls:0});
+ setState({worker:old,boot:oldBoot,healthy:true,failBackup:!!options.failBackup,corruptBackup:!!options.corruptBackup,failMigration:!!options.failMigration,failPreflight:!!options.failPreflight,preflightCalls:0,badSchema:!!options.badSchema,cancelDuringBackup:!!options.cancelDuringBackup,migrationCalls:0});
  const man={schema:2,route:options.adopt?'none':options.manual?'manual':'automatic',environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
   request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?reportedOldBranch:newBranch,expected_previous_sha:old};
  if(options.adopt)man.adoption={kind:'verified-manual-release',owner_approved:true,previous_receipt_sha:'a'.repeat(40)};
@@ -264,6 +263,12 @@ try{
  scenario('fresh remote HOLD withdrawal after backup prevents migration and source activation',{migration:true,cancelDuringBackup:true},f=>{
   f.ok('dry-run');assert.match(f.no('run'),/release control changed/);assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);
   f.ok('rollback');assert.equal(f.receipt(),f.priorReceipt);f.no('run');
+ });
+ scenario('source preflight refusal rolls back cleanly without migration intent or replay',{migration:true,failPreflight:true},f=>{
+  f.ok('dry-run');f.no('run');assert.equal(f.head(),f.old);assert.equal(f.getState().preflightCalls,1);
+  assert.equal(f.getState().migrationCalls,0);assert.notEqual(f.journal().migrationStarted,true);
+  assert.equal(f.journal().recovery.cleaned,true);f.ok('rollback');assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');
+  assert.equal(f.receipt(),f.priorReceipt);f.no('run');assert.equal(f.getState().migrationCalls,0);
  });
  scenario('uncertain migration refuses automatic rollback or replay',{migration:true,failMigration:true},f=>{
   f.ok('dry-run');f.no('run');assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,1);f.no('rollback');f.no('run');assert.equal(f.getState().migrationCalls,1);
