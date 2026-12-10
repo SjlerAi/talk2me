@@ -88,6 +88,27 @@ async function run(){
     ['calendar-home-uat.css','tk2m-my-upgrades.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
     '</head><body><div id="talk2me-os" class="t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><aside class="t2m-os-sidebar"></aside><main id="os-workspace"></main></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script><script defer src="/public/js/tk2m-my-upgrades.js"></script><script defer src="/public/js/calendar-home-uat.js"></script></body></html>');
   });
+  // Actual OS window manager, sidebar builder and iframe message handler on a
+  // loopback-only minimal shell; approval content is the real CRM route.
+  app.get('/__qa/os-navigation',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   const u=req.session.user, management=u.role!=='staff';
+   const config={basePath:'',isStaging:true,isLive:true,isManagement:management,user:{id:u.id,name:u.full_name,role:u.role},status:{},launchers:[]};
+   const styles=['os-v6.css','os-sidebar-collapse.css','os-window-geometry.css','calendar-home-uat.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'];
+   const scripts=['os-sidebar-state.js','os-window-geometry.js','os-v6.js','os-launchers.js','calendar-home-uat.js'];
+   res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+styles.map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
+    '</head><body><div id="talk2me-os" class="t2m-os-shell t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><header class="t2m-os-topbar"><input id="os-global-search"><div id="os-search-results"></div><div class="t2m-os-top-actions">'+
+    (management?'<button type="button" data-os-route="/approvals" data-route-title="Approval Centre" aria-label="Open approval centre"><b data-approval-count>3</b></button>':'')+
+    '</div></header><aside class="t2m-os-sidebar"><button id="os-sidebar-toggle"><span>«</span><strong>Collapse sidebar</strong></button></aside><main id="os-workspace"></main><div id="os-window-layer" class="t2m-os-window-layer"></div><footer id="os-taskbar" class="t2m-os-taskbar"><div id="os-taskbar-items"></div></footer><div id="os-toast-region"></div></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script>'+scripts.map(file=>'<script defer src="/public/js/'+file+'"></script>').join('')+'</body></html>');
+  });
+  // Actual Administration and standalone review templates with synthetic
+  // render-only fixtures. The tested links must reveal the parent My Day.
+  app.get('/backoffice',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   if(req.session.user.role==='staff')return res.sendStatus(403);
+   res.render('backoffice-home',{title:'Administration Centre'});
+  });
+  app.get('/data-review',require('../src/middleware/auth').requireAuth,(req,res,next)=>{
+   ejs.renderFile(path.join(ROOT,'views/tk2m-review-portal.ejs'),{...res.locals,title:'Data Review Centre',canManage:req.session.user.role!=='staff',notice:null,selected:null,history:[],kinds:{}},(err,html)=>err?next(err):res.send(html));
+  });
   app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
    try{const u=req.session.user;res.json(await require('../src/services/tk2m-myday-communications').myDayCommunications(db,u.id,{scope:req.query.scope==='team'&&u.role!=='staff'?'team':'mine',now:new Date(d.today+'T12:00:00Z')}));}catch(error){next(error);}
   });
@@ -115,6 +136,57 @@ async function run(){
   async function has(p,s){await p.getByText(s,{exact:false}).first().waitFor({state:'visible'});}
   const count=async(sql,params=[])=>Number((await db.execute(sql,params))[0][0].n);
   const contract=async(n)=>(await db.execute("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') old,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next,contract_term_months term FROM clients WHERE id=?",[n]))[0][0];
+  // Navigate through the actual OS rather than opening standalone CRM pages.
+  for(const actor of [owner,manager]){
+   await goto(actor.p,'/__qa/os-navigation');
+   const nav=actor.p.locator('.t2m-simple-nav');
+   await nav.getByRole('button',{name:'Approvals',exact:true}).waitFor({state:'visible'});
+   assert.equal(await nav.getByRole('button',{name:'Upgrades',exact:true}).count(),1);
+   await nav.getByRole('button',{name:'Approvals',exact:true}).click();
+   const win=actor.p.locator('[data-window-id="route:/approvals"]');
+   const frame=win.frameLocator('iframe');
+   await frame.getByRole('heading',{name:'Approval Centre',exact:true}).waitFor();
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
+   for(const [name,tab] of [['Client Claims','client_claims'],['History','history'],['All Pending','all']]){
+    await frame.getByRole('link',{name:new RegExp(name)}).click();
+    await frame.locator('.approval-centre-tabs a.active').filter({hasText:name}).waitFor();
+    assert.equal(await actor.p.locator('.t2m-os-window').count(),1,'Approval tab created a duplicate window: '+tab);
+    assert.equal(await win.getAttribute('aria-label'),'Approval Centre');
+    assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
+   }
+   await shot(actor.p,'os-approval-single-window-'+(actor===owner?'owner':'manager'));
+   await win.getByRole('button',{name:'Close',exact:true}).click();
+   await actor.p.getByRole('button',{name:'Open approval centre',exact:true}).click();
+   await frame.getByRole('heading',{name:'Approval Centre',exact:true}).waitFor();
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
+   await win.getByRole('button',{name:'Minimize',exact:true}).click();
+   await nav.getByRole('button',{name:'Administration',exact:true}).click();
+   const admin=actor.p.locator('[data-window-id="route:/backoffice"]');
+   await admin.frameLocator('iframe').getByRole('link',{name:/Back to My Day/}).click();
+   await actor.p.locator('[data-window-id="route:/backoffice"].is-minimized').waitFor({state:'attached'});
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
+   assert.equal(await actor.p.locator('.t2m-os-window:not(.is-minimized)').count(),0);
+   assert.equal(await actor.p.locator('[data-window-id="route:/workspace"]').count(),0);
+   await actor.p.locator('[data-taskbar-window="route:/approvals"]').click();
+   await frame.getByRole('heading',{name:'Approval Centre',exact:true}).waitFor();
+   await win.getByRole('button',{name:'Minimize',exact:true}).click();
+   await nav.getByRole('button',{name:'Data Review',exact:true}).click();
+   const review=actor.p.locator('[data-window-id="route:/data-review"]');
+   await review.frameLocator('iframe').getByRole('link',{name:'My Day',exact:true}).click();
+   await actor.p.locator('[data-window-id="route:/data-review"].is-minimized').waitFor({state:'attached'});
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),3);
+   assert.equal(await actor.p.locator('.t2m-os-window:not(.is-minimized)').count(),0);
+   assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
+   assert.equal(await actor.p.locator('[data-window-id="route:/workspace"]').count(),0);
+   await shot(actor.p,'os-return-my-day-'+(actor===owner?'owner':'manager'));
+  }
+  console.log('TK2M_OS_RETURN_HOME_BROWSER_PASS: actual Administration and review template links preserve parent My Day and open windows.');
+  await goto(staff.p,'/__qa/os-navigation');
+  await staff.p.locator('.t2m-simple-nav').waitFor();
+  assert.equal(await staff.p.getByRole('button',{name:'Approvals',exact:true}).count(),0);
+  assert.equal(await staff.p.getByRole('button',{name:'Upgrades',exact:true}).count(),0);
+  assert.equal(await staff.p.getByRole('button',{name:'Open approval centre',exact:true}).count(),0);
+  console.log('TK2M_OS_APPROVAL_NAVIGATION_BROWSER_PASS: actual shell modules, owner/manager tabs, one window and staff menu restriction.');
   for(const width of [320,390,768,1280]){
    await owner.p.setViewportSize({width,height:900});
    await goto(owner.p,'/__qa/ownership-layout?panel=1');

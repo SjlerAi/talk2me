@@ -1105,3 +1105,10 @@ body.command-body .report-filters>.btn {
    grid-template-columns:76px minmax(0,1fr)!important;
  }
 }
+
+/* Keep the dark import header and active library category legible. */
+body.command-body .mim-hero h1 { color:#fff !important; }
+body.command-body .mim-hero .eyebrow { color:#fbd0d6 !important; }
+body.command-body .mim-hero p a { color:#dbeafe !important; text-decoration:underline; }
+.library-categories button.is-active { background:#173e65 !important; color:#fff !important; }
+.library-categories button.is-active * { color:inherit !important; }

@@ -3,6 +3,8 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const { decodeProposal, isClientClaim } = require('../services/approval-proposal');
+const { canAccessGeneralApprovals } = require('../services/provisional-account-approval');
 
 const router = express.Router();
 const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true';
@@ -24,8 +26,17 @@ router.get('/command-centre', requireAuth, async (req, res, next) => {
       (SELECT COUNT(*) FROM clients WHERE DATE(created_at)=CURRENT_DATE() AND lifecycle_status='prospect') walkins_today,
       (SELECT COUNT(*) FROM clients c WHERE c.is_active=1 AND NOT EXISTS(SELECT 1 FROM client_assignments a WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)))) unassigned_clients,
       (SELECT COUNT(*) FROM fixed_services WHERE service_status='active') active_fixed_services,
-      (SELECT COUNT(*) FROM fixed_accounts WHERE assigned_staff_id IS NULL) unassigned_fixed_accounts,
-      (SELECT COUNT(*) FROM data_change_requests WHERE request_type='claim_account' AND status IN ('pending_manager','pending_owner')) pending_claims`);
+      (SELECT COUNT(*) FROM fixed_accounts WHERE assigned_staff_id IS NULL) unassigned_fixed_accounts`);
+    // Match the same queue scope, ordering, limit and role gate as Approval Centre.
+    // No new permissions or writes; do not expose general-claim counts to staff/admin.
+    const mayReviewClaims = canAccessGeneralApprovals(req.session.user);
+    let pendingClaims = 0;
+    if (mayReviewClaims) {
+      const [claims] = await db.query(`SELECT request_type,proposed_data_json
+        FROM data_change_requests WHERE status IN ('pending_manager','pending_owner')
+        ORDER BY CASE WHEN required_approval_role='owner' THEN 0 ELSE 1 END,created_at,id LIMIT 1000`);
+      pendingClaims = claims.filter(row => isClientClaim(row.request_type, decodeProposal(row.proposed_data_json) || {})).length;
+    }
 
     const [attention] = await db.query(`
       SELECT 'inquiry' item_type,i.id item_id,i.client_id,i.client_name,i.cell_number,
@@ -54,7 +65,8 @@ router.get('/command-centre', requireAuth, async (req, res, next) => {
 
     return res.render('command-centre', {
       title: 'Command Centre',
-      stats: stats || {},
+      stats: { ...(stats || {}), pending_claims: pendingClaims },
+      mayReviewClaims,
       attention,
       upgrades,
       birthdays

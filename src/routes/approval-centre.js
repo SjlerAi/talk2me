@@ -4,7 +4,7 @@ const { resolveOwnershipConflicts } = require('../services/legacy-client-claim-d
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { taskWorklistId } = require('../services/tk2m-upgrade-worklists');
-const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
+const {decodeProposal,ownershipConflict,requiresOwner,isClientClaim}=require('../services/approval-proposal');
 const {
   canAccessGeneralApprovals,
   canAccessProvisionalApproval,
@@ -52,11 +52,7 @@ function flattenDetails(value, prefix = '', depth = 0) {
 function categoryFor(requestType, entityType, proposed = {}) {
   const type = String(requestType || '').toLowerCase();
   const entity = String(entityType || '').toLowerCase();
-  const looksLikeClaim = type === 'claim_client'
-    || type === 'claim_account'
-    || type.startsWith('claim_')
-    || (proposed.assigned_staff_id && (proposed.scope === 'account' || Array.isArray(proposed.linked_client_ids)));
-  if (looksLikeClaim) return 'client_claims';
+  if (isClientClaim(type, proposed)) return 'client_claims';
   if (type.includes('account') || entity === 'customer_accounts') return 'account_changes';
   if (/(staff|attendance|leave|permission|role|access)/.test(type) || entity.includes('staff')) return 'staff_requests';
   if (/(client|customer|mobile|fixed|line|prospect|contact|upgrade|birthday)/.test(type)

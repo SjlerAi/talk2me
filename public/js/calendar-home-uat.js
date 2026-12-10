@@ -215,12 +215,15 @@
     sidebar.querySelectorAll(':scope > .t2m-os-sidebar-section').forEach(section => section.remove());
     const section = document.createElement('div');
     section.className = 't2m-os-sidebar-section t2m-simple-nav';
+    const approvalCount = Math.max(0, Number(topActions?.querySelector('[data-approval-count]')?.textContent || 0) || 0);
     section.innerHTML = tk2mPreview ? `<span class="t2m-os-sidebar-label">Navigate</span>
       <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
       <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
       <button type="button" data-os-route="${basePath}/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
       <button type="button" data-os-route="${basePath}/data-review" data-route-title="Data Review" data-route-icon="✓" aria-label="Data Review" title="Data Review"><span>✓</span><strong>Data Review</strong></button>
-      ${isManagement ? `<button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
+      ${isManagement ? `<button type="button" data-os-route="${basePath}/approvals" data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals" title="Approval Centre"><span>◆</span><strong>Approvals</strong><b data-approval-count ${approvalCount ? '' : 'hidden'}>${approvalCount}</b></button>
+      <button type="button" data-os-route="${basePath}/upgrade-centre" data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades" title="Upgrade Centre"><span>↗</span><strong>Upgrades</strong></button>
+      <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
       <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
       <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>` : `<span class="t2m-os-sidebar-label">Work</span>
       <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
@@ -1007,6 +1010,7 @@
       const home = event.target.closest('[data-home-today]');
       if (!home) return;
       event.preventDefault();
+      window.Talk2MeOS?.returnToWorkspace?.(`${basePath}/workspace`);
       const now = new Date();
       state.month = monthStart(now);
       state.selected = iso(now);

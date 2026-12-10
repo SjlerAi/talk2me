@@ -51,6 +51,14 @@ scopes = classify({ assignments: [assignment(10), assignment(11)] });
 assert.strictEqual(scopes[0].classification, 'already_correct', 'Matching assignment on every active line is already correct.');
 scopes = classify({ accounts: [account(8)] });
 assert.strictEqual(scopes[0].classification, 'ownership_conflict', 'A trusted different assignee is an ownership conflict.');
+for (const value of [JSON.parse(request(1).proposed_data_json), Buffer.from(request(1).proposed_data_json)]) {
+  const result = classify({ accounts: [account(8)], requests: [request(1, 7, { proposed_data_json: value })] });
+  assert.strictEqual(result[0].classification, 'ownership_conflict', 'Decoded object, Buffer and JSON text must classify identically.');
+}
+for (const value of [null, '', [], 17, '{bad json']) {
+  const result = classify({ requests: [request(1, 7, { proposed_data_json: value })] });
+  assert.strictEqual(result[0].classification, 'exception', 'Invalid/missing proposal must remain fail-closed.');
+}
 
 scopes = classify({ requests: [request(1), request(2, 8)] });
 assert.strictEqual(scopes.length, 1);
@@ -125,4 +133,16 @@ for (const filename of fs.readdirSync(path.join(root, 'views')).filter(name => n
 }
 
 console.log('Legacy client claim reconciliation validation passed.');
+const proposal=require('../src/services/approval-proposal');
+for(const value of [{assigned_staff_id:4,scope:'account'}, '{"assigned_staff_id":4,"scope":"account"}',Buffer.from('{"assigned_staff_id":4,"scope":"account"}')]){
+  assert.equal(proposal.isClientClaim('assign_staff',proposal.decodeProposal(value)),true);
+}
+assert.equal(proposal.isClientClaim('claim_client',{}),true);
+assert.equal(proposal.isClientClaim('claim_account',{}),true);
+assert.equal(proposal.isClientClaim('claim_other',{}),true);
+assert.equal(proposal.isClientClaim('assign_staff',proposal.decodeProposal('{invalid')),false);
+assert.equal(proposal.isClientClaim('account_change',{}),false);
+assert.match(read('src/routes/uat-command-centre.js'),/claims\.filter\(row => isClientClaim\(row\.request_type, decodeProposal/);
+assert.match(read('src/routes/approval-centre.js'),/if \(isClientClaim\(type, proposed\)\) return 'client_claims'/);
+console.log('TK2M_SHARED_CLAIM_CLASSIFICATION=PASS');
 process.exit(0);

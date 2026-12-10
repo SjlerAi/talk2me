@@ -207,7 +207,15 @@
         // UENT iframe after the new TK2M route has been resolved.
         const existingFrame = existing.node.querySelector('iframe');
         const resolvedUrl = options.url ? panelUrl(options.url) : '';
-        if (resolvedUrl && (!existingFrame || existingFrame.src !== resolvedUrl)) {
+        let currentUrl = existingFrame?.src;
+        if (options.canonicalRoute && existingFrame) {
+          try {
+            const actual = new URL(existingFrame.contentWindow.location.href);
+            if (actual.origin === location.origin) currentUrl = actual.href;
+          } catch (_) { /* Pending or cross-origin frame: retain the assigned URL. */ }
+        }
+        const urlChanged = !existingFrame || (options.canonicalRoute ? currentUrl !== resolvedUrl : existingFrame.src !== resolvedUrl);
+        if (resolvedUrl && urlChanged) {
           existing.options = { ...existing.options, ...options };
           existing.node.setAttribute('aria-label', options.title);
           existing.node.querySelector('.t2m-os-window-title strong').textContent = options.title;
@@ -480,7 +488,7 @@
   function native(app) {
     if (app === 'settings') return settings();
     if (app === 'help') return windows.open({ id: 'help', appKey: 'help', title: 'Help Centre', icon: '?', width: 760, height: 590, render(body) {
-      body.innerHTML = `<div class="t2m-os-native"><h2>Talk2Me Help Centre</h2><p>Use this area for the operating manual and role-specific guidance.</p><ul class="t2m-os-help-list"><li><strong>Customer search</strong><br>Find mobile and fixed customers from the universal search bar.</li><li><strong>Supplier systems</strong><br>Open Vodacom, MTN, Telkom or Sage from the top launcher.</li><li><strong>Tasks and messages</strong><br>Use the left menu to manage assigned work and staff communication.</li><li><strong>Windows</strong><br>Move, resize, minimise, restore or maximise any application window.</li><li><strong>Usage history</strong><br>The CRM records screens, saved actions and top-bar window interactions for weekly management review. It does not read external supplier websites or record what you type into them.</li></ul></div>`;
+      body.innerHTML = `<div class="t2m-os-native"><h2>Talk2Me Help Centre</h2><p>Use this area for the operating manual and role-specific guidance.</p><ul class="t2m-os-help-list"><li><strong>Customer search</strong><br>Find mobile and fixed customers from the universal search bar.</li><li><strong>Supplier systems</strong><br>Open Vodacom, MTN, Telkom or Sage from the top launcher.</li><li><strong>Tasks and messages</strong><br>${config.isLive || config.isStaging ? 'Use My Day for communications, assigned work and your upgrade queue.' : 'Use the left menu to manage assigned work and staff communication.'}</li><li><strong>Windows</strong><br>Move, resize, minimise, restore or maximise any application window.</li><li><strong>Usage history</strong><br>The CRM records screens, saved actions and top-bar window interactions for weekly management review. It does not read external supplier websites or record what you type into them.</li></ul></div>`;
     }});
     if (app === 'notes') return windows.open({ id: 'notes', appKey: 'notes', title: 'Notes', icon: '✎', width: 680, height: 540, render(body) {
       body.innerHTML = '<div class="t2m-os-native t2m-os-notes"><div><h2>My Notes</h2><p>Private notes saved in this browser.</p></div><textarea aria-label="My notes" placeholder="Write a note…"></textarea><small>Saved locally</small></div>';
@@ -502,8 +510,50 @@
   }
 
   function openApp(app) { apps[app] ? windows.open(apps[app]) : native(app); }
+  // Only known TK2M destinations share a canonical window. Preserve independent
+  // record/edit windows, external portals and legacy non-TK2M navigation.
+  function canonicalRouteOptions(url) {
+    if (!config.isLive && !config.isStaging) return null;
+    let destination;
+    try { destination = new URL(panelUrl(url)); } catch (_) { return null; }
+    if (destination.origin !== location.origin) return null;
+    const path = destination.pathname.replace(/\/$/, '');
+    const routes = {
+      '/approvals': ['Approval Centre', '◆'],
+      '/backoffice/clients': ['Customers', 'C'],
+      '/data-review': ['Data Review', '✓'],
+      '/command-centre': ['Command Centre', '◆'],
+      '/upgrade-centre': ['Upgrade Centre', '↗'],
+      '/backoffice': ['Administration', '⚙'],
+      '/library': ['Library', 'L']
+    };
+    const relative = path.slice(basePath.length);
+    if (path !== basePath + relative || !Object.prototype.hasOwnProperty.call(routes, relative)) return null;
+    const [title, icon] = routes[relative];
+    destination.searchParams.delete('panel');
+    destination.pathname = path;
+    const key = relative === '/approvals' ? path : path + destination.search + destination.hash;
+    return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
+      url: destination.href, width: 1100, height: 690, canonicalRoute: true };
+  }
+
+  // My Day is the existing parent workspace, never a child CRM window.
+  // Minimize instead of closing so users can resume unfinished work.
+  function returnToWorkspace(url) {
+    if (!config.isLive && !config.isStaging) return false;
+    let destination;
+    try { destination = new URL(panelUrl(url)); } catch (_) { return false; }
+    if (destination.origin !== location.origin || destination.pathname.replace(/\/$/, '') !== basePath + '/workspace') return false;
+    for (const [id, record] of windows.windows) {
+      if (!record.minimized) windows.minimize(id);
+    }
+    document.querySelector('.t2m-simple-nav [data-home-today]')?.focus();
+    return true;
+  }
+
   function openRoute(url, title, icon = '▣') {
-    windows.open({ id: `route:${url}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application', url, width: 1100, height: 690 });
+    if (returnToWorkspace(url)) return;
+    return windows.open(canonicalRouteOptions(url) || { id: `route:${url}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application', url, width: 1100, height: 690 });
   }
   function openCustomers() {
     openRoute(`${basePath}/backoffice/clients`, 'Customer Centre', 'C');
@@ -590,7 +640,7 @@
   }
   setInterval(refresh, 15000);
   window.Talk2MeOS = {
-    windows, openApp, openSupplier, openRoute, refresh, sidebarState,
+    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, refresh, sidebarState,
     setExternalWindowCount(count) { sidebarState.updateWindowCounts({ external: count }); }
   };
 })();
