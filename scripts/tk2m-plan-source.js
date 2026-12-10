@@ -114,6 +114,48 @@ async function assertions(query,checks){
   for(const c of checks)need(sha(await query(c.sql))===c.sha256,'reviewed migration assertion failed');
 }
 
+function normalizedTriggerContext(context){
+  need(context&&Object.getPrototypeOf(context)===Object.prototype&&Object.keys(context).length<=1024,'invalid recovery trigger context');
+  const result={};
+  for(const name of Object.keys(context).sort()){
+    const x=context[name];
+    need(identOk(name)&&Array.isArray(x)&&x.length===4&&x.every(v=>typeof v==='string')&&
+      /^[A-Z0-9_,]*$/.test(x[0])&&!x[0].split(',').includes('ANSI_QUOTES')&&/^utf8(?:mb3|mb4)?$/.test(x[1])&&
+      x.slice(2).every(v=>/^utf8(?:mb3|mb4)?_[a-z0-9_]+$/.test(v)),
+      'unsupported reviewed trigger context');
+    result[name]=[x[0].split(',').sort().join(','),...x.slice(1)];
+  }
+  return result;
+}
+async function triggerContexts(query){
+  const raw=await query('SELECT TRIGGER_NAME,SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION,DATABASE_COLLATION FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;');
+  need(raw.length<=1024*1024,'trigger context result bound');
+  const result={};
+  for(const row of rows(raw)){
+    need(row.length===5&&!Object.hasOwn(result,row[0]),'trigger context inventory differs');
+    result[row[0]]=row.slice(1);
+  }
+  return normalizedTriggerContext(result);
+}
+async function applyTriggerWithContext(conn,query,sql,expected){
+  const m=sql.match(/^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s/i);
+  if(!m)return query(sql);
+  const x=expected[m[1]];
+  need(x&&x[1]==='utf8mb4','new trigger must use reviewed utf8mb4 recovery creation context');
+  const [old]=rows(await query('SELECT @@SESSION.sql_mode,@@SESSION.character_set_client,@@SESSION.collation_connection;'));
+  need(old&&old.length===3,'source trigger session context unavailable');
+  try{
+    await conn.query('SET SESSION sql_mode=?',[x[0]]);
+    await conn.query('SET SESSION character_set_client=?',[x[1]]);
+    await conn.query('SET SESSION collation_connection=?',[x[2]]);
+    await query(sql);
+  }finally{
+    await conn.query('SET SESSION sql_mode=?',[old[0]]);
+    await conn.query('SET SESSION character_set_client=?',[old[1]]);
+    await conn.query('SET SESSION collation_connection=?',[old[2]]);
+  }
+}
+
 async function verifySchema(query,schemaDigests){
   need(schemaDigests&&Object.getPrototypeOf(schemaDigests)===Object.prototype&&Object.keys(schemaDigests).length<=128,
     'invalid rehearsal schema evidence');
@@ -164,7 +206,18 @@ async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expe
     for(const sql of migration.preserve)preserved.push(sha(await query(sql)));
     // A production runner must bind to actual isolated recovery evidence.
     // CI-only adapters may test the pure operation without a driver receipt.
+    let expectedAfterTriggers=null;
     if(expectedRecovery!==undefined){
+      const beforeTriggers=normalizedTriggerContext(expectedRecovery.beforeTriggerContext);
+      expectedAfterTriggers=normalizedTriggerContext(expectedRecovery.afterTriggerContext);
+      need(equal(await triggerContexts(query),beforeTriggers),'source historical trigger context differs from recovery');
+      need(equal(Object.keys(beforeTriggers).sort(),plan.migrations.slice(0,-1).flatMap(m=>m.triggers.map(t=>t.name)).sort())&&
+        equal(Object.keys(expectedAfterTriggers).sort(),plan.migrations.flatMap(m=>m.triggers.map(t=>t.name)).sort()),
+        'recovery trigger context inventory differs');
+      const databaseCollation=(await query('SELECT @@collation_database;')).toString('utf8').trim();
+      need(Object.values(expectedAfterTriggers).every(x=>x[3]===databaseCollation),'source and recovery database collation differs');
+      need(Object.keys(expectedAfterTriggers).filter(n=>!Object.hasOwn(beforeTriggers,n)).every(n=>expectedAfterTriggers[n][1]==='utf8mb4'),
+        'reviewed recovery new trigger charset differs');
       need(expectedRecovery.descriptorSha256===migration.descriptorSha256&&
         equal(expectedRecovery.preservationSha256,preserved),'source data differs from isolated rehearsal');
       await verifySchema(query,expectedRecovery.beforeSchemaSha256);
@@ -178,14 +231,18 @@ async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expe
     started=true;
     for(const sql of migration.sql){
       await guard();
-      await query(sql);
+      if(expectedAfterTriggers)await applyTriggerWithContext(conn,query,sql,expectedAfterTriggers);
+      else await query(sql);
     }
     await assertions(query,migration.after);
     const after=[];
     for(const sql of migration.preserve)after.push(sha(await query(sql)));
     need(equal(after,preserved),'protected data changed');
     await triggerInventory(query,plan.migrations,identity);
-    if(expectedRecovery!==undefined)await verifySchema(query,expectedRecovery.afterSchemaSha256);
+    if(expectedRecovery!==undefined){
+      await verifySchema(query,expectedRecovery.afterSchemaSha256);
+      need(equal(await triggerContexts(query),expectedAfterTriggers),'source trigger creation context differs from rehearsal');
+    }
     await guard();
     await verifyIdentity(query,identity,needsTrigger);
     const current=await pending(query,plan);
