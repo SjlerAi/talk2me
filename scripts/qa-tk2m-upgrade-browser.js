@@ -214,7 +214,7 @@ async function run(){
     await form.waitFor();
     return {form,csrf:await form.locator('[name=csrf]').inputValue(),revision:await form.locator('[name=revision]').inputValue(),role:await form.locator('[name=role]').inputValue()};
   };
-  const openDates=async(form,key)=>{const details=form.locator('fieldset').filter({has:form.locator('input[value="'+key+'"]')}).locator('details');if(!await details.evaluate(d=>d.open))await details.locator('summary').click();};
+  const openDates=async(form,key)=>{const details=form.locator('fieldset:has(input[value="'+key+'"]) details');if(!await details.evaluate(d=>d.open))await details.locator('summary').click();};
   const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
   const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
   // The new profile section is visible at the top and does not discard
