@@ -5,6 +5,8 @@ const multer=require('multer');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
 const campaign=require('../services/black-friday-campaign');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const delegatedAllocation=require('../services/tk2m-campaign-delegated-allocation');
 const router=express.Router();
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1}});
 const management=u=>u&&['owner','manager','admin'].includes(String(u.role||'').toLowerCase());
@@ -19,13 +21,19 @@ function reject(req,res,msg,code=403){return res.status(code).render('error',{ti
 
 router.get('/black-friday',requireAuth,async(req,res,next)=>{
   try{
-    await campaign.ensureSchema();
+    const inherited=management(req.session.user),mode=String(req.query.view||'');
+    const delegatedMode=!inherited&&['team','allocation'].includes(mode)?mode:null;
+    if(delegatedMode&&!await delegation.has(req,res,delegatedMode==='allocation'?'campaign.allocate':'campaign.report'))return reject(req,res,'This campaign responsibility is not granted.');
+    if(!delegatedMode)await campaign.ensureSchema();
     const batch=await campaign.currentBatch();
-    const isManager=management(req.session.user);
+    const isManager=inherited||Boolean(delegatedMode);
     // Gerda selects the staff member first. The unassigned pool is a second
     // tab under that selected staff member, never a substitute for choosing one.
     const selectedStaffId=isManager?positive(req.query.staff):Number(req.session.user.id);
-    const pool=isManager&&String(req.query.pool)==='unassigned'?'unassigned':'own';
+    const pool=isManager&&delegatedMode!=='allocation'&&String(req.query.pool)==='unassigned'?'unassigned':'own';
+    if(delegatedMode==='allocation'&&String(req.query.pool)==='unassigned')return reject(req,res,'Unassigned campaign allocation requires a separate management decision.');
+    const activeStaff=delegatedMode?(await db.query("SELECT id FROM staff_users WHERE is_active=1 AND deleted_at IS NULL AND role<>'owner'"))[0].map(s=>Number(s.id)):null;
+    if(delegatedMode&&selectedStaffId&&!activeStaff.includes(selectedStaffId))return reject(req,res,'Choose an active non-owner staff member.');
     const staffFilter=isManager?(selectedStaffId?(pool==='unassigned'?'unassigned':String(selectedStaffId)):'__choose_staff__')
       :String(req.session.user.id);
     const options={q:campaign.txt(req.query.q,80),match:campaign.txt(req.query.match,24),
@@ -37,8 +45,18 @@ router.get('/black-friday',requireAuth,async(req,res,next)=>{
       staffCounts:{},queueCounts:{all:0,unassigned:0,ready:0,review:0,dispatched:0},
       count:0,page:1,pages:1,staff:[],options
     };
+    let delegatedCampaignToken=null;
+    if(delegatedMode){
+      page.staff=page.staff.filter(s=>activeStaff.includes(Number(s.id)));
+      for(const row of page.rows){
+        row.outstanding=row.outstanding.map(item=>({kind:item.kind,detail:'Existing CRM work — use the separately authorised tool',due_date:null}));
+        if(delegatedMode==='team')row.can_select_for_dispatch=false;
+      }
+      if(delegatedMode==='allocation'&&batch&&selectedStaffId)delegatedCampaignToken=delegatedAllocation.prepare(req,batch,page,selectedStaffId);
+      res.set('Cache-Control','private,no-store');
+    }
     return res.render('black-friday-campaign',{
-      title:'Black Friday 2026',batch,manager:isManager,data:page,
+      title:'Black Friday 2026',batch,manager:isManager,data:page,delegatedMode,delegatedCampaignToken,
       flash:campaign.txt(req.query.message,280),kind:campaign.txt(req.query.kind,20)
     });
   }catch(error){next(error);}
@@ -135,7 +153,13 @@ router.post('/black-friday/outcome',requireAuth,async(req,res,next)=>{
 
 
 router.post('/black-friday/dispatch-bulk',requireAuth,async(req,res,next)=>{
-  if(!management(req.session.user))return reject(req,res,'Only managers and owners can allocate calling lists.');
+  if(!management(req.session.user)){
+    try{
+      if(!await delegation.has(req,res,'campaign.allocate'))return reject(req,res,'This campaign allocation responsibility is not granted.');
+      const result=await delegatedAllocation.dispatch(req,res);
+      return res.redirect(303,res.locals.basePath+'/black-friday?'+new URLSearchParams({view:'allocation',staff:String(result.staff),pool:'own',message:'Created '+result.applied.length+' verified internal CRM follow-up tasks.',kind:'success'}).toString());
+    }catch(e){if([400,403,409].includes(e.status))return reject(req,res,e.message,e.status);next(e);return;}
+  }
   const ids=[...new Set((Array.isArray(req.body.contacts)?req.body.contacts:[req.body.contacts]).map(positive).filter(Boolean))];
   if(!ids.length||ids.length>100)return reject(req,res,'Select between 1 and 100 eligible customers from the visible staff list.',400);
   const mode=campaign.txt(req.body.mode,20),selectedStaff=positive(req.body.bulk_staff_id);
