@@ -1317,6 +1317,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/temporary-johnny-reassignment.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/temporary/johnny-individual-reassignment",
+      "purpose": "One-time owner-requested redistribution of Johnny's individual accounts",
+      "scope": "Whole homogeneous individual accounts assigned to Johnny; blocked conflicts; existing assignment/audit tables only",
+      "roles": "Exact active authorised owners Gerda and Stephan; deny other roles; live-only",
+      "disposition": "Temporary standalone direct URL, no CRM navigation or generic fallback; automatically expire 18 December 2026 SAST and remove on follow-up",
+      "evidence": "Actual synthetic MariaDB and HTTP test passed at 083782a5; production and mobile acceptance outstanding",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/tk2m-login-layout.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",

@@ -123,4 +123,4 @@ async function run(){
   console.log('TK2M_UPGRADE_WORKLIST_MARIADB_ATOMICITY_AND_ROLE_ISOLATION_PASS');
  }finally{await db.end();}
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+run().then(()=>{require('node:child_process').execFileSync(process.execPath,[require('node:path').join(__dirname,'qa-temporary-johnny-reassignment-mariadb.js')],{stdio:'inherit'});}).catch(e=>{console.error(e);process.exitCode=1;});
