@@ -73,7 +73,7 @@ def empty():
 
 assert digest(ROOT / "migrations" / M039) == H039
 assert digest(ROOT / "migrations" / M040) == H040
-db("CREATE DATABASE " + qi(SOURCE) + "; CREATE DATABASE " + qi(TARGET) + "; CREATE DATABASE "
+db("CREATE DATABASE " + qi(SOURCE) + " CHARACTER SET latin1 COLLATE latin1_swedish_ci; CREATE DATABASE " + qi(TARGET) + " CHARACTER SET latin1 COLLATE latin1_swedish_ci; CREATE DATABASE "
    + qi(OTHER) + "; CREATE USER '" + USER + "'@'localhost' IDENTIFIED BY '" + PASSWORD + "';")
 grant("SELECT, INSERT, CREATE, DROP, REFERENCES, INDEX, ALTER, LOCK TABLES, CREATE VIEW, SHOW VIEW", TARGET)
 db("""
