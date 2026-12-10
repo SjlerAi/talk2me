@@ -177,7 +177,7 @@ async function verifyNewTablesAbsent(query,names){
   }
 }
 
-async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expectedPlanSha,expectedRecovery,guard,record}){
+async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expectedPlanSha,expectedRecovery,guard,record,preflightOnly=false}){
   // Plan is the output of the separately pinned read-only Python validator,
   // not untrusted request SQL. The driver supplies the exact approved hashes.
   need(plan&&digestOk(expectedPlanSha)&&plan.planSha256===expectedPlanSha&&
@@ -227,6 +227,13 @@ async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expe
         'incomplete rehearsal schema evidence');
     }else need(process.env.GITHUB_ACTIONS==='true'&&identity.schema==='tk2m_plan_node_qa',
       'exact isolated rehearsal evidence required');
+    await guard();
+    // Check source and exact rehearsal while no persistent migration intent exists.
+    // The actual execution repeats these checks under the same reviewed contract.
+    if(preflightOnly){
+      need(expectedRecovery!==undefined,'preflight requires exact recovery evidence');
+      return {status:'preflight_verified',...fields};
+    }
     await record('migration_intent',fields);
     started=true;
     for(const sql of migration.sql){
