@@ -2,6 +2,10 @@
 
 Owner approved priority on 10 December 2026. Baseline a5bef748e4335c6ece2946f3c347fb29ba364a37. Preserve all existing roles. No default grants. Only the Owner can grant/revoke a named extra capability for an eligible other individual. Never simulate a different role or substitute broad role guards.
 
+## Owner priority extension (10 December 2026)
+
+The owner approved the combined permission and multi-period upgrade allocation candidate, followed by the 90-day Future rule, before the wider audit resumes. Merged PR385's exact source and both compact-admin browser regression hunks into this branch. The existing staff profile exposes a top-level in-document Permissions & Responsibilities section, preserving the separate existing identity/documents form and its unsaved input. The Upgrade Centre selects a recipient and multiple periods in one form, canonicalizes overlapping windows as a union by actual CRM record ID, preserves existing This month and Next 7 days definitions, and bounds Future to tomorrow through SAST day 90. All upgrades remains a distinct explicit uncapped option. Both internal worklist and optional Excel preview, exports and report share the same period parser. Compact multi identifiers fit existing worklist history; no additional schema migration for periods. Legacy unbounded Future worklists retain an explicit historical label. Candidate remains draft; current tests must be rerun at the new exact head. Four individually grantable capabilities remain the current implemented slice; remaining catalogue and scoped 041 recovery approval still outstanding.
+
 ## Actual capability coverage
 
 | Capability | Existing inherited roles | Reviewed route coverage | Candidate |

@@ -216,6 +216,20 @@ async function run(){
   };
   const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
   const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
+  // The new profile section is visible at the top and does not discard
+  // identity-form drafts while switching within the same canonical screen.
+  await goto(owner.p,profile);
+  const draftField=owner.p.locator('#staff-profile-details input[name=job_title]');
+  const originalTitle=await draftField.inputValue();
+  await draftField.fill('Synthetic unsaved section switch');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  await owner.p.locator('#staff-responsibilities form').waitFor({state:'visible'});
+  assert.equal(await owner.p.locator('#staff-profile-details').isVisible(),false);
+  await owner.p.getByRole('button',{name:'Staff Details & Documents',exact:true}).click();
+  assert.equal(await draftField.inputValue(),'Synthetic unsaved section switch');
+  await draftField.fill(originalTitle);
+  await goto(manager.p,profile);
+  assert.equal(await manager.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).count(),0);
   const stale=await openGrant();
   assert.equal(await stale.form.locator('input[name=selected]').count(),4);
   assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
@@ -471,11 +485,11 @@ async function run(){
   await owner.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_OWNERSHIP_RESOLUTION_LAYOUT_PASS: 320/390/768/1280 CSS px, actual template, controls, nonoverlapping fields and batch form association.');
   await goto(owner.p,'/upgrade-centre?panel=1');
-  await owner.p.locator('#upgrade-window').selectOption('overdue');await owner.p.locator('#upgrade-staff').selectOption('10');
+  await owner.p.locator('#upgrade-periods input[value="overdue"]').check();await owner.p.locator('#upgrade-staff').selectOption('10');
   await owner.p.getByRole('button',{name:'Run report'}).click();await owner.p.waitForURL(u=>u.searchParams.get('staff_id')==='10');
   await has(owner.p,'2 upgrade lines in 1 account groups');
   await shot(owner.p,'01-owner-filtered-report');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   assert.equal(new URL(owner.p.url()).searchParams.get('panel'),'1');
   await has(owner.p,'Confirm staff upgrade worklist');await has(owner.p,'QA Staff A');await shot(owner.p,'02-owner-review');
   await owner.p.reload();await has(owner.p,'Confirm staff upgrade worklist');
@@ -493,7 +507,7 @@ async function run(){
   // worklist and deduplicating the original two opportunities.
   await addLine(103);
   await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'3 upgrade lines in 1 account groups');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
   await owner.p.waitForURL(u=>/^\/upgrade-worklists\/\d+$/.test(u.pathname)&&u.pathname!=='/upgrade-worklists/'+listId);
   const list2=Number(new URL(owner.p.url()).pathname.split('/').pop());
@@ -667,7 +681,7 @@ async function run(){
   // The declined contract is still contractually due, but its current
   // allocated opportunity is closed and must not be sent again.
   await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'1 upgrade lines in 1 account groups');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();await owner.p.waitForURL(u=>u.pathname==='/upgrade-worklists'&&u.searchParams.get('existing')==='1');
   assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),2);
   await staff.p.setViewportSize({width:390,height:844});await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');await shot(staff.p,'13-staff-mobile-completed');
@@ -950,7 +964,7 @@ async function run(){
   await goto(staff.p,'/__qa/os-navigation');
   await staff.p.locator('.t2m-simple-nav [data-delegated-capability="upgrades.allocate"]').waitFor({state:'visible'});
   await goto(staff.p,'/upgrade-centre?window=all&staff_id=20&q=0700000909');
-  assert.equal(await staff.p.locator('form[action*="/upgrade-centre/dispatch/"]').count(),0);
+  assert.equal(await staff.p.locator('button[formaction*="/upgrade-centre/dispatch/"]').count(),0);
   assert.equal(await staff.p.locator('form[action*="/upgrade-centre/reconcile"]').count(),0);
   assert.equal(await code(other.c,allocationReport),403);
   assert.equal(await code(staff.c,base+'/upgrade-centre.csv?window=all&staff_id=20&q=0700000909'),200);
@@ -985,6 +999,54 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
   assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
   console.log('TK2M_DELEGATED_INTERNAL_ALLOCATION_PASS: granted Staff allocates actual synthetic CRM worklist to another Staff member; assignment, receipt, private recipient, role, revocation before confirmation and transaction guard verified; Excel dispatch and reconciliation denied.');
+  // Combined permission + multi-period allocation proof. Six separate lines
+  // on one synthetic account; overlapping week/future and today/week must
+  // not duplicate lines. Future includes day 90, excludes day 91.
+  await setAllocation(true);
+  const offset=(n)=>new Date(Date.parse(today+'T12:00:00Z')+86400000*n).toISOString().slice(0,10);
+  for(const [n,days] of [[911,-1],[912,0],[913,3],[914,90],[915,91],[916,120]]){
+    await addDelegatedLine(n);
+    await db.execute('UPDATE clients SET client_name=?,next_upgrade_date=?,upgrade_date=? WHERE id=?',['Synthetic Combined Period '+n,offset(days),offset(days),n]);
+  }
+  await staff.p.setViewportSize({width:1280,height:900});
+  await goto(staff.p,'/upgrade-centre?staff_id=20&q=Synthetic%20Combined%20Period&panel=1');
+  await staff.p.locator('#upgrade-periods input[value=overdue]').check();
+  await staff.p.locator('#upgrade-periods input[value=week]').check();
+  await staff.p.locator('#upgrade-periods input[value=future]').check();
+  assert.equal(await staff.p.locator('#upgrade-periods input[value=all]').isChecked(),false);
+  await staff.p.getByRole('button',{name:'Run report',exact:true}).click();
+  await has(staff.p,'4 upgrade lines in 1 account groups');
+  await shot(staff.p,'combined-upgrade-periods');
+  const combined=await staff.c.request.get(base+'/upgrade-centre.csv?window=multi:owf&staff_id=20&q=Synthetic%20Combined%20Period');
+  assert.equal(combined.status(),200);
+  const csv=await combined.text();
+  for(const n of [911,912,913,914])assert.ok(csv.includes('0700000'+n));
+  for(const n of [915,916])assert.ok(!csv.includes('0700000'+n));
+  const future=await staff.c.request.get(base+'/upgrade-centre.csv?window=future&staff_id=20&q=Synthetic%20Combined%20Period');
+  assert.equal(future.status(),200);const futureCsv=await future.text();
+  assert.ok(futureCsv.includes('0700000913')&&futureCsv.includes('0700000914'));
+  for(const n of [911,912,915,916])assert.ok(!futureCsv.includes('0700000'+n));
+  const combinedBefore=await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();
+  await has(staff.p,'Confirm staff upgrade worklist');
+  await has(staff.p,'Overdue + Next 7 days + Future');
+  await has(staff.p,'4 lines');
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await has(staff.p,'4 upgrade lines allocated successfully through the CRM.');
+  const [[combinedList]]=await db.query("SELECT id,window_filter,recipient_staff_id,created_by FROM tk2m_upgrade_worklists WHERE window_filter='multi:owf'");
+  assert.equal(Number(combinedList.recipient_staff_id),20);assert.equal(Number(combinedList.created_by),10);
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists'),combinedBefore+1);
+  const [combinedRows]=await db.execute('SELECT client_id FROM tk2m_upgrade_worklist_items WHERE worklist_id=? ORDER BY client_id',[combinedList.id]);
+  assert.deepEqual(combinedRows.map(x=>Number(x.client_id)),[911,912,913,914]);
+  await goto(staff.p,'/upgrade-centre?window=multi:owf&staff_id=20&q=Synthetic%20Combined%20Period');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();
+  await has(staff.p,'Confirm staff upgrade worklist');
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await has(staff.p,'No new allocation was required. Existing worklists were preserved.');
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists'),combinedBefore+1);
+  await setAllocation(false);
+  assert.equal(await code(staff.c,base+'/upgrade-centre?window=multi:owf'),403);
+  console.log('TK2M_COMBINED_PERIOD_DELEGATION_PASS: actual staff grant, three checked periods, four unique contract lines, day 90 included/day 91 excluded, CSV exact, one worklist, replay deduplication, revocation enforced.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}
