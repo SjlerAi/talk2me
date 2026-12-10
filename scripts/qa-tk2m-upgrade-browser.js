@@ -168,7 +168,7 @@ async function run(){
   app.use(require('../src/routes/staff-usage-daily'));
   app.use(require('../src/routes/staff-usage-weekly').router);
   const staffRoutes=require('../src/routes/index');
-  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>req.path==='/my-responsibilities'||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
@@ -214,6 +214,7 @@ async function run(){
     await form.waitFor();
     return {form,csrf:await form.locator('[name=csrf]').inputValue(),revision:await form.locator('[name=revision]').inputValue(),role:await form.locator('[name=role]').inputValue()};
   };
+  const openDates=async(form,key)=>{const details=form.locator('fieldset').filter({has:form.locator('input[value="'+key+'"]')}).locator('details');if(!await details.evaluate(d=>d.open))await details.locator('summary').click();};
   const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
   const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
   // The new profile section is visible at the top and does not discard
@@ -231,7 +232,7 @@ async function run(){
   await goto(manager.p,profile);
   assert.equal(await manager.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).count(),0);
   const stale=await openGrant();
-  assert.equal(await stale.form.locator('input[name=selected]').count(),4);
+  assert.equal(await stale.form.locator('input[name=selected]').count(),6);
   assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
   assert.equal(await code(manager.c,report),200);
   let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
@@ -241,6 +242,7 @@ async function run(){
   forged=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:'staff.role.owner',['starts[staff.role.owner]']:today});
   assert.equal(forged.status(),400);
   await stale.form.locator('input[value="'+cap+'"]').check();
+  await openDates(stale.form,cap);
   await stale.form.locator('[name="starts['+cap+']"]').fill(today);
   await stale.form.locator('[name="ends['+cap+']"]').fill(today);
   await stale.form.getByRole('button',{name:'Save responsibilities'}).click();
@@ -268,12 +270,14 @@ async function run(){
   assert.equal(await code(staff.c,report),403);
   let f=await openGrant();assert.equal(await f.form.locator('input[value="'+cap+'"]').isChecked(),false);
   await f.form.locator('input[value="'+cap+'"]').check();
+  await openDates(f.form,cap);
   await f.form.locator('[name="starts['+cap+']"]').fill(dayAfter(today));
   await f.form.locator('[name="ends['+cap+']"]').fill('');
   await f.form.getByRole('button',{name:'Save responsibilities'}).click();
   await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   assert.equal(await code(staff.c,report),403,'future grant is not effective');
   f=await openGrant();
+  await openDates(f.form,cap);
   await f.form.locator('[name="starts['+cap+']"]').fill(dayBefore(today));
   await f.form.locator('[name="ends['+cap+']"]').fill(dayBefore(today));
   await f.form.getByRole('button',{name:'Save responsibilities'}).click();
@@ -282,7 +286,7 @@ async function run(){
   f=await openGrant();
   await f.form.locator('input[value="'+cap+'"]').uncheck();
   await f.form.locator('input[value="'+weeklyCap+'"]').check();
-  await f.form.locator('[name="starts['+weeklyCap+']"]').fill(today);
+  // Default new grants require no date entry.
   await f.form.getByRole('button',{name:'Save responsibilities'}).click();
   await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   assert.equal(await code(staff.c,report),403);assert.equal(await code(staff.c,week),200);
@@ -305,7 +309,7 @@ async function run(){
   const mf=owner.p.locator('#staff-responsibilities form');
   assert.equal(await mf.locator('input[name=selected]').count(),1);
   await mf.locator('input[value="contacts.prepare"]').check();
-  await mf.locator('[name="starts[contacts.prepare]"]').fill(today);
+  // Default indefinite responsibility.
   await mf.getByRole('button',{name:'Save responsibilities'}).click();
   await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   await goto(manager.p,contactPath+'?category=mobile&preset=all');
@@ -948,7 +952,7 @@ async function run(){
   const setAllocation=async on=>{
     const f=await openGrant();
     await f.form.locator('input[value="'+allocationCap+'"]').setChecked(on);
-    if(on)await f.form.locator('[name="starts['+allocationCap+']"]').fill(today);
+    // New grant defaults to today with no expiry.
     await f.form.getByRole('button',{name:'Save responsibilities'}).click();
     await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   };
@@ -999,6 +1003,29 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
   assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
   console.log('TK2M_DELEGATED_INTERNAL_ALLOCATION_PASS: granted Staff allocates actual synthetic CRM worklist to another Staff member; assignment, receipt, private recipient, role, revocation before confirmation and transaction guard verified; Excel dispatch and reconciliation denied.');
+  const oversight='upgrades.oversight';
+  const setOversight=async on=>{const f=await openGrant();await f.form.locator('input[value="'+oversight+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  await goto(staff.p,'/my-responsibilities');await staff.p.getByText('No additional responsibilities',{exact:true}).waitFor();
+  await setOversight(true);
+  const [[grant]]=await db.execute("SELECT granted_role,ends_on FROM tk2m_staff_delegations WHERE staff_id=10 AND capability=?",[oversight]);assert.equal(grant.granted_role,'staff');assert.equal(grant.ends_on,null);
+  await goto(staff.p,'/__qa/os-navigation');await staff.p.getByRole('button',{name:'My Responsibilities',exact:true}).click();
+  const delegatedFrame=staff.p.frameLocator('[data-window-id="route:/my-responsibilities"] iframe');
+  await delegatedFrame.getByRole('heading',{name:'My Responsibilities',exact:true}).waitFor();
+  await delegatedFrame.locator('a[data-delegated-capability="'+oversight+'"]').waitFor();
+  assert.equal(await delegatedFrame.locator('a[data-delegated-capability="upgrades.allocate"]').count(),0);
+  await shot(staff.p,'my-responsibilities');
+  await goto(staff.p,'/upgrade-worklists');
+  await staff.p.getByRole('heading',{name:'Upgrade Work Management',exact:true}).waitFor();
+  assert.equal(await staff.p.getByRole('link',{name:'Select and send upgrades'}).count(),0);
+  assert.equal(await code(staff.c,allocationReport),403);
+  await goto(staff.p,'/upgrade-worklists/'+receipt.id);
+  assert.equal(await staff.p.getByRole('button',{name:'Save outcome to CRM'}).count(),0);
+  assert.equal(await staff.p.getByRole('link',{name:'Original task'}).count(),0);
+  assert.equal(await code(other.c,base+'/my-responsibilities'),200);
+  await setOversight(false);
+  assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403);
+  await goto(staff.p,'/my-responsibilities');await staff.p.getByText('No additional responsibilities',{exact:true}).waitFor();
+  console.log('TK2M_MY_RESPONSIBILITIES_OVERSIGHT_BROWSER_PASS: real indefinite Owner grant, second staff workspace, team read-only access, no allocation or other outcome controls, immediate revoke and unchanged role');
   // Combined permission + multi-period allocation proof. Six separate lines
   // on one synthetic account; overlapping week/future and today/week must
   // not duplicate lines. Future includes day 90, excludes day 91.
