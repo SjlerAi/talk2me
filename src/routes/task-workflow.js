@@ -2,6 +2,16 @@ const express = require('express');
 const db = require('../config/db');
 const {taskWorklistId}=require('../services/tk2m-upgrade-worklists');
 const { requireAuth } = require('../middleware/auth');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const crypto=require('node:crypto');
+function reviewToken(req){if(!req.session.delegatedTaskReviewCsrf)req.session.delegatedTaskReviewCsrf=crypto.randomBytes(32).toString('hex');return req.session.delegatedTaskReviewCsrf;}
+function reviewTokenValid(req){const a=req.body?.delegated_task_csrf,b=req.session.delegatedTaskReviewCsrf;return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));}
+async function canReviewTeam(req,res){return delegation.has(req,res,'tasks.review');}
+async function canDecideTask(req,res,conn,task,userId){
+  if(management(req.session.user)||same(task.created_by,userId))return true;
+  if(same(task.assigned_to,userId)||task.type!=='task'||!reviewTokenValid(req))return false;
+  return delegation.inTransaction(req,res,conn,'tasks.review');
+}
 const { decorateLegacyClaimTasks } = require('../services/legacy-client-claim-decision');
 const { taskAttachments, getTaskAttachmentDownload } = require('../services/work-dispatch');
 
@@ -152,7 +162,7 @@ router.post('/tasks/notifications/read-all',requireAuth,async(req,res,next)=>{
 router.get('/tasks',requireAuth,async(req,res,next)=>{
   try {
     await ensureSchema();
-    const userId=Number(req.session.user.id),isManager=management(req.session.user);
+    const userId=Number(req.session.user.id),isManager=await canReviewTeam(req,res);
     const allowed=['active','today','priority','progress','approval','sent','notifications','archive','all'];
     let view=allowed.includes(String(req.query.view||''))?String(req.query.view):'active'; if(view==='all'&&!isManager)view='active';
     const q=text(req.query.q,200),type=['task','notification'].includes(String(req.query.type||''))?String(req.query.type):'',
@@ -180,7 +190,7 @@ router.get('/tasks',requireAuth,async(req,res,next)=>{
     if(view==='approval')where.push(`t.created_by=:userId AND t.status='completed' AND w.workflow_state='awaiting_sender_ack'`);
     if(view==='sent')where.push(`t.created_by=:userId AND ${active}`);
     if(view==='archive')where.push(`(t.assigned_to=:userId OR t.created_by=:userId) AND (t.status='cancelled' OR (t.status='completed' AND (w.workflow_state IS NULL OR w.workflow_state='accepted')))`);
-    if(view==='all')where.push(active);
+    if(view==='all'){where.push(active);if(!management(req.session.user))where.push("t.type='task'");}
     if(staffFilter){params.staffFilter=staffFilter;where.push('(t.assigned_to=:staffFilter OR t.created_by=:staffFilter)')}
     if(q)where.push('(t.title LIKE :q OR t.message LIKE :q OR ass.full_name LIKE :q OR creator.full_name LIKE :q OR cl.client_name LIKE :q OR fa.customer_name LIKE :q OR fa.account_number LIKE :q)');
     if(type){params.type=type;where.push('t.type=:type')} if(priority){params.priority=priority;where.push('t.priority=:priority')}
@@ -249,7 +259,7 @@ router.post('/tasks/:id/accept',requireAuth,async(req,res,next)=>{
       WHERE t.id=:taskId FOR UPDATE`,{taskId});
     const userId=Number(req.session.user.id);
     if(!task){await conn.rollback();return res.sendStatus(404);}
-    if(!management(req.session.user)&&!same(task.created_by,userId)){await conn.rollback();return res.sendStatus(403);}
+    if(!await canDecideTask(req,res,conn,task,userId)){await conn.rollback();return res.sendStatus(403);}
     if(task.status==='completed'&&task.workflow_state==='accepted'){
       await conn.rollback();return redirectTask(req,res,taskId);
     }
@@ -288,7 +298,7 @@ router.post('/tasks/:id/return',requireAuth,async(req,res,next)=>{
       FROM staff_tasks t LEFT JOIN staff_task_workflow w ON w.task_id=t.id WHERE t.id=:taskId FOR UPDATE`,{taskId});
     const userId=Number(req.session.user.id);
     if(!task){await conn.rollback();return res.sendStatus(404);}
-    if(!management(req.session.user)&&!same(task.created_by,userId)){await conn.rollback();return res.sendStatus(403);}
+    if(!await canDecideTask(req,res,conn,task,userId)){await conn.rollback();return res.sendStatus(403);}
     if(await taskWorklistId(conn,task)){await conn.rollback();return res.status(409).render('error',{title:'Upgrade worklist',message:'Use the recorded line outcomes; returning a generic task cannot undo completed contracts.'});}
     if(task.status!=='completed'||task.workflow_state!=='awaiting_sender_ack'){
       await conn.rollback();return res.status(409).render('error',{title:'Task changed',message:'Only completed work awaiting acceptance can be returned. Refresh the queue.'});
@@ -334,18 +344,20 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
   try{
     await ensureSchema();let task=await getTask(taskId);if(!task)return res.status(404).render('error',{title:'Not found',message:'Task or message could not be found.'});
     const userId=Number(req.session.user.id),isManager=management(req.session.user),assignee=same(task.assigned_to,userId),creator=same(task.created_by,userId);
-    if(!isManager&&!assignee&&!creator)return res.status(403).render('error',{title:'Access denied',message:'This item was not sent by you or assigned to you.'});
+    const teamReview=!isManager&&!assignee&&!creator&&task.type==='task'&&await canReviewTeam(req,res);
+    if(!isManager&&!assignee&&!creator&&!teamReview)return res.status(403).render('error',{title:'Access denied',message:'This item was not sent by you or assigned to you.'});
+    if(teamReview)res.set('Cache-Control','private, no-store');
     if(assignee&&task.status==='unread'){await workflow(taskId);await db.execute(`UPDATE staff_tasks SET status='seen',seen_at=COALESCE(seen_at,NOW()) WHERE id=:taskId`,{taskId});await db.execute(`INSERT INTO staff_task_comments (task_id,staff_id,comment) VALUES (:taskId,:userId,'Opened / seen')`,{taskId,userId});await notify({taskId,recipientId:Number(task.created_by),actorId:userId,eventType:'seen',message:`${task.assigned_name} opened “${task.title}”.`});task=await getTask(taskId)}
     await db.execute(`UPDATE staff_task_notifications SET is_read=1,read_at=COALESCE(read_at,NOW()) WHERE task_id=:taskId AND recipient_staff_id=:userId AND action_required=0`,{taskId,userId});
     const upgradeWorklistId=await taskWorklistId(db,task);
     if(upgradeWorklistId&&assignee)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeWorklistId+(panel(req)?'&panel=1':''));
     const [comments]=await db.execute(`SELECT c.*,s.full_name FROM staff_task_comments c JOIN staff_users s ON s.id=c.staff_id WHERE c.task_id=:taskId ORDER BY c.created_at DESC`,{taskId});
     const waitingApproval=task.status==='completed'&&task.workflow_state==='awaiting_sender_ack',archived=task.status==='cancelled'||(task.status==='completed'&&task.workflow_state==='accepted');
-    const canUpdate=(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator)&&waitingApproval;
+    const canUpdate=(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator||teamReview)&&waitingApproval;
     const priorityToday=task.my_priority_date&&new Date(task.my_priority_date).toLocaleDateString('en-CA')===new Date().toLocaleDateString('en-CA');
     const [decoratedTask]=await decorateLegacyClaimTasks([{...task,workflow_label:stateLabel(task)}],req.session.user);
-    const attachments=await taskAttachments(taskId);
-    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,comments,attachments,management:isManager,isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,upgradeWorklistId,legacyClaim:decoratedTask.legacyClaim});
+    const attachments=teamReview?[]:await taskAttachments(taskId);
+    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,comments,attachments,management:isManager,teamReview,delegatedTaskReviewCsrf:teamReview?reviewToken(req):'',isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,upgradeWorklistId,legacyClaim:decoratedTask.legacyClaim});
   }catch(error){next(error)}
 });
 
