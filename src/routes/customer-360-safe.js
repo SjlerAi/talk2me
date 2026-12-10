@@ -415,7 +415,9 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
     res.render('customer-360', {
       title: client.client_name || 'Customer Workspace',
       ...masterRegister,
-      client,
+      // EJS reserves the render-data key "client" as a compilation option.
+      // Passing a record under that key disables server-side include handling.
+      customerRecord: client,
       lines,
       history,
       tasks,

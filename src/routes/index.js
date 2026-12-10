@@ -1569,7 +1569,7 @@ router.get('/customers/:id/360', requireAuth, async (req,res,next) => {
         }
       }
     }
-    res.render('customer-360',{title:client.client_name||'Customer Workspace',client,lines,history,tasks,
+    res.render('customer-360',{title:client.client_name||'Customer Workspace',customerRecord:client,lines,history,tasks,
       assignment:assignment||null,assignmentStaff,accountRecord:accountRecord||null,
       pendingClaim:pendingClaim||null,fixedAccounts,masterCustomer,masterServices,masterServiceConflict,
       assigned:req.query.assigned,claimRequested:req.query.claim_requested,changeRequested:req.query.change_requested});

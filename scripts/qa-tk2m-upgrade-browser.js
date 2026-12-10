@@ -120,6 +120,18 @@ async function run(){
   app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
    try{const u=req.session.user;res.json(await require('../src/services/tk2m-myday-communications').myDayCommunications(db,u.id,{scope:req.query.scope==='team'&&u.role!=='staff'?'team':'mine',now:new Date(d.today+'T12:00:00Z')}));}catch(error){next(error);}
   });
+  // The detail route is the actual production route, using only this
+  // disposable MariaDB. A synthetic search-result endpoint provides the same
+  // result contract as the separately tested master search backend.
+  app.get('/search/all',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
+   try{
+    const q=String(req.query.q||'').replace(/\D/g,'');
+    if(q.length<3)return res.json([]);
+    const [rows]=await db.execute("SELECT c.id,c.client_name,c.cell_number,c.account_number FROM clients c WHERE c.cell_number LIKE ? AND (?<>'staff' OR EXISTS (SELECT 1 FROM client_assignments a WHERE a.client_id=c.id AND a.assigned_staff_id=? AND a.is_active=1)) ORDER BY c.id LIMIT 10",[q+'%',req.session.user.role,req.session.user.id]);
+    res.json(rows.map(row=>({...row,record_type:'crm',service_type:'mobile',url:'/customers/'+row.id+'/360'})));
+   }catch(e){next(e);}
+  });
+  app.use(require('../src/routes/customer-360-safe'));
   app.use(require('../src/routes/calendar-productivity'));
   app.use(require('../src/middleware/task-return-navigation'));
   app.use(require('../src/routes/upgrade-worklists'));app.use(require('../src/routes/upgrade-management'));app.use(require('../src/routes/task-workflow'));app.use(require('../src/routes/approval-centre'));
@@ -457,6 +469,46 @@ async function run(){
   assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),2);
   await staff.p.setViewportSize({width:390,height:844});await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');await shot(staff.p,'13-staff-mobile-completed');
   assert.equal(await staff.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  // Regression for the exact production 500: a CRM record supplied under
+  // EJS's reserved "client" render option disables the include helper.
+  // Exercise full actual Customer 360 pages, not just a navigation partial.
+  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL");
+  await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
+  await db.query("INSERT INTO clients(id,client_name,cell_number,is_active,lifecycle_status,line_status) VALUES(990,'Synthetic Prospect','0700000990',1,'prospect','active')");
+  await db.query("INSERT INTO client_assignments(client_id,assigned_staff_id,is_active) VALUES(990,10,1)");
+  for(const actor of [owner,manager,staff]){
+   await actor.p.setViewportSize({width:1280,height:900});
+   await goto(actor.p,'/__qa/os-navigation');
+   const search=actor.p.locator('#os-global-search');
+   const opened=actor.p.waitForResponse(r=>new URL(r.url()).pathname==='/customers/990/360' && r.request().resourceType()==='document');
+   await search.fill('0700000990');
+   assert.equal((await opened).status(),200,'Exact telephone search must open the actual Customer 360 route');
+   const prospect=actor.p.locator('[data-window-id="customer:990"]').frameLocator('iframe');
+   await prospect.getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+   await prospect.locator('[data-tk2m-customer-navigation] [aria-current="page"]').filter({hasText:'Customer 360'}).waitFor();
+   assert.equal(await prospect.locator('[data-tk2m-customer-target="register"]').count(),actor===owner?1:0);
+   assert.equal(await prospect.getByRole('heading',{name:'This prospect is already a customer record in Talk2Me'}).count(),1);
+   assert.equal(await prospect.getByRole('heading',{name:'Account Lines',exact:true}).count(),1);
+   assert.equal(await prospect.getByRole('heading',{name:'Server error',exact:true}).count(),0);
+   await shot(actor.p,'customer360-prospect-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
+   // Also exercise the click path from multiple telephone-prefix results.
+   await goto(actor.p,'/__qa/os-navigation');
+   await actor.p.locator('#os-global-search').fill('070000010');
+   const result=actor.p.locator('#os-search-results button').filter({hasText:'Synthetic Line 101'});
+   await result.waitFor({state:'visible'});
+   const linked=actor.p.waitForResponse(r=>new URL(r.url()).pathname==='/customers/101/360' && r.request().resourceType()==='document');
+   await result.click();
+   assert.equal((await linked).status(),200);
+   const customer=actor.p.locator('[data-window-id="customer:101"]').frameLocator('iframe');
+   await customer.getByRole('heading',{name:'Synthetic Line 101',exact:true}).waitFor();
+   await customer.locator('[data-tk2m-customer-navigation] [aria-current="page"]').filter({hasText:'Customer 360'}).waitFor();
+   assert.ok(await customer.getByText('Synthetic Line 102',{exact:true}).count()>0,'Linked account lines must remain visible');
+   assert.equal(await customer.getByRole('link',{name:'Edit Line',exact:true}).count(),actor===staff?0:1);
+   assert.equal(await customer.getByRole('link',{name:'Request Line Change',exact:true}).count(),actor===staff?1:0);
+   assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
+   await shot(actor.p,'customer360-linked-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
+  }
+  console.log('TK2M_CUSTOMER360_SEARCH_BROWSER_PASS: full production detail route and template, exact-number auto-open and result click, three roles, prospect and linked account records.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();}
