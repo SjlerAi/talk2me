@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-hold-os-phase1-20261210-01",
-  "release_branch": "release/tk2m-os-phase1-20261210",
-  "release_sha": "61c139bade045b19272d3aaf0e28251efef71195",
+  "request_id": "tk2m-os-phase2a-20261210-01",
+  "release_branch": "release/tk2m-os-phase2a-20261210",
+  "release_sha": "177b2cebbf2dcd57dde8dc63fed1130afcc714e4",
   "expected_previous_sha": "61c139bade045b19272d3aaf0e28251efef71195",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
