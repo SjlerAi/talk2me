@@ -26,7 +26,7 @@ function parsePlanMode(args,env){
   const flags=['only','sha256','plan-sha256','request','control-commit','release-sha'];
   const values={};
   for(const a of args){
-    const m=a.match(/^--([a-z-]+)=(.+)$/);
+    const m=a.match(/^--([a-z0-9-]+)=(.+)$/);
     need(m&&flags.includes(m[1])&&!Object.hasOwn(values,m[1]),'exact plan arguments required');
     values[m[1]]=m[2];
   }
