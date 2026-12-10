@@ -20,7 +20,7 @@
   <div class="top">
     <div>
       <div class="eyebrow">TALK2ME · ONE MASTER CUSTOMER REGISTER</div>
-      <h1><%= customer.display_name %></h1>
+      <h1 data-tk2m-record-kind="master-account" data-tk2m-record-detail="Master account · <%= customer.account_number||'Source evidence' %>" data-tk2m-record-short="Master"><%= customer.display_name %></h1>
       <p class="muted"><%= customer.account_number||'Official B/VB account number not yet verified' %></p>
     </div>
     <a class="btn" href="<%= basePath %>/master-register">Back to Master Register</a>

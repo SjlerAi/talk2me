@@ -25,7 +25,7 @@
   <div class="top">
     <div>
       <div class="tag">TALK2ME · MASTER CUSTOMER REGISTER</div>
-      <h1><%= service.current_phone||service.phone||service.display_name %></h1>
+      <h1 data-tk2m-record-kind="master-service" data-tk2m-record-name="<%= service.current_display_name||service.display_name||'Master service' %>" data-tk2m-record-detail="Service · <%= service.current_phone||service.phone||service.service_type %>" data-tk2m-record-short="Service <%= String(service.current_phone||service.phone||'').slice(-4) %>"><%= service.current_phone||service.phone||service.display_name %></h1>
       <% if(service.source_phone_differs){ %><p class="muted">Historical snapshot telephone: <%= service.historical_phone %>. Current CRM number shown above.</p><% } %>
       <p class="muted"><%= service.current_display_name||service.display_name %> · <%= service.service_type %> service</p>
     </div>

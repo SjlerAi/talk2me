@@ -1,7 +1,7 @@
 <section class="page-head">
   <div>
     <span class="eyebrow">Vodacom historical source · master-linked</span>
-    <h1><%= line.account_name || [line.first_name,line.surname].filter(Boolean).join(' ') || line.msisdn_original %></h1>
+    <h1 data-tk2m-record-kind="mobile-source" data-tk2m-record-detail="Mobile source · <%= line.msisdn_original||line.msisdn_normalised||'Unknown' %>" data-tk2m-record-short="Source <%= String(line.msisdn_original||line.msisdn_normalised||'').slice(-4) %>"><%= line.account_name || [line.first_name,line.surname].filter(Boolean).join(' ') || line.msisdn_original %></h1>
     <p><strong><%= line.msisdn_original || line.msisdn_normalised %></strong> · Account <strong><%= line.account_code || '-' %></strong></p>
   </div>
   <div style="display:flex;gap:9px;flex-wrap:wrap">
