@@ -368,10 +368,12 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     attempt(backup("wrong-trigger-body",invalid),previous=first_sha,expected="dumped trigger differs",
             request=REQUEST+"-wrong-trigger-body")
     empty()
-    attempt(trigger_backup,expected="unsupported table-only dump format",request=REQUEST+"-trigger-without-plan")
+    attempt(trigger_backup,expected="prior migration plan approval absent",request=REQUEST+"-trigger-without-plan")
     empty()
     print("PASS unreviewed trigger definer/body and absent historical plan refused before import", flush=True)
     print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
+    # Remaining legacy refusal cases deliberately use the pre-plan fixture.
+    (prior / "migrations" / "plan.json").unlink()
 
     attempt(p, expected="exact backup digest", bad_hash=True, request=REQUEST + "-digest")
     empty()
