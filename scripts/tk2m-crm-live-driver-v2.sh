@@ -379,7 +379,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='55fa7d3447a21c0a455649f5bdddd796ed88cfad';
+const RECOVERY_HELPER_BLOB='d7b7865e8859c6a45916507ec4b4958004fb6fe9';
 const PLAN_HELPER_BLOB='3dff98a816e7290bfeb179fb116e9847a74f6a1a';
 function planCapability(){
  const helper=path.join(OPS,'tk2m_migration_plan.py'),s=regular(helper);
@@ -409,7 +409,7 @@ function checkRecoveryReceipt(b,m,v,priorPlanSha256=null){
   assert(r&&r.file===m.file&&r.sha256===m.sha256&&r.status==='applied'&&
    r.planSha256===m.plan_sha256&&r.descriptorSha256===m.descriptorSha256&&
    Array.isArray(r.preservationSha256)&&r.preservationSha256.length>0&&r.preservationSha256.length<=16&&r.preservationSha256.every(digestOk)&&
-   r.beforeSchemaSha256&&r.afterSchemaSha256&&Array.isArray(r.newTables),
+   r.beforeSchemaSha256&&r.afterSchemaSha256&&Array.isArray(r.newTables)&&r.beforeTriggerContext&&r.afterTriggerContext,
    'exact isolated migration rehearsal missing');
  }
  else assert(v.migration===null,'unexpected migration rehearsal');
