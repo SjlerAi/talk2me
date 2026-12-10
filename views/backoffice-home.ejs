@@ -1,82 +1,85 @@
+<link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-admin-compact.css?v=<%= encodeURIComponent(typeof assetVersion!=='undefined' ? assetVersion : appVersion) %>">
+<div class="t2m-admin-compact">
 <section class="page-head t2m-admin-preview-head">
   <div>
     <h1>Administration Centre</h1>
-    <p>One place for management and configuration. Daily tasks, messages and reminders stay on <strong>My Day</strong> and the Work launcher.</p>
+    <p>Management &amp; configuration</p>
   </div>
   <a class="btn primary" href="<%= basePath %>/workspace">← Back to My Day</a>
 </section>
 <% if(['owner','manager'].includes(currentUser.role)){ %>
-<section class="t2m-admin-qa" aria-labelledby="tk2m-qa-heading">
+<section class="t2m-admin-compact-group" aria-labelledby="tk2m-qa-heading">
   <h2 id="tk2m-qa-heading"><%= isLive ? 'Management & Review' : 'QA Administration' %></h2>
-  <div class="module-grid">
-    <a class="module-card" href="<%= basePath %>/grouped-upgrade-accounts?mode=review"><span class="module-icon">📂</span><h2>Grouped Upgrade Accounts — Staff Review</h2><p>Review flagged account lines and outstanding corrections.</p></a>
-    <a class="module-card" href="<%= basePath %>/backoffice/staff-usage/daily"><span class="module-icon">📋</span><h2>Daily Screen Usage</h2><p>Today, yesterday and 30-day staff activity, including screens with no recorded use, and CSV export.</p></a>
-    <a class="module-card" href="<%= basePath %>/backoffice/staff-usage"><span class="module-icon">📊</span><h2>Weekly Detailed Staff Audit</h2><p>Messages, tasks and chronological staff activity for the selected week.</p></a>
+  <div class="t2m-admin-compact-grid">
+    <a class="t2m-admin-compact-link" href="<%= basePath %>/grouped-upgrade-accounts?mode=review" aria-label="Grouped Upgrade Accounts — Staff Review" title="Grouped Upgrade Accounts — Staff Review"><span class="t2m-admin-compact-icon" aria-hidden="true">📂</span><span class="t2m-admin-compact-label">Upgrade Review</span></a>
+    <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff-usage/daily" aria-label="Daily Screen Usage" title="Daily Screen Usage"><span class="t2m-admin-compact-icon" aria-hidden="true">📋</span><span class="t2m-admin-compact-label">Daily Usage</span></a>
+    <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff-usage" aria-label="Weekly Detailed Staff Audit" title="Weekly Detailed Staff Audit"><span class="t2m-admin-compact-icon" aria-hidden="true">📊</span><span class="t2m-admin-compact-label">Weekly Audit</span></a>
   </div>
 </section>
 <% } %>
-<div class="t2m-admin-preview" aria-label="Administration categories">
-  <details class="t2m-admin-group" open>
-    <summary><span><strong>Staff &amp; Access</strong><small>Team members, login access and attendance</small></span><b>2 tools</b></summary>
-    <div class="module-grid">
-      <a class="module-card" href="<%= basePath %>/backoffice/staff"><span class="module-icon">👥</span><h2>Staff</h2><p>Users, roles, profiles, photos and ID documents.</p></a>
-      <a class="module-card" href="<%= basePath %>/backoffice/attendance"><span class="module-icon">🕒</span><h2>Login &amp; Attendance</h2><p>Active sessions, login/logout times, activity and hours.</p></a>
+<div class="t2m-admin-compact-groups" aria-label="Administration categories">
+  <section class="t2m-admin-compact-group" aria-label="Staff &amp; Access">
+    <h2>Staff &amp; Access</h2>
+    <div class="t2m-admin-compact-grid">
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff" aria-label="Staff" title="Staff"><span class="t2m-admin-compact-icon" aria-hidden="true">👥</span><span class="t2m-admin-compact-label">Staff</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/attendance" aria-label="Login &amp; Attendance" title="Login &amp; Attendance"><span class="t2m-admin-compact-icon" aria-hidden="true">🕒</span><span class="t2m-admin-compact-label">Attendance</span></a>
     </div>
-  </details>
+  </section>
 
-  <details class="t2m-admin-group" open>
-    <summary><span><strong>Customers &amp; CRM Data</strong><small>Customer management, upgrades, imports and reconciliation</small></span><b>Data controls</b></summary>
-    <div class="module-grid">
-      <a class="module-card" href="<%= basePath %>/data-review"><span class="module-icon">✓</span><h2>Data Review Centre</h2><p>Review customer duplicates, import discrepancies and record differences, with full decision history.</p></a>
-      <a class="module-card" href="<%= basePath %>/backoffice/clients"><span class="module-icon">🧾</span><h2><%= isLive ? 'Customers' : 'Client Administration' %></h2><p><%= isLive ? 'Open the same Customers workspace for live records, account assignments and the owner-only Master Register.' : 'Contact details, ownership, authority and line records.' %></p></a>
-      <a class="module-card" href="<%= basePath %>/upgrade-centre"><span class="module-icon">📈</span><h2>Upgrade Centre</h2><p>Upcoming and historical line upgrades.</p></a>
+  <section class="t2m-admin-compact-group" aria-label="Customers &amp; CRM Data">
+    <h2>Customers &amp; CRM Data</h2>
+    <div class="t2m-admin-compact-grid">
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/data-review" aria-label="Data Review Centre" title="Data Review Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">✓</span><span class="t2m-admin-compact-label">Data Review</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/clients" aria-label="<%= isLive ? 'Customers' : 'Client Administration' %>" title="<%= isLive ? 'Customers' : 'Client Administration' %>"><span class="t2m-admin-compact-icon" aria-hidden="true">🧾</span><span class="t2m-admin-compact-label"><%= isLive ? 'Customers' : 'Client Administration' %></span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/upgrade-centre" aria-label="Upgrade Centre" title="Upgrade Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">📈</span><span class="t2m-admin-compact-label">Upgrades</span></a>
       <% if(['owner','manager'].includes(currentUser.role)){ %>
-      <a class="module-card" href="<%= basePath %>/backoffice/account-intelligence"><span class="module-icon">📄</span><h2>Account Intelligence</h2><p>Upload monthly statements, compare the ten largest line changes, cross-check CRM services and prepare customer report drafts.</p></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/account-intelligence" aria-label="Account Intelligence" title="Account Intelligence"><span class="t2m-admin-compact-icon" aria-hidden="true">📄</span><span class="t2m-admin-compact-label">Account Intelligence</span></a>
       <% } %>
       <% if(['owner','manager','admin'].includes(currentUser.role)){ %>
-        <a class="module-card" href="<%= basePath %>/backoffice/data-import"><span class="module-icon">📥</span><h2>Data Import Centre</h2><p>Upload, preview and audit B12, Siebel and Fixed Base reports.</p></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/data-import" aria-label="Data Import Centre" title="Data Import Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">📥</span><span class="t2m-admin-compact-label">Data Imports</span></a>
       <% } %>
       <% if(['owner','manager'].includes(currentUser.role)){ %>
-        <a class="module-card" href="<%= basePath %>/backoffice/monthly-import-management<%= panelMode?'?panel=1':'' %>"><span class="module-icon">MI</span><h2>Monthly Import Management</h2><p>Imported customers, approvals and exceptions.</p></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/monthly-import-management<%= panelMode?'?panel=1':'' %>" aria-label="Monthly Import Management" title="Monthly Import Management"><span class="t2m-admin-compact-icon" aria-hidden="true">MI</span><span class="t2m-admin-compact-label">Monthly Imports</span></a>
       <% } %>
       <% if(['owner','manager','admin'].includes(currentUser.role)){ %>
-        <a class="module-card" href="<%= basePath %>/backoffice/legacy-client-claim-reconciliation<%= panelMode?'?panel=1':'' %>"><span class="module-icon">LC</span><h2><%= isLive ? 'Historical Claim Review' : 'Customer Claim Review' %></h2><p><%= isLive ? 'Read-only reconciliation of historical ownership claims. Active decisions are made in Approval Centre.' : 'Review historical claims without modifying records.' %></p></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/legacy-client-claim-reconciliation<%= panelMode?'?panel=1':'' %>" aria-label="<%= isLive ? 'Historical Claim Review' : 'Customer Claim Review' %>" title="<%= isLive ? 'Historical Claim Review' : 'Customer Claim Review' %>"><span class="t2m-admin-compact-icon" aria-hidden="true">LC</span><span class="t2m-admin-compact-label"><%= isLive ? 'Historical Claim Review' : 'Customer Claim Review' %></span></a>
       <% } %>
     </div>
-  </details>
+  </section>
 
-  <details class="t2m-admin-group">
-    <summary><span><strong>Workflows &amp; Approvals</strong><small>Team oversight, customer inquiries and approval actions</small></span><b>Open tools</b></summary>
-    <div class="module-grid">
-      <a class="module-card" href="<%= basePath %>/command-centre"><span class="module-icon">◆</span><h2>Team Command Centre</h2><p>Management view of office operations.</p></a>
-      <a class="module-card" href="<%= basePath %>/approvals"><span class="module-icon">✓</span><h2>Approval Centre</h2><p>Review management decisions requiring approval.</p></a>
-      <a class="module-card" href="<%= basePath %>/tasks?view=all"><span class="module-icon">📣</span><h2>Team Task Oversight</h2><p>Manage delegated tasks and follow-ups; daily messaging stays in Work.</p></a>
-      <a class="module-card" href="<%= basePath %>/work-centre"><span class="module-icon">⏰</span><h2>Work Centre</h2><p>Overdue, due-today and unassigned customer work.</p></a>
-      <a class="module-card" href="<%= basePath %>/backoffice/inquiries"><span class="module-icon">🗂️</span><h2>Inquiries</h2><p>Customer follow-ups, categories and workflow status.</p></a>
+  <section class="t2m-admin-compact-group" aria-label="Workflows &amp; Approvals">
+    <h2>Workflows &amp; Approvals</h2>
+    <div class="t2m-admin-compact-grid">
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/command-centre" aria-label="Team Command Centre" title="Team Command Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">◆</span><span class="t2m-admin-compact-label">Command Centre</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/approvals" aria-label="Approval Centre" title="Approval Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">✓</span><span class="t2m-admin-compact-label">Approvals</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/tasks?view=all" aria-label="Team Task Oversight" title="Team Task Oversight"><span class="t2m-admin-compact-icon" aria-hidden="true">📣</span><span class="t2m-admin-compact-label">Team Tasks</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/work-centre" aria-label="Work Centre" title="Work Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">⏰</span><span class="t2m-admin-compact-label">Work Centre</span></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/inquiries" aria-label="Inquiries" title="Inquiries"><span class="t2m-admin-compact-icon" aria-hidden="true">🗂️</span><span class="t2m-admin-compact-label">Inquiries</span></a>
     </div>
-  </details>
+  </section>
 
-  <details class="t2m-admin-group">
-    <summary><span><strong>Reports &amp; Performance</strong><small>Office intelligence, daily activity and business reports</small></span><b>View reports</b></summary>
-    <div class="module-grid">
+  <section class="t2m-admin-compact-group" aria-label="Reports &amp; Performance">
+    <h2>Reports &amp; Performance</h2>
+    <div class="t2m-admin-compact-grid">
       <% if(['owner','manager'].includes(currentUser.role)){ %>
-        <a class="module-card" href="<%= basePath %>/office-intelligence"><span class="module-icon">🧠</span><h2>Office Intelligence</h2><p>Monitor office performance and review CRM activity.</p></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/office-intelligence" aria-label="Office Intelligence" title="Office Intelligence"><span class="t2m-admin-compact-icon" aria-hidden="true">🧠</span><span class="t2m-admin-compact-label">Office Intelligence</span></a>
       <% } %>
-      <a class="module-card" href="<%= basePath %>/backoffice/reports/new-contacts"><span class="module-icon">📊</span><h2>Reports</h2><p>Walk-ins, staff activity and customer history.</p></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/reports/new-contacts" aria-label="Reports" title="Reports"><span class="t2m-admin-compact-icon" aria-hidden="true">📊</span><span class="t2m-admin-compact-label">Reports</span></a>
     </div>
-  </details>
+  </section>
 
   <% if(['owner','admin'].includes(currentUser.role)){ %>
-  <details class="t2m-admin-group">
-    <summary><span><strong>System &amp; Communication</strong><small>Launcher settings and controlled customer communication</small></span><b>Configure</b></summary>
-    <div class="module-grid">
+  <section class="t2m-admin-compact-group" aria-label="System &amp; Communication">
+    <h2>System &amp; Communication</h2>
+    <div class="t2m-admin-compact-grid">
       <% if(currentUser.role==='owner'){ %>
-        <a class="module-card" href="<%= basePath %>/backoffice/office-tools"><span class="module-icon">📝</span><h2>Office Email, Word &amp; Excel</h2><p>Prepare and send verified email, generate Word documents and Excel workbooks, and download private files.</p></a>
-        <a class="module-card" href="https://zippy.tk2m.co.za/" target="_blank" rel="noopener noreferrer"><span class="module-icon">🐾</span><h2>Zippy Assistant</h2><p>Open the TK2M Zippy voice and text assistant for diary, reminders, CRM queries and owner-approved actions.</p></a>
-        <a class="module-card" href="<%= basePath %>/backoffice/contact-lists"><span class="module-icon">✉️</span><h2>Contact Lists &amp; Communication</h2><p>Prepare approved customer lists, exports and communications.</p></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/office-tools" aria-label="Office Email, Word &amp; Excel" title="Office Email, Word &amp; Excel"><span class="t2m-admin-compact-icon" aria-hidden="true">📝</span><span class="t2m-admin-compact-label">Office Tools</span></a>
+        <a class="t2m-admin-compact-link" href="https://zippy.tk2m.co.za/" target="_blank" rel="noopener noreferrer" aria-label="Zippy Assistant" title="Zippy Assistant"><span class="t2m-admin-compact-icon" aria-hidden="true">🐾</span><span class="t2m-admin-compact-label">Zippy</span></a>
+        <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/contact-lists" aria-label="Contact Lists &amp; Communication" title="Contact Lists &amp; Communication"><span class="t2m-admin-compact-icon" aria-hidden="true">✉️</span><span class="t2m-admin-compact-label">Contact Lists</span></a>
       <% } %>
-      <a class="module-card" href="<%= basePath %>/backoffice/os-launchers"><span class="module-icon">⚙️</span><h2>Workstation Launchers</h2><p>Manage daily application names, icons and secure links.</p></a>
+      <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/os-launchers" aria-label="Workstation Launchers" title="Workstation Launchers"><span class="t2m-admin-compact-icon" aria-hidden="true">⚙️</span><span class="t2m-admin-compact-label">Launchers</span></a>
     </div>
-  </details>
+  </section>
   <% } %>
+</div>
 </div>
