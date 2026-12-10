@@ -164,3 +164,27 @@ assert.match(oldBackoffice,/requireAuth, requireOwnerRole/);
 assert.match(oldBackoffice,/res\.redirect\(302,/);
 assert.doesNotMatch(oldBackoffice,/res\.render\('backoffice'/);
 console.log('TK2M_CUSTOMER_WINDOWS_AND_RETIRED_BOOKMARK_PASS');
+
+const {entryTarget,tk2mOsEntry}=require('../src/middleware/tk2m-os-entry');
+assert.equal(entryTarget('/customers/123/360?panel=1'),'/customers/123/360');
+assert.equal(entryTarget('/clients/assignment-centre?view=mine&q=QA&panel=1'),'/clients/assignment-centre?view=mine&q=QA');
+assert.equal(entryTarget('/master-register/service/qa%3A1'),'/master-register/service/qa%3A1');
+assert.equal(entryTarget('/talk2me/customers/123/360','/talk2me'),'/talk2me/customers/123/360');
+for(const target of ['//evil.invalid/customers/123/360','https://evil.invalid/approvals','/workspace','/customers/123/details','/api/health','/master-register/service/qa%2F1','/customers/123/360/extra','/backoffice-old','/public/js/os-v6.js']){
+ assert.equal(entryTarget(target),null,target);
+}
+function entryFixture({method='GET',dest='document',isLive=true,user={role:'owner'},url='/customers/123/360',panel,accept='text/html'}={}){
+ let next=0,redirect;
+ const req={method,originalUrl:url,query:{panel},session:{user},get:key=>key==='sec-fetch-dest'?dest:accept};
+ const res={locals:{isLive,basePath:''},set(){},redirect(status,location){redirect={status,location};}};
+ tk2mOsEntry(req,res,()=>next++);
+ return {next,redirect};
+}
+assert.equal(entryFixture().redirect.location,'/workspace?open=%2Fcustomers%2F123%2F360');
+assert.equal(entryFixture({dest:'iframe'}).redirect.location,'/customers/123/360?panel=1');
+assert.equal(entryFixture({dest:'iframe',panel:'1',url:'/customers/123/360?panel=1'}).next,1);
+assert.equal(entryFixture({panel:'1',url:'/customers/123/360?panel=1'}).redirect.location,'/workspace?open=%2Fcustomers%2F123%2F360');
+for(const fixture of [{method:'POST'},{dest:'empty'},{isLive:false},{user:null},{accept:'application/json'},{url:'/api/health'},{url:'/customers/123/details'}])assert.equal(entryFixture(fixture).next,1);
+assert.match(read('server.js'),/if \(CRM_LIVE_MODE\) app\.use\(require\('\.\/src\/middleware\/tk2m-os-entry'\)\.tk2mOsEntry\)/);
+assert.match(client,/location\.pathname === basePath \+ '\/workspace'/);
+console.log('TK2M_SCOPED_OS_ENTRY_PASS');

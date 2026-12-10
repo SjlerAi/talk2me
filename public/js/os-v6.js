@@ -713,4 +713,16 @@
     windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, refresh, sidebarState,
     setExternalWindowCount(count) { sidebarState.updateWindowCounts({ external: count }); }
   };
+  // Approved old bookmarks and new-tab links return to the official OS,
+  // not to a second standalone CRM layout. Only audited destinations open.
+  if (config.isLive && location.pathname === basePath + '/workspace') {
+    const entry = new URL(location.href);
+    const target = entry.searchParams.get('open');
+    if (target) {
+      entry.searchParams.delete('open');
+      history.replaceState(history.state, '', entry.pathname + entry.search + entry.hash);
+      const options = canonicalRouteOptions(target);
+      if (options) windows.open(options);
+    }
+  }
 })();

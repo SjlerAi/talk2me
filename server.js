@@ -222,6 +222,8 @@ if (CRM_LIVE_MODE) {
 // Keep the independent test CRM safe when the temporary hosting password is removed.
 const tk2mStaffLogin = require('./src/middleware/tk2m-staging-login');
 app.use(tk2mStaffLogin.protectPrivateRoutes);
+// Audited bookmarks and top-level customer links enter the one live OS.
+if (CRM_LIVE_MODE) app.use(require('./src/middleware/tk2m-os-entry').tk2mOsEntry);
 
 function registerPwaRoute(route, handler) {
   app.get(route, handler);

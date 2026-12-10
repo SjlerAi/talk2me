@@ -1121,3 +1121,9 @@ body.command-body .mim-hero p a { color:#dbeafe !important; text-decoration:unde
 .tk2m-customer-navigation .tk2m-customer-nav-item.is-active small{color:#f1f6fb}
 .tk2m-customer-navigation a.tk2m-customer-nav-item:hover{background:#eaf3fa}
 .tk2m-customer-navigation a.tk2m-customer-nav-item:focus-visible{outline:3px solid #f0a133;outline-offset:2px}
+
+/* Keep every existing OS window reachable without expanding the taskbar. */
+#talk2me-os .t2m-os-taskbar{min-width:0;overflow:hidden}
+#talk2me-os .t2m-os-taskbar-items{flex:1 1 auto;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+#talk2me-os .t2m-os-taskbar-item{flex:0 0 auto;max-width:190px;min-width:0}
+#talk2me-os .t2m-os-taskbar-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
