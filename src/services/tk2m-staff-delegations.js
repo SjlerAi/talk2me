@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'attendance.report',label:'Login & Attendance — all staff session hours, login history and CSV (including device details)',group:'Staff & team work',path:'/backoffice/attendance',icon:'◷',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'tasks.review',label:'Team Tasks — oversee all active work and accept or return completed tasks',group:'Staff & team work',path:'/tasks?view=all',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'claims.history',label:'Historical Claim Review — view and export',group:'Customers & assignments',path:'/backoffice/legacy-client-claim-reconciliation',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'reviews.decide',label:'Data Review Centre — review all cases and record non-destructive decisions',group:'Data & verification',path:'/data-review',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'register.read',label:'Master Customer Register — all accounts, services and upgrade holds (view only)',group:'Data & verification',path:'/master-register',icon:'C',baseline:Object.freeze(['owner','manager'])}),
@@ -25,7 +27,7 @@ const PROTECTED = Object.freeze([
 ]);
 const PENDING = Object.freeze([
   'Customer edits and general account assignments','Optional Excel delivery and supplier reconciliation',
-  'Merge Planner proposal storage and independent approval','Imports and reconciliation','Team task and attendance administration',
+  'Merge Planner proposal storage and independent approval','Imports and reconciliation','Other task administration and attendance settings',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));
