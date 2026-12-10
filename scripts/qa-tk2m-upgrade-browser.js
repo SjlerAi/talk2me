@@ -1767,7 +1767,7 @@ async function run(){
   const campaignCaps=['campaign.report','campaign.allocate'];
   const setCampaign=async keys=>{const f=await openGrant();for(const cap of campaignCaps)await f.form.locator('input[value="'+cap+'"]').setChecked(keys.includes(cap));await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
   const campaignReportPath='/black-friday?view=team&staff=20',campaignAllocatePath='/black-friday?view=allocation&staff=20&pool=own';
-  const campaignPost=form=>staff.c.request.post(base+'/black-friday/dispatch-bulk',{form,maxRedirects:0});
+  const campaignPost=form=>staff.c.request.post(base+'/black-friday/dispatch-bulk',{data:new URLSearchParams(Object.entries(form).flatMap(([k,v])=>Array.isArray(v)?v.map(x=>[k,String(x)]):[[k,String(v)]])).toString(),headers:{'Content-Type':'application/x-www-form-urlencoded'},maxRedirects:0});
   assert.equal(await code(staff.c,base+campaignReportPath),403);
   await setCampaign(['campaign.report']);await goto(staff.p,campaignReportPath);await has(staff.p,'Synthetic verified campaign line');
   assert.equal(await staff.p.locator('#bfc-bulk,.bfc-pick').count(),0);assert.equal(await code(staff.c,base+campaignAllocatePath),403);
@@ -1783,6 +1783,13 @@ async function run(){
   await db.query("UPDATE clients SET package_name='Synthetic newer evidence',client_name='Synthetic changed campaign line' WHERE id=1971");
   assert.equal((await campaignPost(allocation)).status(),409);
   assert.equal(await count("SELECT COUNT(*) n FROM bf26_actions WHERE contact_id IN (1970,1971)"),0);
+  await goto(staff.p,campaignAllocatePath);
+  const heldCampaign={...await campaignForm.evaluate(f=>Object.fromEntries(new FormData(f))),contacts:'1971',due_at:today+'T15:00',note:allocation.note,confirm_verified:'yes'};
+  await db.query('CREATE OR REPLACE VIEW crm_v_master_actionable_upgrades AS SELECT * FROM crm_v_master_clients WHERE is_active=1 AND next_upgrade_date IS NOT NULL AND id<>1971');
+  assert.equal((await campaignPost(heldCampaign)).status(),409);
+  assert.equal(await count('SELECT COUNT(*) n FROM bf26_actions WHERE contact_id=1971'),0);
+  await goto(staff.p,campaignAllocatePath);assert.equal(await staff.p.locator('.bfc-pick').count(),1);
+  await db.query('CREATE OR REPLACE VIEW crm_v_master_actionable_upgrades AS SELECT * FROM crm_v_master_clients WHERE is_active=1 AND next_upgrade_date IS NOT NULL');
   await goto(staff.p,campaignAllocatePath);
   const staleCampaign={...await campaignForm.evaluate(f=>Object.fromEntries(new FormData(f))),contacts:'1970',due_at:today+'T15:00',note:allocation.note,confirm_verified:'yes'};
   await setCampaign([]);assert.equal((await campaignPost(staleCampaign)).status(),403);

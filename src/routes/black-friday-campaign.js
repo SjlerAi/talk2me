@@ -52,7 +52,7 @@ router.get('/black-friday',requireAuth,async(req,res,next)=>{
         row.outstanding=row.outstanding.map(item=>({kind:item.kind,detail:'Existing CRM work — use the separately authorised tool',due_date:null}));
         if(delegatedMode==='team')row.can_select_for_dispatch=false;
       }
-      if(delegatedMode==='allocation'&&batch&&selectedStaffId)delegatedCampaignToken=delegatedAllocation.prepare(req,batch,page,selectedStaffId);
+      if(delegatedMode==='allocation'&&batch&&selectedStaffId)delegatedCampaignToken=await delegatedAllocation.prepare(req,batch,page,selectedStaffId);
       res.set('Cache-Control','private,no-store');
     }
     return res.render('black-friday-campaign',{

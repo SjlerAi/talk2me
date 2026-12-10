@@ -20,9 +20,12 @@ function candidate(row,staff){
  const c=row.crm;
  return Boolean(row.can_select_for_dispatch&&row.match_status==='matched'&&c&&id(c.account_id)&&key(c.account_number)&&c.line_status==='active'&&c.lifecycle_status==='client'&&phone(c.cell_number_normalised||c.cell_number)===phone(row.msisdn)&&phone(row.msisdn)&&Number(row.source_row_count)===1&&row.source_lines.length===1&&phone(row.source_lines[0].msisdn)===phone(row.msisdn)&&dueLabel(row.source_lines[0].upgrade_label)&&dateValue(row.source_lines[0].eligible_at)===dateValue(row.eligible_at)&&dueLabel(row.source_upgrade_label)&&dateValue(row.eligible_at)&&dateValue(row.eligible_at)<=businessDate()&&dateValue(c.next_upgrade_date)&&dateValue(c.next_upgrade_date)<=businessDate()&&!row.owner.review&&id(row.owner.staff_id)===id(staff));
 }
-function prepare(req,batch,page,staff){
- const eligible={};
- for(const row of page.rows){row.can_select_for_dispatch=candidate(row,staff);if(row.can_select_for_dispatch)eligible[id(row.id)]=seal(row,row.crm,row.source_lines,staff);}
+async function prepare(req,batch,page,staff){
+ const eligible={},possible=page.rows.filter(row=>candidate(row,staff));
+ const clientIds=[...new Set(possible.map(row=>id(row.crm.id)))];
+ const [actionable]=clientIds.length?await db.execute('SELECT id,COUNT(*) n FROM crm_v_master_actionable_upgrades WHERE id IN ('+clientIds.map(()=>'?').join(',')+') GROUP BY id',clientIds):[[]];
+ const approved=new Set(actionable.filter(row=>Number(row.n)===1).map(row=>id(row.id)));
+ for(const row of page.rows){row.can_select_for_dispatch=candidate(row,staff)&&approved.has(id(row.crm.id));if(row.can_select_for_dispatch)eligible[id(row.id)]=seal(row,row.crm,row.source_lines,staff);}
  const token=crypto.randomBytes(32).toString('hex');
  req.session.campaignDelegatedPreview={token,actor:id(req.session.user.id),staff:id(staff),batch:id(batch.id),expires:Date.now()+10*60*1000,eligible};
  return token;
@@ -60,6 +63,8 @@ async function dispatch(req,res){
      if(candidates.length!==1)throw fail(409,'A selected number no longer uniquely identifies an existing CRM line.');
      const c=candidates[0];
      if(id(c.id)!==id(row.matched_client_id)||Number(c.is_active)!==1||c.lifecycle_status!=='client'||c.line_status!=='active'||c.cancellation_date||phone(c.cell_number_normalised||c.cell_number)!==canonical||!id(c.account_id)||!dateValue(c.next_upgrade_date)||dateValue(c.next_upgrade_date)>businessDate())throw fail(409,'The selected mobile contract is no longer a verified current due line.');
+     const [actionable]=await conn.execute('SELECT id FROM crm_v_master_actionable_upgrades WHERE id=? FOR UPDATE',[c.id]);
+     if(actionable.length!==1)throw fail(409,'The selected line is not actionable in the master upgrade register. No tasks were created.');
      const [[a]]=await conn.execute('SELECT * FROM customer_accounts WHERE id=? FOR UPDATE',[c.account_id]);
      const account=key(a?.account_number);
      if(!a||a.account_status!=='active'||!account||key(c.account_number)!==account)throw fail(409,'The selected CRM account is not independently established.');
