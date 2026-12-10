@@ -23,7 +23,8 @@ function privateFile(p,mode){
   return st;
 }
 function parsePlanMode(args,env){
-  const flags=['only','sha256','plan-sha256','request','control-commit','release-sha'];
+  const preflightOnly=args.includes('--preflight-only=true');
+  const flags=['only','sha256','plan-sha256','request','control-commit','release-sha',...(preflightOnly?['preflight-only']:[])];
   const values={};
   for(const a of args){
     const m=a.match(/^--([a-z0-9-]+)=(.+)$/);
@@ -39,7 +40,7 @@ function parsePlanMode(args,env){
     env.DB_USER==='talk_crmstg'&&env.APP_URL==='https://crm.tk2m.co.za'&&
     ['automatic','manual'].includes(env.TK2M_INVOKE_ROUTE),'approved production identity/route required');
   return {kind:'reviewedPlan',file:values.only,expectedSha:values.sha256,planSha:values['plan-sha256'],
-    request:values.request,controlCommit:values['control-commit'],releaseSha:values['release-sha']};
+    request:values.request,controlCommit:values['control-commit'],releaseSha:values['release-sha'],preflightOnly};
 }
 async function runReviewedMigration(db,mode){
   const root=path.resolve(__dirname,'..'),dir=path.join(OPS,'release-journals-v2',mode.request);
@@ -66,7 +67,8 @@ async function runReviewedMigration(db,mode){
     const jpath=path.join(dir,'journal.json');privateFile(jpath,0o600);
     const j=JSON.parse(fs.readFileSync(jpath,'utf8')),p=j.plan?.migration,r=j.recovery;
     need(j.kind==='release'&&j.state==='PREPARING'&&j.request===mode.request&&j.sha===mode.releaseSha&&
-      j.migrationStarted===true&&j.migrationVerified!==true&&j.plan.controlCommit===mode.controlCommit&&
+      (mode.preflightOnly?j.migrationStarted!==true:j.migrationStarted===true)&&
+      j.migrationVerified!==true&&j.plan.controlCommit===mode.controlCommit&&
       p?.file===mode.file&&p.sha256===mode.expectedSha&&p.plan_sha256===mode.planSha&&
       r?.request===mode.request&&r.release===mode.releaseSha&&r.cleaned===true&&
       r.rowCountsVerified===true&&r.viewsVerified===true&&r.triggersVerified===true&&
@@ -75,6 +77,12 @@ async function runReviewedMigration(db,mode){
       r.backup===j.backup?.name&&r.sha256===j.backup?.sha256&&r.size===j.backup?.size&&
       r.priorPlanSha256===j.plan.priorPlanSha256,
       'durable exact recovery rehearsal required');
+    if(!mode.preflightOnly){
+      const pre=j.migrationPreflight;
+      need(pre?.status==='preflight_verified'&&pre.migration===mode.file&&pre.checksum===mode.expectedSha&&
+        pre.planSha256===mode.planSha&&pre.descriptorSha256===p.descriptorSha256,
+        'durable exact source preflight required');
+    }
     const current=JSON.stringify(r.migration);
     need(exactRecovery===null||exactRecovery===current,'recovery receipt changed');
     exactRecovery=current;
@@ -88,6 +96,13 @@ async function runReviewedMigration(db,mode){
   need(raw.startsWith(prefix)&&!raw.includes('\n'),'reviewed plan descriptor missing');
   const plan=JSON.parse(raw.slice(prefix.length));
   const filename=path.join(dir,'source-migration.jsonl');
+  if(mode.preflightOnly){
+    need(!fs.existsSync(filename),'prior source migration intent exists');
+    return await applyReviewedPlan(db,plan,{schema:'talk_crm_stage',user:'talk_crmstg',allowExistingScopedAll:true},
+      {expectedFile:mode.file,expectedSha:mode.expectedSha,expectedPlanSha:mode.planSha,
+        expectedRecovery:JSON.parse(exactRecovery),guard,preflightOnly:true,
+        record:()=>{throw new Error('preflight must not record migration intent')}});
+  }
   const fd=fs.openSync(filename,'wx',0o600);
   const parent=fs.openSync(dir,'r');try{fs.fsyncSync(parent)}finally{fs.closeSync(parent)}
   const record=(stage,fields)=>{
