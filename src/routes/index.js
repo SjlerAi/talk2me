@@ -1697,11 +1697,11 @@ async function loadAttendance(req){
   return {filters,rows,summary,staff};
 }
 
-router.get('/backoffice/attendance',requireAuth,requireRole('owner','manager'),async(req,res,next)=>{
+router.get('/backoffice/attendance',requireAuth,staffDelegation.guard('attendance.report',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
   try{res.render('attendance',{title:'Login & Attendance',...(await loadAttendance(req))});}catch(e){next(e)}
 });
 
-router.get('/backoffice/attendance.csv',requireAuth,requireRole('owner','manager'),async(req,res,next)=>{
+router.get('/backoffice/attendance.csv',requireAuth,staffDelegation.guard('attendance.report',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
   try{
     const {rows}=await loadAttendance(req);const csvCell=v=>`"${String(v??'').replace(/"/g,'""')}"`;
     const lines=[['Staff','Role','Login','Last activity','Logout','Status','Logout reason','Duration minutes','IP address','Browser / device'].map(csvCell).join(',')];
