@@ -218,6 +218,11 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-plan-source.js
+      - name: Prove committed 042 Merge Planner proposal workflow
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-merge-planner-mariadb.js
       - name: Run real MariaDB identity correction and rollback tests
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
