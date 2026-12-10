@@ -170,7 +170,7 @@
       <% if(data.options.staffFilter && data.options.staffFilter!=='unassigned'){ const person=data.staff.find(s=>String(s.id)===String(data.options.staffFilter)); %>
         <p><%= person?.full_name||'This staff member' %> has <strong><%= Number(data.staffCounts[data.options.staffFilter]||0) %></strong> customers in the overall campaign. The CRM match or campaign-stage filter may be narrowing the result.</p>
       <% } %>
-      <a class="btn btn-light" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=<%= data.options.pool||'own' %><%= extraQuery %><%= panelMode?'&panel=1':'' %>">Clear filters for <%= selectedStaff.full_name %></a>
+      <% if(selectedStaff){ %><a class="btn btn-light" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=<%= data.options.pool||'own' %><%= extraQuery %><%= panelMode?'&panel=1':'' %>">Clear filters for <%= selectedStaff.full_name %></a><% }else{ %><a class="btn btn-light" href="<%= basePath %>/black-friday">Clear filters</a><% } %>
     </div><% } %>
     <% data.rows.forEach(row=>{ %>
       <article class="contact">
@@ -180,6 +180,7 @@
               <label class="check" style="display:inline-flex;flex-direction:row;align-items:center;margin-bottom:6px">
                 <input class="bfc-pick" type="checkbox" name="contacts" form="bfc-bulk" value="<%= row.id %>"> Send follow-up to <%= selectedStaff.full_name %>
               </label>
+            <% }else if(extra==='team'&&!row.task_id&&row.ready){ %><span class="pill ok">Ready for existing owner — read only</span>
             <% }else if(manager&&!row.task_id){ %>
               <span class="pill warning"><%= !row.is_due?'Not marked Due / verify eligibility':row.review_flags?'Review multiple source lines':row.outstanding.length?'Existing CRM work to review':'Customer matching or ownership needs review' %></span>
             <% } %>

@@ -47,7 +47,7 @@ async function read(req,res,id){
    const [staff]=coordinate?await conn.query("SELECT id,full_name FROM staff_users WHERE role<>'owner' AND is_active=1 AND deleted_at IS NULL ORDER BY full_name,id"):[[]];
    const [notes]=await conn.execute('SELECT n.note,n.created_at,s.full_name staff_member FROM inquiry_notes n LEFT JOIN staff_users s ON s.id=n.staff_id WHERE n.inquiry_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100',[state.row.id]);
    // The owner's private note and its metadata are not returned to the template.
-   const row=state.row,inquiry={id:row.id,client_name:row.client_name,cell_number:row.cell_number,query_text:row.query_text,action_taken:row.action_taken,result_found:row.result_found,status:row.status,priority:row.priority,category_id:row.category_id,assigned_staff_id:row.assigned_staff_id,follow_up_at:row.responsibility_due,responsible_name:state.person?.full_name||'Unassigned'};
+   const row=state.row,inquiry={responsible_staff_id:positive(row.assigned_staff_id||row.staff_id),id:row.id,client_name:row.client_name,cell_number:row.cell_number,query_text:row.query_text,action_taken:row.action_taken,result_found:row.result_found,status:row.status,priority:row.priority,category_id:row.category_id,assigned_staff_id:row.assigned_staff_id,follow_up_at:row.responsibility_due,responsible_name:state.person?.full_name||'Unassigned'};
    return {inquiry,coordinate,resolve,categories,staff,notes,csrf:token(req),revision:state.revision};
  }finally{try{await conn.rollback();}finally{conn.release();}}
 }
@@ -72,6 +72,7 @@ async function save(req,res,id){
      if(category){const [[categoryRow]]=await conn.execute('SELECT id,is_active FROM inquiry_categories WHERE id=? FOR UPDATE',[category]);if(!categoryRow||Number(categoryRow.is_active)!==1)throw fail(409,'The selected inquiry category is no longer active.');}
      const recipient=positive(body.assigned_staff_id);
      if(!recipient)throw fail(400,'Choose an active non-owner staff member to be responsible.');
+     if(recipient===positive(req.session.user.id)&&recipient!==positive(row.assigned_staff_id||row.staff_id))throw fail(403,'This responsibility cannot assign another employee’s inquiry to yourself. Request independent allocation.');
      const [[target]]=await conn.execute('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[recipient]);
      if(!target||target.role==='owner'||Number(target.is_active)!==1||target.deleted_at)throw fail(409,'Choose an active non-owner staff member.');
      payload={category_id:category,priority:body.priority,status:body.status,follow_up_at:localDate(body.follow_up_at),assigned_staff_id:recipient};

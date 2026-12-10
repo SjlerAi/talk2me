@@ -14,11 +14,11 @@ const dueLabel=v=>String(v??'').trim().toLowerCase()==='due';
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const dateValue=v=>campaign.date(v)||null;
 function seal(row,client,source,staff){
- return crypto.createHash('sha256').update(JSON.stringify([id(row.id),id(row.batch_id),row.msisdn,row.source_name||null,row.source_email||null,dateValue(row.eligible_at),row.source_upgrade_label,Number(row.source_row_count),row.review_flags||null,row.match_status,id(row.matched_client_id),id(client.id),id(client.account_id),key(client.account_number),phone(client.cell_number_normalised||client.cell_number),client.client_name,client.line_status,client.lifecycle_status,dateValue(client.next_upgrade_date),source,id(staff)])).digest('hex');
+ return crypto.createHash('sha256').update(JSON.stringify([id(row.id),id(row.batch_id),row.msisdn,row.source_name||null,row.source_email||null,dateValue(row.eligible_at),row.source_upgrade_label,Number(row.source_row_count),row.review_flags||null,row.match_status,id(row.matched_client_id),id(client.id),id(client.account_id),key(client.account_number),phone(client.cell_number_normalised||client.cell_number),client.client_name,client.package_name||null,client.handset||null,client.account_authority_status||null,client.line_status,client.lifecycle_status,dateValue(client.next_upgrade_date),source,id(staff)])).digest('hex');
 }
 function candidate(row,staff){
  const c=row.crm;
- return Boolean(row.can_select_for_dispatch&&row.match_status==='matched'&&c&&id(c.account_id)&&key(c.account_number)&&c.line_status==='active'&&c.lifecycle_status==='client'&&phone(c.cell_number_normalised||c.cell_number)===phone(row.msisdn)&&phone(row.msisdn)&&Number(row.source_row_count)===1&&row.source_lines.length===1&&phone(row.source_lines[0].msisdn)===phone(row.msisdn)&&dueLabel(row.source_lines[0].upgrade_label)&&dueLabel(row.source_upgrade_label)&&dateValue(row.eligible_at)&&dateValue(row.eligible_at)<=businessDate()&&dateValue(c.next_upgrade_date)&&dateValue(c.next_upgrade_date)<=businessDate()&&!row.owner.review&&id(row.owner.staff_id)===id(staff));
+ return Boolean(row.can_select_for_dispatch&&row.match_status==='matched'&&c&&id(c.account_id)&&key(c.account_number)&&c.line_status==='active'&&c.lifecycle_status==='client'&&phone(c.cell_number_normalised||c.cell_number)===phone(row.msisdn)&&phone(row.msisdn)&&Number(row.source_row_count)===1&&row.source_lines.length===1&&phone(row.source_lines[0].msisdn)===phone(row.msisdn)&&dueLabel(row.source_lines[0].upgrade_label)&&dateValue(row.source_lines[0].eligible_at)===dateValue(row.eligible_at)&&dueLabel(row.source_upgrade_label)&&dateValue(row.eligible_at)&&dateValue(row.eligible_at)<=businessDate()&&dateValue(c.next_upgrade_date)&&dateValue(c.next_upgrade_date)<=businessDate()&&!row.owner.review&&id(row.owner.staff_id)===id(staff));
 }
 function prepare(req,batch,page,staff){
  const eligible={};
@@ -48,6 +48,7 @@ async function dispatch(req,res){
    if(!recipient||recipient.role==='owner'||Number(recipient.is_active)!==1||recipient.deleted_at)throw fail(409,'The existing staff owner is no longer eligible.');
    const [[current]]=await conn.execute('SELECT batch_id FROM bf26_current WHERE id=1 FOR UPDATE');
    if(!current||id(current.batch_id)!==pending.batch)throw fail(409,'The current campaign changed; reopen the calling list.');
+   const [[latestGrouped]]=await conn.execute('SELECT id FROM ga26_batches ORDER BY id DESC LIMIT 1 FOR UPDATE');
    const applied=[];
    for(const contactId of [...ids].sort((a,b)=>a-b)){
      const [[row]]=await conn.execute('SELECT * FROM bf26_contacts WHERE id=? AND batch_id=? FOR UPDATE',[contactId,pending.batch]);
@@ -68,11 +69,11 @@ async function dispatch(req,res){
      const [assignments]=await conn.execute("SELECT assigned_staff_id FROM client_assignments WHERE is_active=1 AND (client_id IN ("+clientIds.map(()=>'?').join(',')+") OR UPPER(REPLACE(TRIM(account_number),' ',''))=?) FOR UPDATE",[...clientIds,account]);
      const owners=new Set([a.assigned_staff_id,...assignments.map(x=>x.assigned_staff_id)].map(id).filter(Boolean));
      if(owners.size!==1||!owners.has(staff))throw fail(409,'The selected customer does not belong uniquely to the chosen staff member.');
-     const [groups]=await conn.execute("SELECT l.review_required,l.service_type,g.account_number,g.crm_account_id FROM ga26_lines l JOIN ga26_accounts g ON g.id=l.ga_account_id WHERE l.batch_id=(SELECT MAX(id) FROM ga26_batches) AND l.phone IN (?,?,?) FOR UPDATE",aliases);
+     const [groups]=await conn.execute("SELECT l.review_required,l.service_type,g.account_number,g.crm_account_id FROM ga26_lines l JOIN ga26_accounts g ON g.id=l.ga_account_id WHERE l.batch_id=? AND l.phone IN (?,?,?) FOR UPDATE",[latestGrouped?.id||0,...aliases]);
      if(groups.length>1||groups.some(g=>Number(g.review_required)!==0||g.service_type!=='mobile'||id(g.crm_account_id)!==id(a.id)||key(g.account_number)!==account))throw fail(409,'Grouped telephone evidence is unresolved or conflicting.');
      const [sourceRows]=await conn.execute('SELECT source_payload FROM bf26_lines WHERE contact_id=? ORDER BY source_excel_row FOR UPDATE',[contactId]);
      let source;try{source=sourceRows.map(s=>JSON.parse(s.source_payload));}catch{throw fail(409,'The original campaign source evidence is invalid.');}
-     if(source.length!==1||phone(source[0].msisdn)!==canonical||!dueLabel(source[0].upgrade_label)||!same(pending.eligible[contactId],seal(row,c,source,staff)))throw fail(409,'The selected source or CRM evidence changed. Reopen the calling list.');
+     if(source.length!==1||phone(source[0].msisdn)!==canonical||!dueLabel(source[0].upgrade_label)||dateValue(source[0].eligible_at)!==dateValue(row.eligible_at)||!same(pending.eligible[contactId],seal(row,c,source,staff)))throw fail(409,'The selected source or CRM evidence changed. Reopen the calling list.');
      for(const sql of [
        "SELECT id FROM staff_tasks WHERE related_client_id=? AND type='task' AND status IN ('unread','seen','in_progress') FOR UPDATE",
        "SELECT id FROM customer_followups WHERE client_id=? AND status='open' FOR UPDATE",

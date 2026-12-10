@@ -1722,6 +1722,7 @@ async function run(){
   assert.equal((await postInquiry({...coord,owner_note:'overwrite'})).status(),403);
   assert.equal((await postInquiry({...coord,status:'resolved'})).status(),403);
   assert.equal((await postInquiry({...coord,assigned_staff_id:'1'})).status(),409);
+  assert.equal((await postInquiry({...coord,assigned_staff_id:'10'})).status(),403);
   assert.equal((await postInquiry({...coord,category_id:'1952'})).status(),409);
   await db.query("UPDATE inquiries SET action_taken='Synthetic current change' WHERE id=1951");
   assert.equal((await postInquiry(coord)).status(),409);
@@ -1760,7 +1761,7 @@ async function run(){
     INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(1970,'QA-CAMPAIGN',20,1),(1971,'QA-CAMPAIGN',20,1);
     INSERT INTO bf26_batches VALUES(1970,'QA original campaign.xlsx',2,2,2,NOW());
     INSERT INTO bf26_current(id,batch_id) VALUES(1,1970);
-    INSERT INTO bf26_contacts(id,batch_id,msisdn,source_name,eligible_at,source_upgrade_label,source_row_count,match_status,matched_client_id) VALUES(1970,1970,'0700001970','Synthetic verified campaign line',DATE_SUB(CURRENT_DATE(),INTERVAL 1 DAY),'Due',1,'matched',1970),(1971,1970,'0700001971','Synthetic second campaign line',DATE_SUB(CURRENT_DATE(),INTERVAL 1 DAY),'Due',1,'matched',1971);
+    INSERT INTO bf26_contacts(id,batch_id,msisdn,source_name,eligible_at,source_upgrade_label,source_row_count,match_status,matched_client_id) VALUES(1970,1970,'0700001970','Synthetic verified campaign line',DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'Due',1,'matched',1970),(1971,1970,'0700001971','Synthetic second campaign line',DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'Due',1,'matched',1971);
   `);
   for(const n of [1970,1971])await db.execute('INSERT INTO bf26_lines(contact_id,source_excel_row,source_payload) VALUES(?,?,?)',[n,n-1968,JSON.stringify({msisdn:'070000'+n,tariff_description:'QA campaign package',eligible_at:d.due,upgrade_label:'Due'})]);
   const campaignCaps=['campaign.report','campaign.allocate'];
