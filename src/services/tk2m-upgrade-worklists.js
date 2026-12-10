@@ -1,6 +1,6 @@
 'use strict';
 
-const {date,buildReport,snapshot}=require('./tk2m-upgrade-report');
+const {date,buildReport,snapshot,decodePeriods,matchesPeriod,recordedPeriodLabel,REPORT_DAY_SQL}=require('./tk2m-upgrade-report');
 const PREFIX='Upgrade worklist — ';
 const text=(v,n=255)=>String(v??'').trim().slice(0,n);
 const id=v=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):null;
@@ -42,9 +42,10 @@ async function audit(conn,actor,action,entity,entityId,description,before,after)
  await conn.execute("INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)",[actor,action,entity,entityId,description,before==null?null:JSON.stringify(before),after==null?null:JSON.stringify(after)]);
 }
 function flatten(report,recipient){
- const rows=[];
+ const rows=[],periods=decodePeriods(report.filters.window);
+ if(!date(report.today))throw fail(409,'The report date is unavailable.');
  for(const g of report.groups||[])for(const l of g.lines||[]){
-  if(!id(l.id)||id(l.assigned_staff_id)!==recipient||!date(l.next_date))throw fail(409,'The selected report contains an invalid or differently assigned line.');
+  if(!id(l.id)||id(l.assigned_staff_id)!==recipient||!date(l.next_date)||!matchesPeriod(date(l.next_date),report.today,periods))throw fail(409,'The selected report contains an invalid, out-of-period or differently assigned line.');
   rows.push({id:id(l.id),due:date(l.next_date),group:text(g.key),name:text(g.name),account:text(g.account,120),contact:text(g.contact?.name),phone:text(g.contact?.phone,80),email:text(g.contact?.email),evidence:text(g.contact?.note)});
  }
  if(!rows.length||rows.length!==report.selected||new Set(rows.map(r=>r.id)).size!==rows.length)throw fail(409,'The selected report is empty or inconsistent.');
@@ -65,7 +66,8 @@ async function createAllocation(db,{actor,recipientId,report,requestKey,allowDel
   }
   const [[existing]]=await conn.execute("SELECT id,task_id,created_by,recipient_staff_id FROM tk2m_upgrade_worklists WHERE request_key=?",[requestKey]);
   if(existing){if(id(existing.created_by)!==actorId||id(existing.recipient_staff_id)!==recipient)throw fail(409,'Invalid confirmation.');return {id:id(existing.id),taskId:id(existing.task_id),replayed:true};}
-  if(await clock(conn)!==report.today)throw fail(409,'The reporting date changed. Run the report again.');
+  const [[reportClock]]=await conn.query('SELECT '+REPORT_DAY_SQL+' today');
+  if(reportClock.today!==report.today)throw fail(409,'The reporting date changed. Run the report again.');
   await lockClients(conn,selected.map(r=>r.id));
   const current=await currentRows(conn,selected.map(r=>r.id));
   const candidates=[];
@@ -78,7 +80,7 @@ async function createAllocation(db,{actor,recipientId,report,requestKey,allowDel
    candidates.push({...r,rawPrevious:date(live.raw_previous)||null,rawNext:date(live.raw_next)||null});
   }
   if(!candidates.length)return {id:null,taskId:null,created:0,already};
-  const [list]=await conn.execute("INSERT INTO tk2m_upgrade_worklists (created_by,recipient_staff_id,request_key,report_date,window_filter) VALUES (?,?,?,?,?)",[actorId,recipient,requestKey,report.today,report.filters.window]);
+  const [list]=await conn.execute("INSERT INTO tk2m_upgrade_worklists (created_by,recipient_staff_id,request_key,report_date,window_filter) VALUES (?,?,?,?,?)",[actorId,recipient,requestKey,report.today,report.filters.window==='future'?'future90':report.filters.window]);
   const listId=id(list.insertId),title=PREFIX+report.today;
   const message=candidates.length+' upgrade lines are ready in My Upgrades on My Day. Open My Upgrades and record each response. Contact attempts remain open; declined and successfully upgraded lines close their current opportunity.';
   const [task]=await conn.execute("INSERT INTO staff_tasks (type,title,message,priority,status,assigned_to,created_by,related_client_id,due_at,email_status) VALUES ('task',?,?,'normal','unread',?,?,NULL,NULL,'not_configured')",[title,message,recipient,actorId]);
@@ -192,7 +194,7 @@ async function readWorklist(db,user,worklistId){
   return {...r,review,canEdit:id(user.id)===id(list.recipient_staff_id)&&!closed(r.status)&&!review};
  });
  for(const r of rows){if(!groups.has(r.account_key))groups.set(r.account_key,{name:r.account_name,account:r.account_reference,contact:r.contact_name,phone:r.contact_phone,email:r.contact_email,evidence:r.contact_evidence,items:[]});groups.get(r.account_key).items.push(r);}
- return {list,groups:[...groups.values()],counts:counts(rows)};
+ return {list:{...list,period_label:recordedPeriodLabel(list.window_filter)},groups:[...groups.values()],counts:counts(rows)};
 }
 async function dashboard(db,user){
  const all=manager(user),params=all?[]:[id(user.id)];
@@ -206,7 +208,7 @@ async function dashboard(db,user){
   for(const r of open){if(closed(r.status))continue;const a=action.get(id(r.client_id)),c=raw.get(id(r.client_id));if(!a||!c||id(a.assigned_staff_id)!==id(r.recipient_staff_id)||!eq(a.next_date,r.due)||!eq(c.previous_date,r.old_previous)||!eq(c.next_date,r.old_next))staff(r.recipient_staff_id).review++;}
   for(const g of report.groups)for(const l of g.lines){const row=staff(l.assigned_staff_id,l.staff);row.actionable++;if(l.status==='Overdue')row.overdue++;if(!allocated.has(id(l.id))){row.not_sent++;if(l.status==='Overdue')row.overdue_not_sent++;}}
  }
- return {management:all,lists,staff:[...byStaff.values()].sort((a,b)=>a.name.localeCompare(b.name))};
+ return {management:all,lists:lists.map(l=>({...l,period_label:recordedPeriodLabel(l.window_filter)})),staff:[...byStaff.values()].sort((a,b)=>a.name.localeCompare(b.name))};
 }
 // Read the immutable outcome ledger, not just the latest status of a line.
 // Use the same recording calendar as NOW()/CURRENT_DATE() in the CRM database.

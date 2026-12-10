@@ -3,12 +3,12 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
-const {snapshot,buildReport,reportFingerprint}=require('../services/tk2m-upgrade-report');
+const {snapshot,buildReport,reportFingerprint,reportFilters}=require('../services/tk2m-upgrade-report');
 const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard,dailyActivity,myUpgradeSummary,personalQueue}=require('../services/tk2m-upgrade-worklists');
 const router=express.Router();
 const token=()=>crypto.randomBytes(32).toString('hex');
 const user=req=>req.session.user;
-const filters=input=>({window:String(input?.window||'all'),staff_id:String(input?.staff_id||'all'),q:String(input?.q||'')});
+const filters=reportFilters;
 // The OS frame reloads any URL without panel=1 as a GET. Keep the panel
 // flag through every form action and redirect, including older posted forms.
 function panelRequested(req){return String(req.query?.panel||req.body?.panel||'')==='1';}

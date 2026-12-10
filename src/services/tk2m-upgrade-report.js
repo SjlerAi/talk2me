@@ -24,6 +24,57 @@ function date(v) {
 }
 const dayPlus=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const position=(d,today)=>!d?'No actionable date':d<today?'Overdue':d===today?'Due today':'Future';
+const PERIOD_OPTIONS=Object.freeze([
+  {key:'all',label:'All upgrades (no cutoff)',code:'a'},
+  {key:'overdue',label:'Overdue',code:'o'},
+  {key:'today',label:'Due today',code:'t'},
+  {key:'week',label:'Next 7 days',code:'w'},
+  {key:'month',label:'This month',code:'m'},
+  {key:'future',label:'Future — next 90 days',code:'f'}
+].map(Object.freeze));
+const periodError=()=>Object.assign(new Error('Select one or more valid upgrade periods. All upgrades must be selected on its own.'),{status:400,expose:true});
+function encodePeriods(values){
+  if(!Array.isArray(values)||!values.length||values.length>PERIOD_OPTIONS.length||values.some(v=>typeof v!=='string'||!PERIOD_OPTIONS.some(p=>p.key===v))||new Set(values).size!==values.length||values.includes('all')&&values.length!==1)throw periodError();
+  const chosen=PERIOD_OPTIONS.filter(p=>values.includes(p.key));
+  // Preserve single-window query identifiers. Compact multi identifiers fit
+  // the existing VARCHAR(30) worklist history field without schema changes.
+  return chosen.length===1?chosen[0].key:'multi:'+chosen.map(p=>p.code).join('');
+}
+function decodePeriods(value){
+  if(typeof value!=='string')throw periodError();
+  if(PERIOD_OPTIONS.some(p=>p.key===value))return [value];
+  if(!/^multi:[otwmf]{2,5}$/.test(value))throw periodError();
+  const keys=PERIOD_OPTIONS.filter(p=>value.slice(6).includes(p.code)).map(p=>p.key);
+  if(encodePeriods(keys)!==value)throw periodError();
+  return keys;
+}
+function periodWindow(input={}){
+  const explicit=Object.hasOwn(input,'periods')||Object.hasOwn(input,'periods_present');
+  if(explicit){
+    if(Object.hasOwn(input,'window')||Object.hasOwn(input,'periods_present')&&input.periods_present!=='1')throw periodError();
+    return encodePeriods(Array.isArray(input.periods)?input.periods:input.periods===undefined?[]:[input.periods]);
+  }
+  const raw=input.window===undefined||input.window===''?'all':input.window;
+  return encodePeriods(decodePeriods(raw));
+}
+function reportFilters(input={}){
+  return {window:periodWindow(input),staff_id:text(input.staff_id,30)||'all',q:text(input.q,180)};
+}
+function periodLabel(value){return decodePeriods(value).map(key=>PERIOD_OPTIONS.find(p=>p.key===key).label).join(' + ');}
+function recordedPeriodLabel(value){
+  // Earlier single-Future allocations were unbounded; do not rewrite history.
+  if(value==='future')return 'Future (historical; no cutoff)';
+  if(value==='future90')return periodLabel('future');
+  try{return periodLabel(value);}catch(_){return 'Historical period: '+text(value,30);}
+}
+function matchesPeriod(next,today,keys){
+  return keys.some(key=>key==='all'||key==='overdue'&&next<today||key==='today'&&next===today||
+    key==='future'&&next>today&&next<=dayPlus(today,90)||key==='week'&&next>=today&&next<=dayPlus(today,7)||
+    key==='month'&&next.slice(0,7)===today.slice(0,7));
+}
+// South African business day, independent of database host/session timezone.
+const REPORT_DAY_SQL="DATE_FORMAT(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 2 HOUR),'%Y-%m-%d')";
+
 const groupKey=r=>text(r.master_customer_key)?'master:'+text(r.master_customer_key):id(r.linked_account_id||r.account_id)?'account:'+id(r.linked_account_id||r.account_id):'line:'+id(r.id);
 const ownerName=r=>nonempty(r.master_name)||nonempty(r.linked_name)||nonempty(r.client_name)||'Unconfirmed account holder';
 const accountRef=r=>nonempty(r.master_account)||nonempty(r.linked_account)||nonempty(r.master_account_number)||nonempty(r.account_number);
@@ -132,12 +183,11 @@ function resolveReportContact(rows,holders,account){
 function buildReport(snapshot,query={}){
   const today=date(snapshot.today);
   if(!today)throw Error('The live reporting date is unavailable.');
-  const requested=text(query.window,30)||'all';
-  if(!['all','overdue','today','week','month','future'].includes(requested))throw Error('Invalid upgrade date filter.');
-  const staffFilter=text(query.staff_id,30)||'all';
+  const normalized=reportFilters(query),requested=normalized.window,periods=decodePeriods(requested);
+  const staffFilter=normalized.staff_id;
   const staff=(snapshot.staff||[]).map(s=>({id:id(s.id),full_name:text(s.full_name,200)})).filter(s=>s.id);
   if(staffFilter!=='all'&&staffFilter!=='unassigned'&&!staff.some(s=>String(s.id)===staffFilter))throw Error('Choose an active staff member.');
-  const q=text(query.q,180),search=q.toLowerCase();
+  const q=normalized.q,search=q.toLowerCase();
   const contacts=new Map(),holderGroups=new Map();
   for(const h of snapshot.sourceHolders||[]){const k='master:'+text(h.master_customer_key);if(!holderGroups.has(k))holderGroups.set(k,[]);holderGroups.get(k).push(h);}
   for(const r of snapshot.clients||[]){
@@ -150,12 +200,14 @@ function buildReport(snapshot,query={}){
     const lineId=id(r.id),next=date(r.next_date);
     if(!lineId||!next||seen.has(lineId))throw Error('The actionable register contains duplicate or invalid report rows. Review the register before export.');
     seen.add(lineId);
-    const status=position(next,today);
-    counts.all++;counts[status==='Overdue'?'overdue':status==='Due today'?'today':'future']++;
-    const inWindow=requested==='all'||requested==='overdue'&&next<today||requested==='today'&&next===today||
-      requested==='future'&&next>today||requested==='week'&&next>=today&&next<=dayPlus(today,7)||
-      requested==='month'&&next.slice(0,7)===today.slice(0,7);
-    if(!inWindow)continue;
+    const status=next>dayPlus(today,90)?'Beyond 90 days':position(next,today);
+    counts.all++;
+    if(next<today)counts.overdue++;
+    else if(next===today)counts.today++;
+    else if(next<=dayPlus(today,90))counts.future++;
+    // Single pass over unique CRM record IDs implements the union of
+    // selected windows without conflating distinct lines in the same account.
+    if(!matchesPeriod(next,today,periods))continue;
     const assigned=staff.some(s=>s.id===id(r.assigned_staff_id))?id(r.assigned_staff_id):null;
     if(staffFilter==='unassigned'&&assigned||staffFilter!=='all'&&staffFilter!=='unassigned'&&String(assigned)!==staffFilter)continue;
     const k=groupKey(r),owner=ownerName(r),account=accountRef(r),contact=resolveReportContact(contacts.get(k)||[],holderGroups.get(k)||[],account);
@@ -165,14 +217,14 @@ function buildReport(snapshot,query={}){
   }
   const result=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.account.localeCompare(b.account)||a.key.localeCompare(b.key));
   result.forEach(g=>g.lines.sort((a,b)=>a.next_date.localeCompare(b.next_date)||a.cell_number.localeCompare(b.cell_number)||a.id-b.id));
-  return {today,filters:{window:requested,staff_id:staffFilter,q},staff,counts,groups:result,selected:result.reduce((n,g)=>n+g.lines.length,0)};
+  return {today,filters:{window:requested,staff_id:staffFilter,q},periods,periodOptions:PERIOD_OPTIONS,periodLabel:periodLabel(requested),futureThrough:dayPlus(today,90),staff,counts,groups:result,selected:result.reduce((n,g)=>n+g.lines.length,0)};
 }
 
 async function snapshot(db){
   const conn=await db.getConnection();
   try{
     await conn.query('START TRANSACTION READ ONLY');
-    const [[clock]]=await conn.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') AS today,(SELECT COUNT(*) FROM crm_master_active ar JOIN crm_master_runs mr ON mr.id=ar.run_id AND mr.state='ready' WHERE ar.singleton=1) AS ready");
+    const [[clock]]=await conn.query("SELECT "+REPORT_DAY_SQL+" AS today,(SELECT COUNT(*) FROM crm_master_active ar JOIN crm_master_runs mr ON mr.id=ar.run_id AND mr.state='ready' WHERE ar.singleton=1) AS ready");
     if(Number(clock.ready)!==1)throw Error('The verified master register is not ready.');
     const [staff]=await conn.query('SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id');
     const [clients]=await conn.query("SELECT raw.id,raw.account_id,raw.client_name,raw.first_name,raw.surname,raw.cell_number,raw.cell_number_normalised,raw.account_number,raw.is_active,raw.lifecycle_status,raw.main_contact_name,raw.main_contact_number,raw.account_authority_status,raw.email,DATE_FORMAT(raw.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(raw.next_upgrade_date,'%Y-%m-%d') next_date,v.master_customer_key,v.master_link_state,v.master_account_number,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,ca.id linked_account_id,ca.account_number linked_account,ca.display_name linked_name FROM clients raw LEFT JOIN crm_v_master_clients v ON v.id=raw.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=v.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=raw.account_id ORDER BY raw.id");
@@ -244,4 +296,4 @@ function reconcile(source,snap){
   return {today:snap.today,summary,comparisons,crmOnly};
 }
 const reportFingerprint=report=>crypto.createHash('sha256').update(JSON.stringify([report.today,report.filters,report.groups])).digest('hex');
-module.exports={parseSupplier,date,position,groupKey,selectContact,resolveReportContact,buildReport,snapshot,reconcile,reportFingerprint};
+module.exports={parseSupplier,date,position,groupKey,selectContact,resolveReportContact,buildReport,snapshot,reconcile,reportFingerprint,reportFilters,decodePeriods,periodLabel,recordedPeriodLabel,matchesPeriod,REPORT_DAY_SQL};
