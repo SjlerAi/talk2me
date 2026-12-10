@@ -98,6 +98,12 @@ async function main(){
   assert.equal(sentinel.id,99);
   await root.query('REVOKE ALL PRIVILEGES ON '+legacyScope+" FROM '"+user+"'@'%'");
   console.log('TK2M_REAL_SECOND_SCHEMA_GRANT_PREFLIGHT_REFUSAL_PASS');
+  const pre=await applyReviewedPlan(pool,first,identity,{...opts(first,events,receipt1),preflightOnly:true});
+  assert.equal(pre.status,'preflight_verified');assert.deepEqual(events,[]);
+  const [[beforePreflightDDL]]=await pool.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations'");
+  assert.equal(Number(beforePreflightDDL.n),0);
+  const [[beforePreflightLedger]]=await pool.query('SELECT COUNT(*) n FROM schema_migrations');
+  assert.equal(Number(beforePreflightLedger.n),first.baseline.length);
   const result=await applyReviewedPlan(pool,first,identity,opts(first,events,receipt1));
   assert.equal(result.status,'applied');
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
@@ -121,5 +127,6 @@ async function main(){
   assert.equal(Number(row.n),1);
   console.log('TK2M_REUSABLE_NODE_SOURCE_ADAPTER_TWO_RELEASES_PASS');
   console.log('TK2M_REAL_CLI_REHEARSAL_TO_NODE_SCHEMA_AND_DATA_BINDING_PASS');
+  console.log('TK2M_REAL_READONLY_SOURCE_PREFLIGHT_BEFORE_MIGRATION_INTENT_PASS');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end();await root.end()});
