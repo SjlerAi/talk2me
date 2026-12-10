@@ -175,6 +175,9 @@ async function run(){
   app.use((req,res,next)=>req.path.startsWith('/backoffice/attendance')?attendanceRoutes(req,res,next):next());
   const staffRoutes=require('../src/routes/index');
   app.use((req,res,next)=>req.path==='/backoffice/attendance/login-report'||req.path==='/backoffice/attendance.csv'||req.path==='/my-responsibilities'||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>['/work-centre','/reports','/command-centre'].includes(req.path)?staffRoutes(req,res,next):next());
+  const fixedRoutes=require('../src/routes/fixed');
+  app.use((req,res,next)=>req.path==='/fixed-centre'||req.path==='/fixed-centre.csv'||req.path==='/fixed/services/new'||req.method==='POST'&&/^\/fixed\/(?:services|accounts)(?:\/\d+)?$/.test(req.path)?fixedRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/monthly-data-import'));
@@ -1549,6 +1552,27 @@ async function run(){
   assert.equal(await code(other.c,base+publicationPath),403);await setPublication(false);assert.equal(await code(staff.c,base+publicationPath),403);
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_EXISTING_PUBLICATION_BROWSER_PASS: real independently approved existing mobile and fixed updates, actor and independent decisions preserved, stale/replay/revoked denied, no new customer/account/service or general approval authority');
+  // Real read-only administration/report routes and separate permissions.
+  await db.query("ALTER TABLE inquiries ADD priority VARCHAR(30) DEFAULT 'normal'; ALTER TABLE fixed_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL;");
+  await db.query("INSERT INTO inquiries(id,client_id,client_name,cell_number,query_text,action_taken,status,priority,assigned_staff_id,staff_id,follow_up_at) VALUES(1951,1963,'Synthetic operational inquiry','0700001963','Synthetic open issue','Synthetic pending work','open','high',20,20,DATE_SUB(NOW(),INTERVAL 1 DAY))");
+  await db.query("UPDATE clients SET birthday=DATE_SUB(CURRENT_DATE(),INTERVAL 35 YEAR),id_number='QA-BIRTHDAY-ONE' WHERE id IN (987,986)");
+  const reportCaps=['work.command_report','work.inquiries_report','reports.birthdays','fixed.report'];
+  const reportPaths=['/command-centre','/work-centre?view=all','/reports?type=birthdays&window=today','/fixed-centre'];
+  const setReportCaps=async keys=>{const f=await openGrant();for(const cap of reportCaps)await f.form.locator('input[value="'+cap+'"]').setChecked(keys.includes(cap));await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  for(const path of reportPaths)assert.equal(await code(staff.c,base+path),403);
+  for(let i=0;i<reportCaps.length;i++){
+    await setReportCaps([reportCaps[i]]);await goto(staff.p,reportPaths[i]);
+    for(let j=0;j<reportPaths.length;j++)if(i!==j)assert.equal(await code(staff.c,base+reportPaths[j]),403);
+    if(i===0){await staff.p.getByRole('heading',{name:'Shop Command Centre'}).waitFor();assert.equal(await staff.p.locator('a[href$="/management"],a[href*="/approvals"],a[href*="/tasks/"]').count(),0);await has(staff.p,'Unassigned inquiries');}
+    if(i===1){await has(staff.p,'Synthetic operational inquiry');assert.equal(await staff.p.locator('a[href$="/dashboard/inquiries/1951"]').count(),0);await goto(staff.p,'/work-centre?view=overdue');await has(staff.p,'Synthetic operational inquiry');}
+    if(i===2){await staff.p.getByRole('heading',{name:'Birthday Report'}).waitFor();assert.equal(await staff.p.locator('select[name=type] option').count(),1);assert.equal(await code(staff.c,base+'/reports?type=upgrades'),403);await has(staff.p,'Synthetic');}
+    if(i===3){await has(staff.p,'Synthetic existing fixed');const csv=await staff.c.request.get(base+'/fixed-centre.csv');assert.equal(csv.status(),200);assert.match(await csv.text(),/QA published fixed plan/);assert.equal(await code(staff.c,base+'/fixed/services/new'),403);assert.equal((await staff.c.request.post(base+'/fixed/services/1968',{form:{package_name:'Denied synthetic update'},maxRedirects:0})).status(),403);}
+    await shot(staff.p,'delegated-admin-report-'+i);
+  }
+  await setReportCaps([]);for(const path of reportPaths)assert.equal(await code(staff.c,base+path),403);
+  assert.equal(await code(staff.c,base+'/fixed-centre.csv'),403);for(const path of reportPaths)assert.equal(await code(other.c,base+path),403);
+  assert.equal(await code(manager.c,base+'/work-centre?view=all'),200);assert.equal(await code(manager.c,base+'/fixed-centre.csv'),200);
+  console.log('TK2M_DELEGATED_ADMIN_REPORTS_BROWSER_PASS: command aggregate, actual work-centre inquiries, grouped birthdays and fixed-services report/CSV; exact independent grants and revoke, no protected command links or fixed writes, baseline retained');
   // Independent task coordination, actual status and recipient history retained.
   const coordinatePath='/tasks?view=coordinate',coordCap='tasks.coordinate';
   const setCoord=async on=>{const f=await openGrant();await f.form.locator('input[value="'+coordCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};

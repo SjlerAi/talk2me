@@ -1,3 +1,10 @@
+<% if(typeof delegatedCommand!=='undefined'&&delegatedCommand){ %>
+<section class="command-hero"><div><div class="eyebrow">Additional responsibility · read-only</div><h1>Shop Command Centre</h1><p>Operational summary. Detailed work, reports and actions require their own permissions.</p></div><a class="btn" href="<%= basePath %>/my-responsibilities">My Responsibilities</a></section>
+<section class="command-stats">
+<% [['Open inquiries','open_inquiries'],['Overdue inquiries','overdue_inquiries'],['Due today','due_today'],['Unassigned inquiries','unassigned_work'],['Upgrades today','upgrades_today'],['Overdue upgrades','overdue_upgrades'],['Birthdays today','birthdays_today'],['Walk-ins today','walkins_today'],['Unassigned clients','unassigned_clients'],['Active fixed services','active_fixed_services'],['Unassigned fixed accounts','unassigned_fixed_accounts']].forEach(([label,key])=>{ %><a aria-disabled="true" class="delegated-summary"><span><%= label %></span><strong><%= stats[key]||0 %></strong></a><% }) %>
+</section>
+<p class="muted">Private tasks, messages, approval requests and management-agent content are excluded.</p>
+<% }else{ %>
 <section class="command-hero"><div><div class="eyebrow">Owner & management control</div><h1>Shop Command Centre</h1><p>Team-wide operations, opportunities and exceptions. Use the global search above to find any customer or fixed service.</p></div><div class="hero-actions"><a class="btn primary" href="<%= basePath %>/management">Gerda Management</a></div></section>
 <section class="command-stats">
 <a href="<%= basePath %>/work-centre?view=all"><span>Open inquiries</span><strong><%= stats.open_inquiries||0 %></strong></a>
@@ -18,3 +25,5 @@
 <div class="panel"><div class="panel-heading-row command-panel-head"><div><h2>Upgrade Opportunities</h2><p class="muted">Overdue through next 7 days</p></div><a class="btn primary panel-action" href="<%= basePath %>/upgrade-centre">Open Upgrade Centre</a></div><% upgrades.forEach(c=>{ %><a class="mini-client" href="<%= basePath %>/customers/<%= c.id %>/360"><div><strong><%= c.client_name %></strong><small><%= c.cell_number %> · <%= c.handset||'No handset' %></small></div><span class="badge <%= c.days_until<0?'danger':c.days_until===0?'warn':'ok' %>"><%= c.days_until<0 ? Math.abs(c.days_until)+'d overdue' : c.days_until===0?'Today':c.days_until+'d' %></span></a><% }) %><% if(!upgrades.length){ %><div class="empty-state">No upgrade opportunities in this window.</div><% } %></div></section>
 <section class="panel" id="birthdays"><div class="panel-heading-row command-panel-head"><div><h2>Birthdays Today</h2><p class="muted">Grouped by person so multi-line clients appear once</p></div><a class="btn primary panel-action" href="<%= basePath %>/reports?type=birthdays&window=today">Open Birthday Report</a></div><div class="birthday-grid"><% birthdays.forEach(c=>{ %><a href="<%= basePath %>/customers/<%= c.id %>/360"><strong><%= c.client_name %></strong><small><%= c.cell_number||'No contact' %> · <%= c.email||'No email' %> · <%= c.line_count %> line(s)</small></a><% }) %><% if(!birthdays.length){ %><div class="empty-state">No birthdays today.</div><% } %></div></section>
 
+
+<% } %>

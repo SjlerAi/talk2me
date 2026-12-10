@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
+const staffDelegation=require('../middleware/tk2m-staff-delegation');
 
 const router = express.Router();
 const managerRoles = ['owner', 'admin', 'manager'];
@@ -270,7 +271,7 @@ router.post('/fixed/accounts/:id', requireAuth, requireManager, async (req, res,
   } catch (e) { next(e); }
 });
 
-router.get('/fixed-centre', requireAuth, requireManager, async (req, res, next) => {
+router.get('/fixed-centre', requireAuth, staffDelegation.guard('fixed.report',managerRoles,requireManager), async (req, res, next) => {
   try {
     const [[stats]] = await db.query(`SELECT COUNT(*) total_services, SUM(service_status='active') active_services,
       SUM(activation_date IS NULL) missing_activation, SUM(sim_number IS NULL OR sim_number='') missing_sim,
@@ -282,11 +283,11 @@ router.get('/fixed-centre', requireAuth, requireManager, async (req, res, next) 
   } catch (e) { next(e); }
 });
 
-router.get('/fixed-centre.csv', requireAuth, requireManager, async (req, res, next) => {
+router.get('/fixed-centre.csv', requireAuth, staffDelegation.guard('fixed.report',managerRoles,requireManager), async (req, res, next) => {
   try {
     const [rows] = await db.query(`SELECT fa.customer_name,fa.account_number,fs.branch_name,fs.order_number,fs.solution_id,fs.sim_number,fs.router_model,fs.mac_address,fs.package_name,fs.activation_date,fs.service_status
       FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id ORDER BY fa.customer_name,fs.branch_name`);
-    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const esc = v => {let s=String(v??'');if(/^[\s\u0000-\u001f]*[=+@-]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
     const headers = ['Customer','Account','Branch','Order','Solution ID','SIM','Router','MAC','Package','Activation Date','Status'];
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="talk2me-fixed-services.csv"');

@@ -16,6 +16,7 @@ const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
 const {changeProspect,returnFilters}=require('../services/tk2m-prospect-row-actions');
 const staffDelegation=require('../middleware/tk2m-staff-delegation');
+const {renderDelegatedCommand}=require('../services/tk2m-delegated-command-report');
 
 const router = express.Router();
 
@@ -1399,8 +1400,9 @@ router.get('/backoffice/inquiries.csv', requireAuth, staffDelegation.guard('repo
 });
 
 // Phase 2 rebuild: operational command centre, customer 360, work and upgrade centres.
-router.get('/command-centre', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/command-centre', requireAuth, staffDelegation.guard('work.command_report',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
+    if(!isOwnerRole(req.session.user))return await renderDelegatedCommand(req,res);
     const openStatuses = "('open','follow_up','waiting_customer','waiting_network','waiting_supplier')";
     const [[stats]] = await db.query(`SELECT
       (SELECT COUNT(*) FROM inquiries WHERE status IN ${openStatuses}) open_inquiries,
@@ -1550,12 +1552,12 @@ router.get('/customers/:id/360', requireAuth, async (req,res,next) => {
 router.use(require('./upgrade-management'));
 router.use(require('./upgrade-worklists'));
 
-router.get('/work-centre', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/work-centre', requireAuth, staffDelegation.guard('work.inquiries_report',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
     const view=String(req.query.view||'overdue'); const where=["i.status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')"];
     if(view==='today') where.push('DATE(i.follow_up_at)=CURRENT_DATE()'); else if(view==='unassigned') where.push('COALESCE(i.assigned_staff_id,i.staff_id) IS NULL'); else if(view==='all'){} else where.push('i.follow_up_at<NOW()');
     const [rows]=await db.query(`SELECT i.*,ic.category_name,COALESCE(a.full_name,s.full_name,'Unassigned') responsible_name FROM inquiries i LEFT JOIN inquiry_categories ic ON ic.id=i.category_id LEFT JOIN staff_users a ON a.id=i.assigned_staff_id LEFT JOIN staff_users s ON s.id=i.staff_id WHERE ${where.join(' AND ')} ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,i.follow_up_at LIMIT 1000`);
-    res.render('work-centre',{title:'Work Centre',rows,view});
+    res.render('work-centre',{title:'Work Centre',rows,view,delegatedWork:!isOwnerRole(req.session.user)});
   } catch(e){next(e);}
 });
 
@@ -1714,10 +1716,10 @@ router.get('/backoffice/attendance.csv',requireAuth,staffDelegation.guard('atten
 
 router.get('/my-change-requests',requireAuth,async(req,res,next)=>{try{const [rows]=await db.execute(`SELECT r.*,c.client_name,c.cell_number,reviewer.full_name reviewed_by_name FROM data_change_requests r LEFT JOIN clients c ON c.id=r.client_id LEFT JOIN staff_users reviewer ON reviewer.id=r.reviewed_by WHERE r.requested_by=:id ORDER BY r.created_at DESC LIMIT 500`,{id:req.session.user.id});res.render('my-change-requests',{title:'My Change Requests',rows});}catch(e){next(e)}});
 
-router.get('/reports',requireAuth,requireRole('owner','manager'),async(req,res,next)=>{
-  try{const type=String(req.query.type||'birthdays'),window=String(req.query.window||'today'),q=String(req.query.q||'').trim();let rows=[];
+router.get('/reports',requireAuth,staffDelegation.guard('reports.birthdays',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
+  try{const type=String(req.query.type||'birthdays'),window=String(req.query.window||'today'),q=String(req.query.q||'').trim();let rows=[];const delegatedBirthday=!['owner','manager'].includes(req.session.user.role);if(delegatedBirthday&&(type!=='birthdays'||!['today','week','month','missing'].includes(window)))return res.status(403).render('error',{title:'Access denied',message:'Only the granted birthday report and its supported windows are available.'});
     if(type==='birthdays'){const where=['c.birthday IS NOT NULL'];const params={q:`%${q}%`};if(window==='today')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE())');else if(window==='week')where.push("DAYOFYEAR(c.birthday) BETWEEN DAYOFYEAR(CURRENT_DATE()) AND DAYOFYEAR(DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY))");else if(window==='month')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE())');else if(window==='missing')where[0]='c.birthday IS NULL';if(q)where.push('(c.client_name LIKE :q OR c.cell_number LIKE :q OR c.account_number LIKE :q OR c.email LIKE :q)');[rows]=await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.city_town) city_town,MAX(c.birthday) birthday,MAX(c.main_contact_name) main_contact_name,COUNT(*) line_count,COALESCE(MAX(s.full_name),'Unassigned') assigned_name FROM crm_v_master_clients c LEFT JOIN client_assignments a ON a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id WHERE ${where.join(' AND ')} GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY MONTH(MAX(c.birthday)),DAY(MAX(c.birthday)),client_name LIMIT 2000`,params)}
-    res.render('reports',{title:'Reports',type,window,q,rows});
+    res.render('reports',{title:'Reports',type,window,q,rows,delegatedBirthday});
   }catch(e){next(e)}
 });
 
