@@ -3,7 +3,8 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
-const {loadCases,TYPES,canManage,summarize}=require('../services/tk2m-review-cases');
+const {loadCases,TYPES,canManage,canSee,summarize}=require('../services/tk2m-review-cases');
+const delegation=require('../middleware/tk2m-staff-delegation');
 const {candidatesForCase,formatted:formatMergeValue}=require('../services/tk2m-merge-planner');
 const router=express.Router();
 const ALLOWED=new Set(['verified','keep_separate','needs_update','hold']);
@@ -21,12 +22,15 @@ function reviewSession(req,res,next){
   if(!req.session.user)return res.redirect((res.locals.basePath||'')+'/data-review/login');
   return requireAuth(req,res,next);
 }
-function authorize(req,res,next){
-  const user=req.session.user;
-  if(!user || !['staff','owner','manager'].includes(user.role)) {
-    return res.status(403).render('error',{title:'Access denied',message:'A current CRM staff or manager login is required.'});
-  }
-  next();
+async function authorize(req,res,next){
+  try{
+    const user=req.session.user;
+    req.fullReview=await delegation.has(req,res,'reviews.decide');
+    if(!user || (!req.fullReview && user.role!=='staff')) {
+      return res.status(403).render('error',{title:'Access denied',message:'A current authorised CRM review account is required.'});
+    }
+    next();
+  }catch(e){next(e);}
 }
 function csrf(req){
   if(!req.session.tk2mReviewCsrf)req.session.tk2mReviewCsrf=crypto.randomBytes(32).toString('hex');
@@ -48,7 +52,7 @@ function caseSort(a,b){
   const active=x=>x.state==='stale'?0:x.state==='pending'?1:x.state==='needs_update'?2:x.state==='hold'?3:4;
   return active(a)-active(b)||weights[a.kind]-weights[b.kind]||a.label.localeCompare(b.label);
 }
-async function authenticatedCases(req){return loadCases(req.session.user);}
+async function authenticatedCases(req,conn=db){return loadCases(req.session.user,conn,{reviewAll:req.fullReview===true});}
 router.get('/data-review/login',protectedPage,(req,res)=>{
   const base=res.locals.basePath||'';
   // Reuse existing CRM credentials; no second password store.
@@ -79,12 +83,12 @@ router.get('/data-review',protectedPage,reviewSession,authorize,async(req,res,ne
       listing,totals,kinds:displayTypes,kind,view,q:term,page,pages:Math.max(1,Math.ceil(count/limit)),
       listTotal:count,csrf:csrf(req),selected:null,history:null,
       notice:[req.query.saved==='1'?'Review saved. The next outstanding cases remain in the queue.':'', (!IS_LIVE&&!all.sourceComparisonAvailable)?'Historical comparison source is unavailable.':'', all.decisionsAvailable?'':'Decision storage has not been installed. This queue is read-only until the review schema is installed and verified.'].filter(Boolean).join(' '),
-      decisionsAvailable:all.decisionsAvailable,canManage:canManage(req.session.user)});
+      decisionsAvailable:all.decisionsAvailable,canManage:req.fullReview});
   }catch(error){next(error);}
 });
 router.get('/data-review/history',protectedPage,reviewSession,authorize,async(req,res,next)=>{
   try{
-    const owner=canManage(req.session.user);
+    const owner=req.fullReview;
     const all=await authenticatedCases(req);
     if(!all.decisionsAvailable)return alertPage(res,503,
       'Review decision history is temporarily unavailable until the required database tables are installed.');
@@ -119,7 +123,8 @@ router.get('/data-review/case/:id',protectedPage,reviewSession,authorize,async(r
       lines=found;
     }
     let quickMerge=null,quickMergeWarning='';
-    if(['duplicate_phone','identity','migration'].includes(selected.kind)) {
+    const mergeAvailable=canSee(selected,req.session.user);
+    if(mergeAvailable&&['duplicate_phone','identity','migration'].includes(selected.kind)) {
       try {
         quickMerge=await candidatesForCase(selected,req.session.user);
       } catch(error) {
@@ -133,9 +138,9 @@ router.get('/data-review/case/:id',protectedPage,reviewSession,authorize,async(r
     res.render('tk2m-review-portal',{layout:false,title:'Review Case',currentUser:req.session.user,
       basePath:res.locals.basePath||'',assetVersion:res.locals.assetVersion,
       listing:[],totals:summarize(all),kinds:TYPES,kind:'all',view:'open',q:'',page:1,pages:1,listTotal:0,
-      csrf:csrf(req),selected:{...selected,lines},quickMerge,quickMergeWarning,formatMergeValue,history,
+      csrf:csrf(req),selected:{...selected,lines},quickMerge,quickMergeWarning,mergeAvailable,formatMergeValue,history,
       notice:all.decisionsAvailable?'':'Review decisions are temporarily unavailable. No decisions can be saved until the review database schema is verified.',
-      decisionsAvailable:all.decisionsAvailable,canManage:canManage(req.session.user)});
+      decisionsAvailable:all.decisionsAvailable,canManage:req.fullReview});
   }catch(error){next(error);}
 });
 router.post('/data-review/case/:id/decision',protectedPage,requireAuth,authorize,async(req,res,next)=>{
@@ -144,7 +149,7 @@ router.post('/data-review/case/:id/decision',protectedPage,requireAuth,authorize
     if(!hex.test(id)||!csrfValid(req))return alertPage(res,403,'Your review session has expired or the form was invalid. Open the case again.');
     const decision=String(req.body.decision||'');
     const note=String(req.body.note||'').trim().slice(0,2000);
-    if(!ALLOWED.has(decision)||(!canManage(req.session.user)&&!STAFF_ALLOWED.has(decision)))
+    if(!ALLOWED.has(decision)||(!req.fullReview&&!STAFF_ALLOWED.has(decision)))
       return alertPage(res,403,'Only a manager or owner can verify a case. Staff can flag it for correction or hold.');
     if(note.length<12)return alertPage(res,422,'Please write at least 12 characters explaining the decision.');
     const all=await authenticatedCases(req);
@@ -159,6 +164,11 @@ router.post('/data-review/case/:id/decision',protectedPage,requireAuth,authorize
     const conn=await db.getConnection();
     try{
       await conn.beginTransaction();
+      if(req.fullReview&&!canManage(req.session.user)){
+        if(!await delegation.inTransaction(req,res,conn,'reviews.decide')){await conn.rollback();return alertPage(res,403,'Your additional review responsibility has been withdrawn.');}
+        const current=(await authenticatedCases(req,conn)).find(x=>x.id===id);
+        if(!current||current.fingerprint!==selected.fingerprint){await conn.rollback();return alertPage(res,409,'The underlying review evidence changed. Reload the case.');}
+      }
       const [prev]=await conn.execute('SELECT revision FROM tk2m_review_decisions WHERE case_id=? FOR UPDATE',[id]);
       const revision=Number(prev[0]?.revision||0);
       if(revision!==expectedRevision){
