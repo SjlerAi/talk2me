@@ -1,0 +1,21 @@
+/* Compact Administration Centre only. No global tile or role changes. */
+.t2m-admin-compact { color:var(--tk2m-ink,#18324d); min-width:0; max-width:1440px; margin:0 auto; }
+.t2m-admin-compact .t2m-admin-preview-head {display:flex;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 0 12px;padding:0;min-width:0;flex-wrap:wrap}
+.t2m-admin-compact .t2m-admin-preview-head h1 {font-size:clamp(21px,2.2vw,28px);line-height:1.18;margin:0 0 3px;font-weight:750}
+.t2m-admin-compact .t2m-admin-preview-head p {font-size:12px;line-height:1.4;margin:0;color:var(--tk2m-muted,#52687e)}
+.t2m-admin-compact .t2m-admin-preview-head .btn {padding:8px 12px;min-height:36px;font-size:12px}
+.t2m-admin-compact .t2m-admin-compact-groups {display:grid;gap:8px;min-width:0}
+.t2m-admin-compact > .t2m-admin-compact-group {margin-bottom:8px}
+.t2m-admin-compact .t2m-admin-compact-group {background:var(--tk2m-blue-soft,#f3f8fd);border:1px solid var(--tk2m-stroke,#d6e4f0);border-radius:9px;padding:8px 10px;min-width:0;box-shadow:none;margin-top:0}
+.t2m-admin-compact .t2m-admin-compact-group > h2 {font-size:12px;line-height:1.25;text-transform:uppercase;letter-spacing:.055em;font-weight:750;margin:0 0 7px;color:var(--tk2m-navy,#153b64)}
+.t2m-admin-compact .t2m-admin-compact-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0}
+.t2m-admin-compact a.t2m-admin-compact-link {box-sizing:border-box;display:flex;align-items:center;gap:8px;min-width:0;min-height:40px;padding:6px 9px;border:1px solid var(--tk2m-stroke,#d6e4f0);border-radius:7px;background:#fff;color:var(--tk2m-navy,#153b64);text-decoration:none;font-size:13px;font-weight:650;line-height:1.2;box-shadow:none;transform:none}
+.t2m-admin-compact a.t2m-admin-compact-link:hover {background:var(--tk2m-sky,#e7f2fc);border-color:var(--tk2m-blue,#22649d);text-decoration:none;transform:none}
+.t2m-admin-compact a.t2m-admin-compact-link:focus-visible {outline:3px solid var(--tk2m-blue,#22649d);outline-offset:2px}
+.t2m-admin-compact .t2m-admin-compact-icon {display:grid;place-items:center;flex:0 0 24px;width:24px;height:24px;border-radius:5px;background:var(--tk2m-sky,#e7f2fc);color:var(--tk2m-navy,#153b64);font-size:13px;font-weight:700}
+.t2m-admin-compact .t2m-admin-compact-label {min-width:0;overflow-wrap:anywhere}
+@media(min-width:1100px){.t2m-admin-compact .t2m-admin-compact-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:850px){.t2m-admin-compact .t2m-admin-compact-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.t2m-admin-compact .t2m-admin-compact-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.t2m-admin-compact .t2m-admin-compact-group{padding:7px}.t2m-admin-compact a.t2m-admin-compact-link{min-height:44px;font-size:12px;gap:5px;padding:6px}.t2m-admin-compact .t2m-admin-compact-icon{flex-basis:20px;width:20px;height:20px;font-size:11px}}
+@media(max-width:340px){.t2m-admin-compact .t2m-admin-compact-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.t2m-admin-compact .t2m-admin-compact-label{font-size:11.5px}}
+@media(prefers-reduced-motion:reduce){.t2m-admin-compact a.t2m-admin-compact-link{transition:none}}
