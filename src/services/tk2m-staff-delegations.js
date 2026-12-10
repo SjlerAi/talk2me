@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'attendance.leave',label:'Attendance — manage leave for other active non-owner staff (no time corrections or system settings)',group:'Staff & team work',path:'/backoffice/attendance?tab=leave',icon:'◷',baseline:Object.freeze(['owner','manager','admin'])}),
+  Object.freeze({key:'attendance.time',label:'Attendance — add and correct time records for other active non-owner staff (no leave or system settings)',group:'Staff & team work',path:'/backoffice/attendance?tab=time',icon:'◷',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'upgrades.reconcile',label:'Supplier Upgrade Reconciliation — compare supplier workbook with CRM and download discrepancies (no CRM changes or staff delivery)',group:'Upgrades',path:'/upgrade-centre?view=reconciliation',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'imports.report',label:'Monthly Import Management — view all imported records, safety previews and CSV (no approvals or finalisation)',group:'Data & verification',path:'/backoffice/monthly-import-management',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'customers.assign',label:'Account Assignments — reallocate verified customer accounts and linked lines',group:'Customers & assignments',path:'/clients/assignment-centre?view=manage',icon:'C',baseline:Object.freeze(['owner','manager'])}),
@@ -26,11 +28,11 @@ const CATALOG = Object.freeze([
 const PROTECTED = Object.freeze([
   'Grant or withdraw other staff permissions', 'Change staff identity, access level or password',
   'Owner-protected archive and destructive actions', 'Protected approvals and self-approval restrictions',
-  'Owner email, Zippy identity and external customer sending'
+  'Owner email, Zippy identity and external customer sending', 'Global working-hours and attendance rule configuration'
 ]);
 const PENDING = Object.freeze([
   'Customer editing and account-detail corrections','Optional Excel delivery',
-  'Merge Planner proposal storage and independent approval','Monthly import upload, matching, exception correction, approvals and finalisation','Other task administration and attendance settings',
+  'Merge Planner proposal storage and independent approval','Monthly import upload, matching, exception correction, approvals and finalisation','Other task administration',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));

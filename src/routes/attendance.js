@@ -3,6 +3,9 @@ const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const attendance = require('../services/attendance');
 const { trackEvent } = require('../services/usage-telemetry');
+const crypto = require('node:crypto');
+const staffDelegation = require('../middleware/tk2m-staff-delegation');
+const delegationService = require('../services/tk2m-staff-delegations');
 
 const router = express.Router();
 
@@ -18,6 +21,50 @@ function requireManagement(req, res, next) {
   next();
 }
 
+const attendanceRoles=['owner','manager','admin'];
+const manageLeave=staffDelegation.guard('attendance.leave',attendanceRoles,requireManagement);
+const manageTime=staffDelegation.guard('attendance.time',attendanceRoles,requireManagement);
+const manageAttendance=staffDelegation.guardAny(['attendance.leave','attendance.time'],attendanceRoles,requireManagement);
+function permissionError(status,message){return Object.assign(new Error(message),{status,expose:true});}
+function delegatedActor(req){return !isManagement(req.session.user);}
+function csrf(req){
+  if(!req.session.attendanceDelegationCsrf)req.session.attendanceDelegationCsrf=crypto.randomBytes(32).toString('hex');
+  return req.session.attendanceDelegationCsrf;
+}
+function validCsrf(req){
+  const a=String(req.body?.attendance_csrf||''),b=String(req.session.attendanceDelegationCsrf||'');
+  return /^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
+}
+function writeError(error,res,next){
+  if(error.expose&&[400,403,409].includes(error.status))return res.status(error.status).render('error',{title:'Attendance',message:error.message});
+  return next(error);
+}
+async function targetForWrite(conn,req,staffId){
+  const id=delegationService.staffId(staffId);
+  if(!id||id===Number(req.session.user.id))throw permissionError(403,'Your own attendance cannot be changed using a delegated responsibility.');
+  const [[row]]=await conn.execute('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[id]);
+  if(!row||Number(row.is_active)!==1||row.deleted_at!=null||!['staff','admin','manager'].includes(row.role))throw permissionError(403,'The target must be another active non-owner staff member.');
+  return id;
+}
+async function attendanceWrite(req,res,key,work){
+  const delegated=delegatedActor(req);
+  if(delegated&&!validCsrf(req))throw permissionError(403,'The attendance form has expired. Reopen the attendance register.');
+  const conn=await db.getConnection();
+  try{
+    await conn.beginTransaction();
+    if(delegated&&!await staffDelegation.inTransaction(req,res,conn,key))throw permissionError(403,'This responsibility has been withdrawn.');
+    const result=await work(conn,delegated);
+    if(delegated)await conn.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES(?,?,?,?,?,?,?)',[req.session.user.id,result.action,result.entity,result.id,result.action,JSON.stringify(result.before??null),JSON.stringify(result.after??null)]);
+    await conn.commit();
+  }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+}
+function validDelegatedDateTime(value){
+  return Boolean(value&&delegationService.date(value.slice(0,10))&&/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value.slice(11)));
+}
+async function rejectTimeOverlap(conn,staffId,start,end,excluded=0){
+  const [rows]=await conn.execute('SELECT id FROM attendance_sessions WHERE staff_id=:staffId AND id<>:excluded AND clock_in_at<:end AND COALESCE(clock_out_at,NOW())>:start LIMIT 1 FOR UPDATE',{staffId,excluded,start,end});
+  if(rows.length)throw permissionError(409,'The time overlaps an existing attendance record.');
+}
 function clean(value, max = 1000) {
   return String(value || '').trim().slice(0, max);
 }
@@ -121,10 +168,15 @@ router.get('/attendance/my', requireAuth, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.get('/backoffice/attendance', requireAuth, requireManagement, async (req, res, next) => {
+router.get('/backoffice/attendance', requireAuth, manageAttendance, async (req, res, next) => {
   try {
     await attendance.ensureAttendanceSchema();
     const { settings, schedule } = await attendance.getSettings();
+    const delegated=delegatedActor(req);
+    const canManageLeave=!delegated||await staffDelegation.has(req,res,'attendance.leave',{log:false});
+    const canManageTime=!delegated||await staffDelegation.has(req,res,'attendance.time',{log:false});
+    if(!canManageLeave&&!canManageTime)return res.status(403).render('error',{title:'Access denied',message:'This responsibility has been withdrawn.'});
+    const allowedTarget=person=>!delegated||Number(person.id)!==Number(req.session.user.id)&&['staff','admin','manager'].includes(person.role);
     const [staff] = await db.query(`SELECT id,full_name,role,email FROM staff_users WHERE is_active=1 ORDER BY full_name`);
     const [todaySessions] = await db.query(`SELECT a.*,s.full_name
       FROM attendance_sessions a JOIN staff_users s ON s.id=a.staff_id
@@ -150,6 +202,8 @@ router.get('/backoffice/attendance', requireAuth, requireManagement, async (req,
       JOIN staff_users manager ON manager.id=x.adjusted_by
       ORDER BY x.created_at DESC LIMIT 50`);
 
+    const eligibleStaff=staff.filter(allowedTarget),eligibleIds=new Set(eligibleStaff.map(row=>Number(row.id)));
+    const allowedRow=row=>!delegated||eligibleIds.has(Number(row.staff_id));
     const sessionByStaff = new Map();
     for (const row of todaySessions) {
       const current = sessionByStaff.get(Number(row.staff_id)) || { rows: [], minutes: 0, active: false, firstIn: null, lastOut: null };
@@ -161,7 +215,7 @@ router.get('/backoffice/attendance', requireAuth, requireManagement, async (req,
       sessionByStaff.set(Number(row.staff_id), current);
     }
     const leaveByStaff = new Map(todayLeave.map(row => [Number(row.staff_id), row]));
-    const register = staff.map(person => {
+    const register = eligibleStaff.map(person => {
       const info = sessionByStaff.get(Number(person.id));
       const leaveToday = leaveByStaff.get(Number(person.id));
       return {
@@ -176,8 +230,12 @@ router.get('/backoffice/attendance', requireAuth, requireManagement, async (req,
     });
 
     res.render('attendance-admin', {
-      title: 'Attendance Register', settings, schedule, staff, register, recentSessions,
-      leaveTypes, leaveRecords, adjustments, hoursLabel,
+      title: 'Attendance Register', settings, schedule, staff:eligibleStaff, register,
+      recentSessions:canManageTime?recentSessions.filter(allowedRow):[],
+      leaveTypes:canManageLeave?leaveTypes:[],leaveRecords:canManageLeave?leaveRecords.filter(allowedRow):[],
+      adjustments:canManageTime?adjustments.filter(allowedRow):[],hoursLabel,
+      delegatedAttendance:delegated,canManageLeave,canManageTime,canConfigure:!delegated,
+      attendanceCsrf:delegated?csrf(req):'',requestedTab:String(req.query.tab||''),
       saved: req.query.saved || null,
       error: null
     });
@@ -220,7 +278,7 @@ router.post('/backoffice/attendance/settings', requireAuth, requireManagement, a
   } catch (error) { next(error); }
 });
 
-router.post('/backoffice/attendance/manual-entry', requireAuth, requireManagement, async (req, res, next) => {
+router.post('/backoffice/attendance/manual-entry', requireAuth, manageTime, async (req, res, next) => {
   try {
     await attendance.ensureAttendanceSchema();
     const staffId = Number(req.body.staff_id);
@@ -229,78 +287,106 @@ router.post('/backoffice/attendance/manual-entry', requireAuth, requireManagemen
     const reason = clean(req.body.reason);
     if (!staffId || !clockInAt || !clockOutAt || !reason) throw new Error('Select a staff member, both times and a reason.');
     if (new Date(clockOutAt) <= new Date(clockInAt)) throw new Error('Clock-out must be after clock-in.');
-    await db.execute(`INSERT INTO attendance_sessions
-      (staff_id,work_date,clock_in_at,clock_out_at,status,clock_in_source,clock_out_source,notes)
-      VALUES (:staffId,DATE(:clockInAt),:clockInAt,:clockOutAt,'manual','manual','manual',:notes)`, {
-      staffId, clockInAt, clockOutAt, notes: `Manual entry by ${req.session.user.full_name}: ${reason}`
+    await attendanceWrite(req,res,'attendance.time',async(conn,delegated)=>{
+      if(delegated){
+        await targetForWrite(conn,req,staffId);
+        if(!validDelegatedDateTime(clockInAt)||!validDelegatedDateTime(clockOutAt)||clockOutAt>new Date().toISOString().slice(0,19).replace('T',' '))throw permissionError(400,'Enter valid past attendance times.');
+        await rejectTimeOverlap(conn,staffId,clockInAt,clockOutAt);
+      }
+      const [result]=await conn.execute(`INSERT INTO attendance_sessions
+        (staff_id,work_date,clock_in_at,clock_out_at,status,clock_in_source,clock_out_source,notes)
+        VALUES (:staffId,DATE(:clockInAt),:clockInAt,:clockOutAt,'manual','manual','manual',:notes)`,{
+        staffId,clockInAt,clockOutAt,notes:`Manual entry by ${req.session.user.full_name}: ${reason}`
+      });
+      return {action:'delegated_attendance_manual_entry',entity:'attendance_sessions',id:result.insertId,after:{staffId,clockInAt,clockOutAt}};
     });
     res.redirect(`${res.locals.basePath}/backoffice/attendance?saved=manual`);
-  } catch (error) { next(error); }
+  } catch(error){writeError(error,res,next);}
 });
 
-router.post('/backoffice/attendance/adjust', requireAuth, requireManagement, async (req, res, next) => {
+router.post('/backoffice/attendance/adjust', requireAuth, manageTime, async (req, res, next) => {
   try {
     await attendance.ensureAttendanceSchema();
-    const sessionId = Number(req.body.session_id);
-    const adjustedIn = validDateTime(req.body.adjusted_clock_in_at);
-    const adjustedOut = validDateTime(req.body.adjusted_clock_out_at);
-    const reason = clean(req.body.reason);
-    if (!sessionId || !adjustedIn || !adjustedOut || !reason) throw new Error('Select a record, enter both corrected times and provide a reason.');
-    if (new Date(adjustedOut) <= new Date(adjustedIn)) throw new Error('Corrected clock-out must be after clock-in.');
-    const [[session]] = await db.execute('SELECT * FROM attendance_sessions WHERE id=:id LIMIT 1', { id: sessionId });
-    if (!session) throw new Error('Attendance record not found.');
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
+    const sessionId=Number(req.body.session_id);
+    const adjustedIn=validDateTime(req.body.adjusted_clock_in_at);
+    const adjustedOut=validDateTime(req.body.adjusted_clock_out_at);
+    const reason=clean(req.body.reason);
+    if(!sessionId||!adjustedIn||!adjustedOut||!reason)throw new Error('Select a record, enter both corrected times and provide a reason.');
+    if(new Date(adjustedOut)<=new Date(adjustedIn))throw new Error('Corrected clock-out must be after clock-in.');
+    await attendanceWrite(req,res,'attendance.time',async(conn,delegated)=>{
+      const [[session]]=await conn.execute('SELECT * FROM attendance_sessions WHERE id=:id FOR UPDATE',{id:sessionId});
+      if(!session)throw permissionError(400,'Attendance record not found.');
+      if(delegated){
+        await targetForWrite(conn,req,session.staff_id);
+        if(!validDelegatedDateTime(adjustedIn)||!validDelegatedDateTime(adjustedOut)||adjustedOut>new Date().toISOString().slice(0,19).replace('T',' '))throw permissionError(400,'Enter valid past attendance times.');
+        await rejectTimeOverlap(conn,session.staff_id,adjustedIn,adjustedOut,sessionId);
+      }
       await conn.execute(`INSERT INTO attendance_adjustments
         (attendance_session_id,staff_id,original_clock_in_at,original_clock_out_at,adjusted_clock_in_at,adjusted_clock_out_at,reason,adjusted_by)
-        VALUES (:sessionId,:staffId,:originalIn,:originalOut,:adjustedIn,:adjustedOut,:reason,:adjustedBy)`, {
-        sessionId, staffId: session.staff_id, originalIn: session.clock_in_at, originalOut: session.clock_out_at,
-        adjustedIn, adjustedOut, reason, adjustedBy: req.session.user.id
+        VALUES (:sessionId,:staffId,:originalIn,:originalOut,:adjustedIn,:adjustedOut,:reason,:adjustedBy)`,{
+        sessionId,staffId:session.staff_id,originalIn:session.clock_in_at,originalOut:session.clock_out_at,adjustedIn,adjustedOut,reason,adjustedBy:req.session.user.id
       });
       await conn.execute(`UPDATE attendance_sessions SET work_date=DATE(:adjustedIn),clock_in_at=:adjustedIn,
         clock_out_at=:adjustedOut,status='adjusted',clock_in_source='adjustment',clock_out_source='adjustment',
-        notes=CONCAT_WS(' | ',notes,:note) WHERE id=:sessionId`, {
-        adjustedIn, adjustedOut, note: `Adjusted by ${req.session.user.full_name}: ${reason}`, sessionId
+        notes=CONCAT_WS(' | ',notes,:note) WHERE id=:sessionId`,{
+        adjustedIn,adjustedOut,note:`Adjusted by ${req.session.user.full_name}: ${reason}`,sessionId
       });
-      await conn.commit();
-    } catch (error) {
-      await conn.rollback();
-      throw error;
-    } finally { conn.release(); }
+      return {action:'delegated_attendance_adjusted',entity:'attendance_sessions',id:sessionId,before:{staffId:session.staff_id,clockInAt:session.clock_in_at,clockOutAt:session.clock_out_at},after:{staffId:session.staff_id,clockInAt:adjustedIn,clockOutAt:adjustedOut}};
+    });
     res.redirect(`${res.locals.basePath}/backoffice/attendance?saved=adjustment`);
-  } catch (error) { next(error); }
+  }catch(error){writeError(error,res,next);}
 });
 
-router.post('/backoffice/attendance/leave', requireAuth, requireManagement, async (req, res, next) => {
-  try {
+router.post('/backoffice/attendance/leave', requireAuth, manageLeave, async (req,res,next)=>{
+  try{
     await attendance.ensureAttendanceSchema();
-    const staffId = Number(req.body.staff_id);
-    const leaveTypeId = Number(req.body.leave_type_id);
-    const startDate = validDate(req.body.start_date);
-    const endDate = validDate(req.body.end_date);
-    const reason = clean(req.body.reason);
-    if (!staffId || !leaveTypeId || !startDate || !endDate) throw new Error('Select staff, leave type and dates.');
-    if (new Date(endDate) < new Date(startDate)) throw new Error('Leave end date cannot be before the start date.');
-    const manualDays = Number(req.body.leave_days);
-    const leaveDays = Number.isFinite(manualDays) && manualDays > 0 ? manualDays : await attendance.countWorkdays(startDate, endDate);
-    if (!leaveDays) throw new Error('The selected dates contain no configured working days.');
-    await db.execute(`INSERT INTO staff_leave_records
-      (staff_id,leave_type_id,start_date,end_date,leave_days,status,reason,approved_by,created_by)
-      VALUES (:staffId,:leaveTypeId,:startDate,:endDate,:leaveDays,'approved',:reason,:approvedBy,:createdBy)`, {
-      staffId, leaveTypeId, startDate, endDate, leaveDays, reason: reason || null,
-      approvedBy: req.session.user.id, createdBy: req.session.user.id
+    const staffId=Number(req.body.staff_id);
+    const leaveTypeId=Number(req.body.leave_type_id);
+    const startDate=validDate(req.body.start_date);
+    const endDate=validDate(req.body.end_date);
+    const reason=clean(req.body.reason);
+    if(!staffId||!leaveTypeId||!startDate||!endDate)throw new Error('Select staff, leave type and dates.');
+    if(new Date(endDate)<new Date(startDate))throw new Error('Leave end date cannot be before the start date.');
+    const manualDays=Number(req.body.leave_days);
+    const leaveDays=Number.isFinite(manualDays)&&manualDays>0?manualDays:await attendance.countWorkdays(startDate,endDate);
+    if(!leaveDays)throw new Error('The selected dates contain no configured working days.');
+    await attendanceWrite(req,res,'attendance.leave',async(conn,delegated)=>{
+      if(delegated){
+        await targetForWrite(conn,req,staffId);
+        if(!delegationService.date(startDate)||!delegationService.date(endDate)||!reason||leaveDays>100||!Number.isInteger(leaveDays*2))throw permissionError(400,'Enter valid dates, half-day increments and a reason.');
+        const [[type]]=await conn.execute('SELECT id FROM leave_types WHERE id=? AND is_active=1 FOR UPDATE',[leaveTypeId]);
+        if(!type)throw permissionError(400,'Choose an active leave type.');
+        const [overlap]=await conn.execute("SELECT id FROM staff_leave_records WHERE staff_id=:staffId AND status='approved' AND start_date<=:endDate AND end_date>=:startDate LIMIT 1 FOR UPDATE",{staffId,startDate,endDate});
+        if(overlap.length)throw permissionError(409,'Leave already exists for this employee in the selected period.');
+      }
+      const [result]=await conn.execute(`INSERT INTO staff_leave_records
+        (staff_id,leave_type_id,start_date,end_date,leave_days,status,reason,approved_by,created_by)
+        VALUES (:staffId,:leaveTypeId,:startDate,:endDate,:leaveDays,'approved',:reason,:approvedBy,:createdBy)`,{
+        staffId,leaveTypeId,startDate,endDate,leaveDays,reason:reason||null,approvedBy:req.session.user.id,createdBy:req.session.user.id
+      });
+      return {action:'delegated_attendance_leave_added',entity:'staff_leave_records',id:result.insertId,after:{staffId,leaveTypeId,startDate,endDate,leaveDays,status:'approved'}};
     });
     res.redirect(`${res.locals.basePath}/backoffice/attendance?saved=leave`);
-  } catch (error) { next(error); }
+  }catch(error){writeError(error,res,next);}
 });
 
-router.post('/backoffice/attendance/leave/:id/cancel', requireAuth, requireManagement, async (req, res, next) => {
-  try {
+router.post('/backoffice/attendance/leave/:id/cancel', requireAuth, manageLeave, async (req,res,next)=>{
+  try{
     await attendance.ensureAttendanceSchema();
-    await db.execute(`UPDATE staff_leave_records SET status='cancelled',updated_at=NOW() WHERE id=:id`, { id: Number(req.params.id) });
+    const id=Number(req.params.id);
+    await attendanceWrite(req,res,'attendance.leave',async(conn,delegated)=>{
+      let record=null;
+      if(delegated){
+        [[record]]=await conn.execute('SELECT id,staff_id,status FROM staff_leave_records WHERE id=? FOR UPDATE',[id]);
+        if(!record)throw permissionError(400,'Leave record not found.');
+        await targetForWrite(conn,req,record.staff_id);
+        if(record.status!=='approved')throw permissionError(409,'Only approved leave can be cancelled.');
+      }
+      await conn.execute("UPDATE staff_leave_records SET status='cancelled',updated_at=NOW() WHERE id=:id",{id});
+      return {action:'delegated_attendance_leave_cancelled',entity:'staff_leave_records',id,before:record,after:{status:'cancelled'}};
+    });
     res.redirect(`${res.locals.basePath}/backoffice/attendance?saved=leave-cancelled`);
-  } catch (error) { next(error); }
+  }catch(error){writeError(error,res,next);}
 });
 
 module.exports = router;
