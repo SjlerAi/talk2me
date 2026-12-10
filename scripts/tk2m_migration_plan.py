@@ -4,8 +4,9 @@ Lexical SQL parser and additive dialect adapted from proven Kloka Devtest
 commit 8e3636f826449ba32cf132fc4106f4afdb72e748,
 ops/mariadb_migration_plan.py, blob 11dbb59bc9feb34f3316d981a83caa9d2eeefd6b.
 Retain TK2M's existing schema_migrations ledger and reviewed 039/040 baseline.
-This module never connects to a database, reads credentials, changes grants,
-or executes SQL. Reviewed SQL, exact plan approval, scoped DB identity,
+This module never opens a database connection, reads credentials, changes grants,
+or installs a production entrypoint. The execution core accepts reviewed adapter
+callbacks only. Reviewed SQL, exact plan approval, scoped DB identity,
 independent recovery verification, and the installed paired driver remain
 mandatory. Lexical screening is not a substitute for those safeguards.
 """
