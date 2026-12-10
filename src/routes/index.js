@@ -1098,7 +1098,7 @@ function clientPayload(body) {
 }
 
 
-router.get('/backoffice/reports/new-contacts', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guard('reports.new_contacts',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
     const today = new Date();
     const defaultFrom = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0,10);
@@ -1308,7 +1308,7 @@ router.post('/backoffice/clients/:id', requireAuth, requireRole('owner','manager
 });
 
 
-router.get('/backoffice/reports/birthday-corrections', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/backoffice/reports/birthday-corrections', requireAuth, staffDelegation.guard('reports.birthday_corrections',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
     const [rows] = await db.query(`SELECT bc.id,bc.client_id,c.client_name,c.cell_number,c.id_number,
       bc.previous_birthday,bc.derived_birthday,bc.corrected_at
@@ -1320,7 +1320,7 @@ router.get('/backoffice/reports/birthday-corrections', requireAuth, requireOwner
 });
 
 
-router.get('/backoffice/inquiries', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/backoffice/inquiries', requireAuth, staffDelegation.guard('reports.inquiries',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
     const from = String(req.query.from || '').trim();
     const to = String(req.query.to || '').trim();
@@ -1377,7 +1377,7 @@ router.get('/backoffice/inquiries', requireAuth, requireOwnerRole, async (req,re
   } catch(e){ next(e); }
 });
 
-router.get('/backoffice/inquiries.csv', requireAuth, requireOwnerRole, async (req,res,next) => {
+router.get('/backoffice/inquiries.csv', requireAuth, staffDelegation.guard('reports.inquiries',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
   try {
     const where=['1=1']; const params={};
     const from=String(req.query.from||'').trim(),to=String(req.query.to||'').trim(),q=String(req.query.q||'').trim(),status=String(req.query.status||'').trim();
