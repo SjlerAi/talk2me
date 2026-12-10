@@ -85,6 +85,8 @@ const flag = value => String(value||'').trim().toLowerCase()==='true';
 // backup/recovery and the host release lock. This script is only its exact
 // migration operation; no release control or server access is introduced.
 function parseMigrationMode(args,env) {
+  if(args.some(x=>x.startsWith('--plan-sha256=')))
+    return require('./tk2m-run-reviewed-migration').parsePlanMode(args,env);
   const touchesLive = flag(env.CRM_LIVE_MODE) ||
     String(env.DB_NAME||'').trim()===LIVE_DB ||
     String(env.APP_URL||'').trim()==='https://crm.tk2m.co.za';
@@ -196,6 +198,10 @@ async function main() {
   const db=require('../src/config/db');
   try{
     if(mode.kind==='legacy')return await runLegacy(db);
+    if(mode.kind==='reviewedPlan'){
+      const result=await require('./tk2m-run-reviewed-migration').runReviewedMigration(db,mode);
+      console.log('TK2M_EXACT_MIGRATION '+JSON.stringify(result));return;
+    }
     const result=await applyExact040(db,mode);
     console.log('TK2M_EXACT_MIGRATION_040 '+JSON.stringify(result));
   }finally{await db.end();}

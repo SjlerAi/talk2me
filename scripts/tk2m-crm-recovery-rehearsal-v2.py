@@ -27,6 +27,8 @@ from pathlib import Path
 
 OPS = Path("/home/talk/crm-live/ops")
 BACKUPS = Path("/home/talk/crm-live/backups")
+APP = Path("/home/talk/repositories/talk2me-crm-stage")
+PLAN_HELPER_BLOB = "3dff98a816e7290bfeb179fb116e9847a74f6a1a"
 CLIENT = "/bin/mariadb"
 SOURCE = "talk_crm_stage"
 RECOVERY = "talk_crm_recovery_261209"
@@ -131,7 +133,7 @@ def verify_config():
 def client():
     return [CLIENT, "--defaults-file=" + str(CONFIG), "--protocol=socket",
             "--host=localhost", "--user=" + USER, "--database=" + RECOVERY,
-            "--batch", "--skip-column-names", "--raw", "--binary-mode",
+            "--batch", "--skip-column-names", "--raw", "--binary-mode", "--default-character-set=utf8mb4",
             "--local-infile=0", "--skip-reconnect"]
 
 
@@ -186,15 +188,19 @@ def bounded_client(input_file, timeout, capture, refusal):
             proc.stdout.close()
 
 
-def query(sql, timeout=90):
+def query_bytes(sql, timeout=90):
     with tempfile.TemporaryFile(dir=str(OPS)) as input_file:
         input_file.write(sql.encode("utf-8"))
         input_file.seek(0)
         result = bounded_client(input_file, timeout, True, "recovery database query refused")
-    return result.decode("utf-8", errors="strict").strip()
+    return result
 
 
-def isolation():
+def query(sql, timeout=90):
+    return query_bytes(sql, timeout).decode("utf-8", errors="strict").strip()
+
+
+def isolation(needs_trigger=False):
     verify_config()
     identity = query("SELECT DATABASE(),CURRENT_USER(),VERSION();").split("\t")
     require(len(identity) == 3 and identity[0] == RECOVERY
@@ -206,8 +212,10 @@ def isolation():
     target = q(USER) + "@" + q("localhost")
     literal_scope = chr(96) + RECOVERY.replace("_", "\\_") + chr(96) + ".*"
     allowed = {"SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REFERENCES",
-               "INDEX", "ALTER", "CREATE TEMPORARY TABLES", "LOCK TABLES", "CREATE VIEW", "SHOW VIEW"}
+               "INDEX", "ALTER", "CREATE TEMPORARY TABLES", "LOCK TABLES", "CREATE VIEW", "SHOW VIEW", "TRIGGER"}
     required = {"SELECT", "INSERT", "CREATE", "DROP", "REFERENCES", "INDEX", "ALTER", "LOCK TABLES", "CREATE VIEW", "SHOW VIEW"}
+    if needs_trigger:
+        required.update({"TRIGGER", "UPDATE"})
     seen = set()
     for row in query("SHOW GRANTS;").splitlines():
         match = re.fullmatch(r"GRANT (.+?) ON (.+?) TO (.+)", row)
@@ -227,7 +235,7 @@ def isolation():
             "recovery account sees other databases")
 
 
-def object_inventory():
+def object_inventory(triggers=()):
     tables, views = set(), set()
     text = query("SELECT TABLE_NAME,TABLE_TYPE,COALESCE(ENGINE,'') FROM information_schema.TABLES "
                  "WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME;")
@@ -244,8 +252,9 @@ def object_inventory():
                     "unsupported recovery view")
             views.add(name)
     require(len(tables) + len(views) <= MAX_TABLES, "recovery object limit")
-    objects = query("SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE())"
-                    "+(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE())"
+    actual = query("SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;")
+    require(set(actual.splitlines()) == set(triggers), "unexpected recovery trigger inventory")
+    objects = query("SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE())"
                     "+(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE());")
     require(objects == "0", "unexpected recovery executable objects")
     return tables, views
@@ -292,6 +301,7 @@ KEY_COLUMN = IDENT + rb"(?:\(\d+\))?(?:\s+(?:ASC|DESC))?"
 KEY_COLUMNS = rb"\(" + KEY_COLUMN + rb"(?:,\s*" + KEY_COLUMN + rb")*\)"
 KEY = re.compile(rb"(?:PRIMARY KEY|(?:UNIQUE )?KEY " + IDENT + rb") " + KEY_COLUMNS
                  + rb"(?: USING BTREE)?", re.I)
+CHECK = re.compile(rb"CONSTRAINT " + IDENT + rb" CHECK \(" + IDENT + rb" IS NULL OR " + IDENT + rb" >= " + IDENT + rb"\)", re.I)
 FK = re.compile(rb"CONSTRAINT " + IDENT + rb" FOREIGN KEY " + KEY_COLUMNS
                 + rb" REFERENCES " + IDENT + rb"\s*" + KEY_COLUMNS
                 + rb"(?: ON (?:DELETE|UPDATE) (?:RESTRICT|CASCADE|SET NULL|NO ACTION)){0,2}", re.I)
@@ -336,7 +346,7 @@ def validate_ddl(ddl):
         comma = n != len(lines[1:-1]) - 1
         require(line.endswith(b",") == comma, "unsupported table DDL separator")
         body = line[:-1] if comma else line
-        require(any(pattern.fullmatch(body) for pattern in (COLUMN, KEY, FK)),
+        require(any(pattern.fullmatch(body) for pattern in (COLUMN, KEY, FK, CHECK)),
                 "unsupported table DDL definition")
 
 
@@ -468,7 +478,241 @@ def verify_views(views):
                 "restored view readback failed")
 
 
-def inspect_dump(p, verified):
+
+def reviewed_plan_helper():
+    # Installed source reviewed with the driver and this helper as a pair.
+    # Never import candidate Python code or any arbitrary path from a dump.
+    import importlib.util
+    p = OPS / "tk2m_migration_plan.py"
+    s = file_identity(p, 0o700)
+    require(0 < s.st_size <= 1024 * 1024, "migration plan helper size")
+    data = p.read_bytes()
+    require(hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+            == PLAN_HELPER_BLOB, "reviewed migration plan helper differs")
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("tk2m_reviewed_plan", str(p))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    require(p.read_bytes() == data, "reviewed migration plan helper changed")
+    return module
+
+
+def read_reviewed_plans(args):
+    if args.prior_plan_sha is None and args.plan_sha is None:
+        require(not os.path.lexists(str(APP / "migrations/plan.json")), "prior migration plan approval absent")
+        return None, (), ()
+    mod = reviewed_plan_helper()
+    prior = ()
+    if args.prior_plan_sha is not None:
+        require(HEX.fullmatch(args.prior_plan_sha), "prior migration plan digest")
+        reader = mod.repository_reader(str(APP))
+        raw = reader(mod.PLAN_PATH)
+        require(mod.digest(raw) == args.prior_plan_sha, "prior migration plan differs")
+        prior = mod.load_plan(raw, reader)
+    else:
+        require(not os.path.lexists(str(APP / mod.PLAN_PATH)), "prior migration plan approval absent")
+    if args.plan_sha is None:
+        require(args.migration_file is None and args.migration_sha is None, "legacy migration with reviewed history refused")
+        return mod, prior, prior
+    require(HEX.fullmatch(args.plan_sha) and args.migration_file is not None
+            and args.migration_sha is not None and HEX.fullmatch(args.migration_sha), "exact migration plan approval absent")
+    root = OPS / "release-journals-v2" / args.request / "candidate"
+    reader = mod.repository_reader(str(root))
+    raw = reader(mod.PLAN_PATH)
+    require(mod.digest(raw) == args.plan_sha, "candidate migration plan differs")
+    loaded = mod.load_plan(raw, reader)
+    require(len(loaded) == len(prior) + 1 and loaded[:-1] == prior,
+            "historical migration plan changed or multiple additions")
+    m = loaded[-1]
+    require(Path(args.migration_file) == root / m.file and args.migration_sha == m.sha256,
+            "exact migration staging identity")
+    return mod, prior, loaded
+
+
+def trigger_contracts(mod, plan):
+    out = {}
+    for migration in plan:
+        for sql in migration.sql:
+            match = mod.TRIGGER_HEADER.fullmatch(sql[:-1])
+            if match is not None:
+                name, table, body, target = match.groups()
+                require(name not in out, "duplicate reviewed trigger")
+                out[name] = (sql, table, target, tuple(mod.TOKEN.findall(body)))
+    return out
+
+
+# Only the MariaDB 10.11 trigger wrapper demonstrated in actual synthetic
+# dump output is accepted. All trigger SQL is matched to reviewed source and
+# reconstructed from that source, never executed from the dump.
+def check_trigger_dump(mod, envelope, contracts):
+    header = (rb"/\*!50003 CREATE\*/\s*/\*!50017 DEFINER=\x60"
+              + SOURCE_DEFINER.encode() + rb"\x60@\x60localhost\x60\*/\s*"
+              + rb"/\*!50003 (TRIGGER .+?)\s*\*/;;")
+    match = re.fullmatch(header, envelope, re.S)
+    require(match is not None, "unsupported or unreviewed source trigger envelope")
+    sql = "CREATE " + match[1].decode("utf-8")
+    parts = mod.TRIGGER_HEADER.fullmatch(sql)
+    require(parts is not None, "unsupported dumped trigger definition")
+    name, table, body, target = parts.groups()
+    approved = contracts.get(name)
+    require(approved is not None and (table, target, tuple(mod.TOKEN.findall(body))) == approved[1:],
+            "dumped trigger differs from reviewed contract")
+    return name, approved[0]
+
+
+def trigger_session(line, context):
+    """Recognize bounded MariaDB trigger-session wrappers without replaying them."""
+    match = re.fullmatch(rb"/\*!(?:50003|50005) SET\s+([^;]+?)\s*\*/\s*;", line, re.I)
+    if match is None:
+        return False
+    raw = match[1].strip()
+    assignment = re.fullmatch(rb"([A-Za-z_@]+)\s*=\s*(.+)", raw)
+    require(assignment is not None, "unsupported trigger session wrapper")
+    key = assignment[1].decode().lower()
+    value = assignment[2].strip()
+    saved = {"@saved_cs_client": "character_set_client", "@saved_cs_results": "character_set_results",
+             "@saved_col_connection": "collation_connection", "@saved_sql_mode": "sql_mode"}
+    fields = set(saved.values())
+    if key in saved:
+        require(value.lower() == ("@@" + saved[key]).encode(), "unexpected saved trigger session field")
+        return True
+    require(key in fields, "unsupported trigger session assignment")
+    if value.startswith(b"@"):
+        require(value.decode().lower() in saved and saved[value.decode().lower()] == key,
+                "invalid trigger session restore")
+        return True
+    if key == "sql_mode":
+        require(re.fullmatch(rb"'[A-Za-z0-9_,]*'", value) is not None, "unsupported trigger SQL mode")
+        decoded = value[1:-1].decode().upper()
+        require("ANSI_QUOTES" not in decoded.split(","), "unsupported trigger ANSI_QUOTES mode")
+    else:
+        require(re.fullmatch(rb"(?:utf8mb4|utf8mb3|utf8)(?:_[a-zA-Z0-9_]+)?", value, re.I) is not None,
+                "unsupported trigger charset or collation")
+        decoded = value.decode().lower()
+    require(key not in context, "duplicate trigger session field")
+    context[key] = decoded
+    return True
+
+
+def restore_reviewed_triggers(mod, captured, prior):
+    for name in sorted(captured):
+        statement, session = captured[name]
+        require(set(session) == {"sql_mode", "character_set_client", "character_set_results", "collation_connection"},
+                "incomplete trigger session context")
+        # Execute each trigger in one bounded, isolated connection using the
+        # original creation context, but with the recovery account as definer.
+        query("SET SESSION sql_mode='" + session["sql_mode"] + "';"
+              "SET SESSION character_set_client=" + session["character_set_client"] + ";"
+              "SET SESSION character_set_results=" + session["character_set_results"] + ";"
+              "SET SESSION collation_connection=" + session["collation_connection"] + ";" + statement)
+        actual = query_bytes("SELECT SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION FROM information_schema.TRIGGERS "
+                             "WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='" + name + "';").decode("utf-8").rstrip("\r\n").split("\t")
+        require(len(actual) == 3 and set(actual[0].split(",")) == set(session["sql_mode"].split(","))
+                and actual[1] == session["character_set_client"] and actual[2] == session["collation_connection"],
+                "restored trigger session context differs")
+    mod.trigger_inventory(query_bytes, prior, (RECOVERY, USER))
+
+
+def reviewed_migration_inventory(mod, migration, baseline, views):
+    """Bound the commissioned recovery dialect to additive table/index/trigger
+    changes. Data-changing and new-view migrations require a separately
+    reviewed preservation contract and recovery parser extension.
+    """
+    created, changed = set(), set()
+    for sql in migration.sql:
+        if mod.TRIGGER_HEADER.fullmatch(sql[:-1]):
+            continue
+        table = re.match(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s*\(", sql, re.I)
+        alter = re.match(r"ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+ADD\b", sql, re.I)
+        index = re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(", sql, re.I)
+        if table:
+            name = table[1]
+            require(name not in baseline and name not in views and name not in created, "pre-existing or duplicate new table")
+            created.add(name)
+        elif alter or index:
+            name = (alter or index)[1]
+            require(name in baseline or name in created, "reviewed additive change target missing")
+            if name in baseline:
+                changed.add(name)
+        else:
+            raise Refused("migration outside commissioned additive recovery dialect")
+    return created, changed
+
+
+def reviewed_trigger_context(mod, applied):
+    names = trigger_contracts(mod, applied)
+    raw = query_bytes("SELECT TRIGGER_NAME,SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION,DATABASE_COLLATION "
+                      "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;")
+    result = {}
+    for row in raw.decode("utf-8").splitlines():
+        fields = row.split("\t")
+        require(len(fields) == 5 and fields[0] in names and fields[0] not in result,
+                "reviewed trigger context inventory differs")
+        name, mode, charset, collation, database_collation = fields
+        require(re.fullmatch(r"[A-Z0-9_,]*", mode) is not None and "ANSI_QUOTES" not in mode.split(",")
+                and re.fullmatch(r"utf8(?:mb3|mb4)?", charset) is not None
+                and re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", collation) is not None
+                and (database_collation == "latin1_swedish_ci" or
+                     re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", database_collation) is not None),
+                "unsupported reviewed trigger context")
+        result[name] = [",".join(sorted(mode.split(","))), charset, collation, database_collation]
+    require(set(result) == set(names), "reviewed trigger context missing")
+    return result
+
+
+def reviewed_schema_digest(mod, names):
+    out = {}
+    for name in sorted(names):
+        raw = query_bytes("SHOW CREATE TABLE " + q(name) + ";")
+        require(raw.startswith((name + "\t").encode()) and len(raw) <= 2 * 1024 * 1024,
+                "reviewed table definition unavailable")
+        # AUTO_INCREMENT counters are data-dependent, not schema identity.
+        raw = re.sub(rb" AUTO_INCREMENT=\d+(?= |[\r\n]|$)", b"", raw)
+        out[name] = mod.digest(raw)
+    return out
+
+
+def rehearse_reviewed(mod, loaded, baseline, views, journal, args):
+    latest = loaded[-1]
+    created, changed = reviewed_migration_inventory(mod, latest, baseline, views)
+    untouched = set(baseline) - changed - {"schema_migrations"}
+    checks = content_checksums(untouched)
+    before = [mod.digest(query_bytes(sql)) for sql in latest.preserve]
+    before_schema = reviewed_schema_digest(mod, changed)
+    before_trigger_context = reviewed_trigger_context(mod, loaded[:-1])
+
+    def guard():
+        phase_check()
+        isolation(any(m.triggers for m in loaded))
+        other_sessions()
+
+    def record(stage, **fields):
+        record_phase(journal, "plan_" + stage, args)
+
+    mod.apply_pending(query_bytes, loaded, latest, (RECOVERY, USER), guard, record, True)
+    wanted = set(baseline) | created
+    require(object_inventory(trigger_contracts(mod, loaded)) == (wanted, set(views)),
+            "rehearsed schema inventory differs")
+    counts = count_rows(wanted)
+    require(all(counts[n] == baseline[n] for n in baseline if n != "schema_migrations")
+            and counts["schema_migrations"] == baseline["schema_migrations"] + 1
+            and all(counts[n] == 0 for n in created), "rehearsed row preservation differs")
+    require(content_checksums(untouched) == checks, "rehearsed unchanged table content differs")
+    require([mod.digest(query_bytes(sql)) for sql in latest.preserve] == before,
+            "rehearsed preservation query differs")
+    return ({"file": latest.file.rsplit("/", 1)[-1], "sha256": latest.sha256,
+             "status": "applied", "planSha256": args.plan_sha,
+             "descriptorSha256": latest.plan_sha256, "preservationSha256": before,
+             "beforeSchemaSha256": before_schema, "afterSchemaSha256": reviewed_schema_digest(mod, changed | created),
+             "newTables": sorted(created), "beforeTriggerContext": before_trigger_context,
+             "afterTriggerContext": reviewed_trigger_context(mod, loaded)}, wanted)
+
+
+def inspect_dump(p, verified, mod=None, contracts=None, captured=None):
+    contracts = contracts or {}
+    captured = {} if captured is None else captured
+    trigger_buffer = None
+    trigger_context = {}
     tables, definitions, referenced = {}, {}, set()
     views, placeholders, view_referenced = {}, set(), set()
     temp_view = None
@@ -491,6 +735,17 @@ def inspect_dump(p, verified):
             require(len(line) <= MAX_LINE and expanded <= MAX_EXPANDED, "dump bound exceeded")
             line = line.strip()
             if not line:
+                continue
+            if trigger_buffer is not None:
+                if line == b"DELIMITER ;":
+                    name, sql = check_trigger_dump(mod, b"\n".join(trigger_buffer), contracts)
+                    require(name not in captured, "duplicate dumped trigger")
+                    captured[name] = (sql, dict(trigger_context))
+                    trigger_buffer = None
+                    trigger_context = {}
+                else:
+                    trigger_buffer.append(line)
+                    require(sum(len(v) for v in trigger_buffer) <= 128 * 1024, "trigger dump bound")
                 continue
             if temp_view is not None:
                 temp_view += b" " + line
@@ -542,6 +797,11 @@ def inspect_dump(p, verified):
                     completed = True
                 continue
             require(not completed, "data after dump completion")
+            if mod is not None and contracts and trigger_session(line, trigger_context):
+                continue
+            if line == b"DELIMITER ;;" and mod is not None and contracts:
+                trigger_buffer = []
+                continue
             if re.fullmatch(br"/\*M!999999\\- enable the sandbox mode \*/", line):
                 verified.write(line + b"\n")
                 continue
@@ -613,6 +873,8 @@ def inspect_dump(p, verified):
                     insert_bytes = len(values or b"")
                 continue
             raise Refused("unsupported table-only dump format")
+    require(trigger_buffer is None and not trigger_context and set(captured) == set(contracts),
+            "dump trigger inventory incomplete")
     require(ddl is None and insert_name is None and temp_view is None and view_algorithm is None
             and view_security is None and header and completed and REQUIRED <= set(tables)
             and referenced <= set(tables) | set(views) and view_referenced == set(views)
@@ -873,6 +1135,8 @@ def main():
     parser.add_argument("--size", required=True, type=int)
     parser.add_argument("--migration-file")
     parser.add_argument("--migration-sha")
+    parser.add_argument("--prior-plan-sha")
+    parser.add_argument("--plan-sha")
     a = parser.parse_args()
     require(bool(re.fullmatch(r"tk2m-[A-Za-z0-9_-]{8,80}", a.request))
             and bool(re.fullmatch(r"[a-f0-9]{40}", a.release))
@@ -889,11 +1153,16 @@ def main():
         p = BACKUPS / a.backup
         before = file_identity(p, 0o600)
         require(before.st_size == a.size, "exact backup digest")
-        mig = migration_plan(a)
+        mod, prior_plan, loaded_plan = read_reviewed_plans(a)
+        mig = migration_plan(a) if mod is None else None
+        prior_triggers = trigger_contracts(mod, prior_plan) if mod is not None else {}
+        final_triggers = trigger_contracts(mod, loaded_plan) if mod is not None else {}
+        needs_trigger = bool(prior_triggers or final_triggers)
+        captured = {}
         with tempfile.TemporaryFile(dir=str(OPS)) as snapshot, tempfile.TemporaryFile(dir=str(OPS)) as verified:
             snapshot_backup(p, before, a, snapshot)
-            expected, definitions, views = inspect_dump(snapshot, verified)
-            isolation()
+            expected, definitions, views = inspect_dump(snapshot, verified, mod, prior_triggers, captured)
+            isolation(needs_trigger)
             other_sessions()
             require(object_inventory() == (set(), set()), "recovery schema not empty; no cleanup or overwrite authorized")
             # Durable mutation boundary. Failed, timed out or interrupted SQL
@@ -904,7 +1173,7 @@ def main():
             with marker.open("x", encoding="utf-8") as journal:
                 sync_ops()
                 record_phase(journal, "import_intent", a)
-                isolation()
+                isolation(needs_trigger)
                 other_sessions()
                 require(object_inventory() == (set(), set()), "recovery schema changed before import")
                 import_dump(verified)
@@ -912,27 +1181,37 @@ def main():
                 require(count_rows(set(expected)) == expected, "restored row counts differ from backup")
                 verify_definitions(definitions)
                 verify_views(views)
+                if mod is not None:
+                    mod.need(not mod.pending_from_existing_ledger(prior_plan, mod.ledger_rows(query_bytes)),
+                             "restored historical ledger differs")
+                    restore_reviewed_triggers(mod, captured, prior_plan)
                 record_phase(journal, "import_verified", a)
                 migration = None
-                if mig is not None:
+                wanted = set(expected)
+                if a.plan_sha is not None:
+                    migration, wanted = rehearse_reviewed(mod, loaded_plan, expected, views, journal, a)
+                    verify_views(views)
+                elif mig is not None:
                     record_phase(journal, "migration_intent", a)
                     migration = rehearse040(mig, expected)
+                    wanted |= ADDED
                 after = file_identity(p, 0o600)
                 require(after.st_ino == before.st_ino and after.st_dev == before.st_dev
                         and after.st_mtime_ns == before.st_mtime_ns and after.st_size == a.size
                         and sha256(p) == a.backup_sha256, "backup identity changed during rehearsal")
-                isolation()
+                isolation(needs_trigger)
                 other_sessions()
-                objects, restored_views = object_inventory()
-                wanted = set(expected) | (ADDED if mig is not None else set())
+                objects, restored_views = object_inventory(final_triggers)
                 require(objects == wanted and restored_views == set(views), "unexpected recovery objects; quarantine")
                 phase_check()
                 record_phase(journal, "cleanup_intent", a)
                 # Only after completely acknowledged import/rehearsal and
                 # exact inventory, under the same exclusive lock.
-                isolation()
+                isolation(needs_trigger)
                 other_sessions()
-                require(object_inventory() == (wanted, set(views)), "recovery changed at cleanup boundary")
+                require(object_inventory(final_triggers) == (wanted, set(views)), "recovery changed at cleanup boundary")
+                if mod is not None:
+                    mod.trigger_inventory(query_bytes, loaded_plan, (RECOVERY, USER))
                 if views:
                     query("DROP VIEW " + ",".join(q(n) for n in sorted(views)) + ";", timeout=180)
                 query("SET FOREIGN_KEY_CHECKS=0; DROP TABLE " + ",".join(q(n) for n in sorted(objects))
@@ -955,6 +1234,8 @@ def main():
         "sha256": a.backup_sha256, "size": a.size, "source": SOURCE, "recovery": RECOVERY,
         "tableCount": len(expected), "viewCount": len(views), "viewsVerified": True,
         "rowCountsVerified": True, "cleaned": True,
+        "triggersVerified": True, "triggerCount": len(final_triggers),
+        "priorPlanSha256": a.prior_plan_sha,
         "migration": migration,
     }, separators=(",", ":")))
 

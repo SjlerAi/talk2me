@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Validate reusable exact MariaDB migration-plan admission
+        run: python3 scripts/test_tk2m_migration_plan.py
       - uses: actions/setup-node@v6
         with:
           node-version: 20
@@ -174,6 +176,12 @@ jobs:
           test "$(identity_fixture tk2m_deploy_restore_after_qa)" = "$identity_baseline"
           echo 'TK2M_SYNTHETIC_MARIADB_MIGRATION_AND_RESTORE_PASS 039 040 identity decisions and history'
 
+      - name: Prove reusable MariaDB migration rehearsal, trigger restore and successive releases
+        env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: python3 scripts/qa-tk2m-reusable-migration-mariadb.py
+
       - name: Exercise exact restricted recovery helper against disposable MariaDB
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
@@ -204,6 +212,12 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Prove reusable migration source adapter through actual Node database pool
+        env:
+          QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-plan-source.js
       - name: Run real MariaDB identity correction and rollback tests
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}

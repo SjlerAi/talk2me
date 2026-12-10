@@ -152,8 +152,9 @@ function manifest(){
  assert((m.action==='hold'&&m.route==='none'&&m.owner_approved===false)||(m.action==='deploy'&&['automatic','manual'].includes(m.route)&&m.owner_approved===true&&releaseBranchOk(m.release_branch)),'control route or owner approval');
  if(m.migration!==undefined){
   const x=m.migration;
-  assert(x&&Object.keys(x).sort().join(',')==='file,owner_approved,sha256'&&
-   x.owner_approved===true&&typeof x.file==='string'&&/^\d{3}_[a-z0-9_]+\.sql$/.test(x.file)&&digestOk(x.sha256),'invalid migration approval');
+  assert(x&&Object.keys(x).sort().join(',')==='file,owner_approved,plan_sha256,sha256'&&
+   x.owner_approved===true&&typeof x.file==='string'&&/^\d{3,8}_[a-z][a-z0-9_]{0,63}\.sql$/.test(x.file)&&
+   digestOk(x.sha256)&&digestOk(x.plan_sha256),'invalid exact reviewed migration plan approval');
  }
  if(m.adoption!==undefined){
   const x=m.adoption;
@@ -294,16 +295,29 @@ function plan(m,prior){
   if(kind==='A')assert(!exists(path.join(APP,n)),'candidate would overwrite existing file');
  }
  const migrations=changes.filter(x=>x[1].startsWith('migrations/'));
+ const planRel='migrations/plan.json',priorPlanPath=path.join(APP,planRel);
+ const priorPlanTree=git('ls-tree',prior.sha,'--',planRel);
+ let priorPlanSha256=null;
+ if(priorPlanTree){
+  assert(priorPlanTree.startsWith('100644 blob ')&&regular(priorPlanPath).nlink===1&&
+   fs.realpathSync(priorPlanPath)===priorPlanPath,'historical plan identity');
+  assert(git('rev-parse',prior.sha+':'+planRel)===cmd('git',['hash-object','--no-filters',priorPlanPath]),'historical plan differs from tracked source');
+  priorPlanSha256=digest(priorPlanPath);
+ }else assert(!exists(priorPlanPath),'untracked migration plan');
  let migration=null;
  if(migrations.length){
-  assert(migrations.length===1&&migrations[0][0]==='A'&&/^migrations\/[0-9]{3}_[a-z0-9_]+\.sql$/.test(migrations[0][1]),'only one explicitly reviewed new migration; no historical replay');
-  const file=path.basename(migrations[0][1]),a=m.migration;
-  assert(a&&a.owner_approved===true&&a.file===file&&digestOk(a.sha256),'exact migration approval missing');
-  migration={file,sha256:a.sha256};
+  const sql=migrations.filter(x=>x[0]==='A'&&/^migrations\/[0-9]{3,8}_[a-z][a-z0-9_]{0,63}\.sql$/.test(x[1]));
+  assert(migrations.length===2&&sql.length===1&&
+   migrations.some(x=>x[0]===(priorPlanSha256?'M':'A')&&x[1]===planRel),
+   'only one reviewed new migration and appended plan; no historical replay');
+  const file=path.basename(sql[0][1]),a=m.migration;
+  assert(a&&a.owner_approved===true&&a.file===file&&digestOk(a.sha256)&&digestOk(a.plan_sha256),
+   'exact migration plan approval missing');
+  migration={file,sha256:a.sha256,plan_sha256:a.plan_sha256};
  }else assert(!m.migration,'unexpected migration approval without source change');
  const depChange=changes.some(x=>['package.json','package-lock.json'].includes(x[1]));
  const dep=dir(DEPS);
- return {prior,boot,oldMeta,modes,changes,migration,controlCommit:m.controlCommit,depChange,depMode:dep.mode&511,depGid:dep.gid,
+ return {prior,boot,oldMeta,modes,changes,migration,priorPlanSha256,controlCommit:m.controlCommit,depChange,depMode:dep.mode&511,depGid:dep.gid,
   trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
 }
 function stage(d,p){
@@ -312,7 +326,21 @@ function stage(d,p){
  const tar=path.join(d,'candidate.tar');
  git('archive','--format=tar','--output='+tar,sha);
  cmd('tar',['-xf',tar,'-C',candidate]);
- if(p.migration)assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration checksum differs');
+ if(p.migration){
+  assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration checksum differs');
+  const raw=cmd('python3',[planCapability(),'--root',candidate,'--prior-root',APP,
+   '--plan-sha256',p.migration.plan_sha256,'--migration-file',p.migration.file,'--migration-sha256',p.migration.sha256,
+   '--changes',JSON.stringify(p.changes.filter(x=>x[1].startsWith('migrations/')))]);
+  const prefix='TK2M_MIGRATION_PLAN ';
+  assert(raw.startsWith(prefix)&&!raw.includes('\n'),'reviewed migration plan admission missing');
+  const v=JSON.parse(raw.slice(prefix.length)),latest=v.migrations.at(-1);
+  assert(v.planSha256===p.migration.plan_sha256&&latest.file==='migrations/'+p.migration.file&&
+   latest.sha256===p.migration.sha256&&digestOk(latest.descriptorSha256),'reviewed migration descriptor differs');
+  p.migration.descriptorSha256=latest.descriptorSha256;
+ }else if(p.priorPlanSha256){
+  const raw=cmd('python3',[planCapability(),'--root',candidate,'--plan-sha256',p.priorPlanSha256]);
+  assert(raw.startsWith('TK2M_MIGRATION_PLAN '),'historical migration plan validation missing');
+ }
  cmd(process.execPath,['--check',path.join(candidate,'server.js')]);
  if(p.depChange){
   const lock=path.join(candidate,'package-lock.json'),before=digest(lock);
@@ -351,8 +379,16 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='2407b206f917cc295b2e74cef030590721019e24';
+const RECOVERY_HELPER_BLOB='ae645237e89f5533e027422347e3f9fae0454ec9';
+const PLAN_HELPER_BLOB='3dff98a816e7290bfeb179fb116e9847a74f6a1a';
+function planCapability(){
+ const helper=path.join(OPS,'tk2m_migration_plan.py'),s=regular(helper);
+ assert(s.nlink===1&&(s.mode&511)===448&&fs.realpathSync(helper)===helper,'plan helper identity');
+ assert(cmd('git',['hash-object','--no-filters',helper])===PLAN_HELPER_BLOB,'reviewed migration plan helper differs');
+ return helper;
+}
 function recoveryCapability(){
+ planCapability();
  const helper=path.join(OPS,'tk2m-recovery-rehearsal-v2.py');
  assert(exists(helper)&&exists(path.join(OPS,'recovery-db.cnf')),'commissioned recovery capability missing');
  const s=regular(helper);
@@ -361,25 +397,33 @@ function recoveryCapability(){
  assert(cmd('git',['hash-object','--no-filters',helper])===RECOVERY_HELPER_BLOB,'recovery helper not pinned to reviewed content');
  return helper;
 }
-function checkRecoveryReceipt(b,m,v){
+function checkRecoveryReceipt(b,m,v,priorPlanSha256=null){
  assert(v&&v.request===request&&v.release===sha&&v.backup===b.name&&v.sha256===b.sha256&&v.size===b.size&&
   v.source==='talk_crm_stage'&&v.recovery==='talk_crm_recovery_261209'&&Number.isSafeInteger(v.tableCount)&&
   v.tableCount>0&&v.tableCount<=1000&&v.rowCountsVerified===true&&v.cleaned===true&&
-  Number.isSafeInteger(v.viewCount)&&v.viewCount>=0&&v.viewCount<=8&&v.viewsVerified===true,
-  'exact isolated recovery receipt mismatch');
- if(m)assert(v.migration&&v.migration.file===m.file&&v.migration.sha256===m.sha256&&
-  ['applied','already_applied'].includes(v.migration.status),'exact isolated migration rehearsal missing');
+  Number.isSafeInteger(v.viewCount)&&v.viewCount>=0&&v.viewCount<=8&&v.viewsVerified===true&&
+  v.triggersVerified===true&&Number.isSafeInteger(v.triggerCount)&&v.triggerCount>=0&&v.triggerCount<=1024&&
+  v.priorPlanSha256===priorPlanSha256,'exact isolated recovery receipt mismatch');
+ if(m){
+  const r=v.migration;
+  assert(r&&r.file===m.file&&r.sha256===m.sha256&&r.status==='applied'&&
+   r.planSha256===m.plan_sha256&&r.descriptorSha256===m.descriptorSha256&&
+   Array.isArray(r.preservationSha256)&&r.preservationSha256.length>0&&r.preservationSha256.length<=16&&r.preservationSha256.every(digestOk)&&
+   r.beforeSchemaSha256&&r.afterSchemaSha256&&Array.isArray(r.newTables)&&r.beforeTriggerContext&&r.afterTriggerContext,
+   'exact isolated migration rehearsal missing');
+ }
  else assert(v.migration===null,'unexpected migration rehearsal');
 }
-function rehearseBackup(b,m,candidate){
+function rehearseBackup(b,m,candidate,priorPlanSha256=null){
  const helper=recoveryCapability();
  const args=[helper,'--request',request,'--release',sha,'--backup',b.name,'--backup-sha256',b.sha256,'--size',String(b.size)];
- if(m)args.push('--migration-file',path.join(candidate,'migrations',m.file),'--migration-sha',m.sha256);
+ if(priorPlanSha256)args.push('--prior-plan-sha',priorPlanSha256);
+ if(m)args.push('--migration-file',path.join(candidate,'migrations',m.file),'--migration-sha',m.sha256,'--plan-sha',m.plan_sha256);
  const raw=cmd('python3',args,{timeout:900000});
  const prefix='TK2M_RECOVERY_REHEARSAL_PASS ';
  assert(raw.startsWith(prefix)&&!raw.includes('\n'),'isolated recovery receipt missing');
  const v=JSON.parse(raw.slice(prefix.length));
- checkRecoveryReceipt(b,m,v);
+ checkRecoveryReceipt(b,m,v,priorPlanSha256);
  const file=path.join(BACKUPS,b.name);
  assert(regular(file,true).size===b.size&&digest(file)===b.sha256,'backup changed after isolated rehearsal');
  return v;
@@ -409,19 +453,19 @@ function nextMeta(p){
  delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;
  return x;
 }
-function migrate(candidate,p){
+function migrate(candidate,p,preflightOnly=false){
  const modules=p.depChange?path.join(candidate,'node_modules'):DEPS;
  const result=cmd(process.execPath,['-r',path.join(modules,'dotenv/config'),path.join(candidate,'scripts/migrate.js'),
-  '--only='+p.migration.file,'--sha256='+p.migration.sha256],{
+  '--only='+p.migration.file,'--sha256='+p.migration.sha256,'--plan-sha256='+p.migration.plan_sha256,
+  '--request='+request,'--control-commit='+p.controlCommit,'--release-sha='+sha,
+  ...(preflightOnly?['--preflight-only=true']:[])],{
   cwd:candidate,env:{...process.env,NODE_PATH:modules,DOTENV_CONFIG_PATH:RUNTIME}
  });
- const marker=result.split('\n').find(x=>x.startsWith('TK2M_EXACT_MIGRATION_040 '));
- // The current approved runner has an exact 040 result contract; future runners
- // must publish a reviewed exact receipt (not an unrestricted migration batch).
- const generic=result.split('\n').find(x=>x.startsWith('TK2M_EXACT_MIGRATION '));
- assert(marker||generic,'scoped migration receipt unavailable');
- const v=JSON.parse((marker||generic).slice((marker?'TK2M_EXACT_MIGRATION_040 ':'TK2M_EXACT_MIGRATION ').length));
- assert(['applied','already_applied'].includes(v.status)&&v.migration===p.migration.file&&v.checksum===p.migration.sha256,'scoped migration receipt mismatch');
+ const prefix='TK2M_EXACT_MIGRATION ';
+ assert(result.startsWith(prefix)&&!result.includes('\n'),'exact reviewed migration receipt unavailable');
+ const v=JSON.parse(result.slice(prefix.length));
+ assert(v.status===(preflightOnly?'preflight_verified':'applied')&&v.migration===p.migration.file&&v.checksum===p.migration.sha256&&
+  v.planSha256===p.migration.plan_sha256&&v.descriptorSha256===p.migration.descriptorSha256,'scoped migration receipt mismatch');
  return v;
 }
 function restartMarker(){regular(RESTART);const t=new Date();fs.utimesSync(RESTART,t,t)}
@@ -435,6 +479,7 @@ function adopt(){
  const old=previous();
  assert(old.sha===a.previous_receipt_sha,'adoption previous receipt differs');
  checkRoots();clean();assert(git('rev-parse','HEAD')===sha,'adoption source differs');
+ assert(!exists(path.join(APP,'migrations/plan.json')),'post-baseline manual adoption requires separate reviewed reconciliation');
  const permissionBaseline={trackedPermissions:trackedPermissionSnapshot(),depPermissions:permissionSnapshot(DEPS,null)};
  recoveryCapability();
  // Preserve the actual manual release provenance when integration advances.
@@ -500,10 +545,14 @@ function main(){
   j.backup=backup();save(j);
   approval(p.controlCommit);
   j.recoveryStarted=true;save(j);
-  j.recovery=rehearseBackup(j.backup,p.migration,candidate);save(j);
+  j.recovery=rehearseBackup(j.backup,p.migration,candidate,p.priorPlanSha256);save(j);
   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&proof(p.prior.sha,p.prior.branch)===p.boot,'baseline moved after preparation');
   clean();verifyBaselinePermissions(p);approval(p.controlCommit);
   if(p.migration){
+   // A read-only source preflight refusal is an ordinary pre-activation failure.
+   // Preserve uncertainty only once the actual write-capable runner is admitted.
+   j.migrationPreflight=migrate(candidate,p,true);save(j);
+   approval(p.controlCommit);
    j.migrationStarted=true;save(j);
    approval(p.controlCommit);
    assert(digest(path.join(candidate,'migrations',p.migration.file))===p.migration.sha256,'migration bytes changed before execution');
@@ -531,7 +580,7 @@ function main(){
  if(mode==='finalize'){
   approval(p.controlCommit);
   assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
-  checkRecoveryReceipt(j.backup,p.migration,j.recovery);
+  checkRecoveryReceipt(j.backup,p.migration,j.recovery,p.priorPlanSha256);
   clean();verifyModes(p);verifyActivatedPermissions(p);assert(metadata().commit===sha,'final metadata differs');
   j.verifiedBoot=proof(sha,branch,p.boot);
   approval(p.controlCommit);
