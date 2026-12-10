@@ -69,7 +69,15 @@ assert.equal(canonical('/backoffice/clients').id, canonical(origin+'/backoffice/
 assert.equal(canonical('/backoffice/clients').title,'Customers');
 assert.equal(canonical('/data-review').title,'Data Review');
 assert.notEqual(canonical('/backoffice/clients?view=unassigned').id,canonical('/backoffice/clients').id);
-assert.equal(canonical('/customers/123/360'),null);
+assert.equal(canonical('/customers/123/360').id,'customer:123');
+assert.equal(canonical('/customers/123/360?panel=1').id,'customer:123');
+assert.equal(canonical('/customers/123/360?details_saved=1').id,'customer:123');
+assert.notEqual(canonical('/customers/123/360').id,canonical('/customers/124/360').id);
+assert.equal(canonical('/fixed/accounts/123').id,'fixed:123');
+assert.equal(canonical('/mobile-base/123').id,'mobile-source:123');
+assert.equal(canonical('/customers/123/details'),null);
+assert.equal(canonical('/fixed/accounts/123/edit'),null);
+assert.equal(canonical('/customers/0/360'),null);
 assert.equal(canonical('/approvals/edit'),null);
 assert.equal(canonical('https://example.invalid/approvals'),null);
 assert.equal(routeFixture(false)('/approvals'),null);
@@ -117,11 +125,17 @@ for (const [file,section] of [['clients-admin','records'],['client-assignment-ce
  assert.ok(read('views/'+file+'.ejs').includes("include('partials/tk2m-customer-navigation',{customerSection:'"+section+"'})"),file);
 }
 assert.equal(canonical('/clients/assignment-centre?view=unassigned&panel=1').id,canonical('/clients/assignment-centre').id);
-assert.notEqual(canonical('/clients/assignment-centre?view=mine').id,canonical('/clients/assignment-centre').id);
+for (const view of ['mine','requests','all','unassigned']) {
+ assert.equal(canonical('/clients/assignment-centre?view='+view).id,canonical('/clients/assignment-centre').id);
+ assert.equal(new URL(canonical('/clients/assignment-centre?view='+view+'&q=QA').url).searchParams.get('view'),view);
+ assert.equal(new URL(canonical('/clients/assignment-centre?view='+view+'&q=QA').url).searchParams.get('q'),'QA');
+}
 assert.equal(canonical('/clients/assignment-centre').title,'Account Assignments');
 assert.equal(canonical('/master-register').title,'Master Register');
-assert.equal(canonical('/master-register/customer/qa:1'),null);
-assert.equal(canonical('/master-register/service/qa:1'),null);
+assert.equal(canonical('/master-register/customer/qa:1').id,'master-account:qa:1');
+assert.equal(canonical('/master-register/service/qa%3A1').id,'master-service:qa:1');
+assert.notEqual(canonical('/master-register/customer/qa%3A1').id,canonical('/master-register/service/qa:1').id);
+assert.equal(canonical('/master-register/customer/qa%2F1'),null);
 assert.equal(canonical('/backoffice/monthly-import-management').title,'Monthly Import Management');
 assert.equal(canonical('/backoffice/legacy-client-claim-reconciliation').title,'Historical Claim Review');
 assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',requireOwner/);
@@ -143,3 +157,10 @@ for(const role of ['owner','manager','staff']){
 assert.match(read('src/routes/customer-360-safe.js'),/res\.render\('customer-360',\s*\{[\s\S]*?customerRecord: client,/);
 assert.match(read('src/routes/index.js'),/res\.render\('customer-360',\{title:[^\n]*customerRecord:client,/);
 console.log('TK2M_CUSTOMER360_EJS_RENDER_REGRESSION_PASS');
+
+assert.match(client,/canonical\?\.canonicalRecord/,'Search must use the same canonical record identity as route links');
+const oldBackoffice=read('src/routes/index.js').split("router.get('/backoffice-old',")[1].split("router.get('/backoffice/inquiries/:id'")[0];
+assert.match(oldBackoffice,/requireAuth, requireOwnerRole/);
+assert.match(oldBackoffice,/res\.redirect\(302,/);
+assert.doesNotMatch(oldBackoffice,/res\.render\('backoffice'/);
+console.log('TK2M_CUSTOMER_WINDOWS_AND_RETIRED_BOOKMARK_PASS');
