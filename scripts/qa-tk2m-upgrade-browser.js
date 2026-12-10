@@ -50,6 +50,8 @@ async function run(){
    INSERT INTO crm_master_runs VALUES(1,'ready'); INSERT INTO crm_master_active VALUES(1,1);
    INSERT INTO crm_master_customers VALUES(1,'qa:1','Synthetic Account','QA-ACCOUNT','account_reference',1);
   `);
+  // Actual assignment/details routes use these additional existing CRM fields.
+  await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
   await db.query(read('migrations/014_staff_tasks_notifications.sql'));
   await db.query('ALTER TABLE staff_tasks ADD related_fixed_account_id BIGINT UNSIGNED NULL, ADD related_fixed_service_id BIGINT UNSIGNED NULL');
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
@@ -67,6 +69,7 @@ async function run(){
   app.use('/public',express.static(path.join(ROOT,'public')));
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
    const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
+  app.use(require('../src/middleware/tk2m-os-entry').tk2mOsEntry);
   app.get('/__qa/session/:role',(req,res)=>{const user=users[req.params.role];if(!user)return res.sendStatus(404);req.session.user=user;req.session.loginDate=businessDate();res.send('Synthetic session ready');});
   // Isolated visual fixture: actual approval template and production layout/CSS,
   // synthetic names and records only. No decision endpoint is exercised here.
@@ -83,6 +86,7 @@ async function run(){
   // unrelated OS window manager. Calendar and communication services are
   // real queries against the synthetic database; no live endpoints are used.
   app.get('/workspace',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   if(req.query.open)return renderOsNavigation(req,res);
    const u=req.session.user,config={basePath:'',isStaging:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
    res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
     ['calendar-home-uat.css','tk2m-my-upgrades.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
@@ -90,7 +94,7 @@ async function run(){
   });
   // Actual OS window manager, sidebar builder and iframe message handler on a
   // loopback-only minimal shell; approval content is the real CRM route.
-  app.get('/__qa/os-navigation',require('../src/middleware/auth').requireAuth,(req,res)=>{
+  function renderOsNavigation(req,res){
    const u=req.session.user, management=u.role!=='staff';
    const config={basePath:'',isStaging:true,isLive:true,isManagement:management,user:{id:u.id,name:u.full_name,role:u.role},status:{},launchers:[]};
    const styles=['os-v6.css','os-sidebar-collapse.css','os-window-geometry.css','calendar-home-uat.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'];
@@ -99,7 +103,8 @@ async function run(){
     '</head><body><div id="talk2me-os" class="t2m-os-shell t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><header class="t2m-os-topbar"><input id="os-global-search"><div id="os-search-results"></div><div class="t2m-os-top-actions">'+
     (management?'<button type="button" data-os-route="/approvals" data-route-title="Approval Centre" aria-label="Open approval centre"><b data-approval-count>3</b></button>':'')+
     '</div></header><aside class="t2m-os-sidebar"><button id="os-sidebar-toggle"><span>«</span><strong>Collapse sidebar</strong></button></aside><main id="os-workspace"></main><div id="os-window-layer" class="t2m-os-window-layer"></div><footer id="os-taskbar" class="t2m-os-taskbar"><div id="os-taskbar-items"></div></footer><div id="os-toast-region"></div></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script>'+scripts.map(file=>'<script defer src="/public/js/'+file+'"></script>').join('')+'</body></html>');
-  });
+  }
+  app.get('/__qa/os-navigation',require('../src/middleware/auth').requireAuth,renderOsNavigation);
   // Actual Administration and standalone review templates with synthetic
   // render-only fixtures. The tested links must reveal the parent My Day.
   app.get('/backoffice',require('../src/middleware/auth').requireAuth,(req,res)=>{
@@ -111,7 +116,7 @@ async function run(){
   });
   // Navigation-only fixtures render the actual shared partial and layout.
   // Existing production route guards are unchanged and separately tested.
-  for(const [url,customerSection] of [['/backoffice/clients','records'],['/clients/assignment-centre','assignments'],['/master-register','register']]){
+  for(const [url,customerSection] of [['/backoffice/clients','records'],['/master-register','register']]){
    app.get(url,require('../src/middleware/auth').requireAuth,(req,res)=>{
     if(customerSection==='register' && req.session.user.role!=='owner')return res.sendStatus(403);
     res.render('partials/tk2m-customer-navigation',{title:'Customer navigation QA',customerSection});
@@ -131,6 +136,8 @@ async function run(){
     res.json(rows.map(row=>({...row,record_type:'crm',service_type:'mobile',url:'/customers/'+row.id+'/360'})));
    }catch(e){next(e);}
   });
+  app.use(require('../src/routes/client-assignment-centre'));
+  app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
   app.use(require('../src/routes/calendar-productivity'));
   app.use(require('../src/middleware/task-return-navigation'));
@@ -220,6 +227,17 @@ async function run(){
    await assignmentNav.locator('[aria-current="page"]').filter({hasText:'Account Assignments'}).waitFor();
    assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
    assert.equal(await assignmentNav.locator('[data-tk2m-customer-target="register"]').count(),actor===owner?1:0);
+   const assignmentFrame=assignments.frameLocator('iframe');
+   for(const label of ['My Accounts','My Claim History',...(actor===staff?[]:['All Assigned Accounts']),'Unassigned Accounts']){
+    await assignmentFrame.locator('.assignment-centre-tabs').getByRole('link',{name:new RegExp(label)}).click();
+    await assignmentFrame.locator('.assignment-centre-tabs a.active').filter({hasText:label}).waitFor();
+    assert.equal(await actor.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1,'Assignment tabs must reuse one window');
+   }
+   await assignmentFrame.locator('input[name=q]').fill('No synthetic account matches this');
+   await assignmentFrame.getByRole('button',{name:'Search',exact:true}).click();
+   await assignmentFrame.getByRole('heading',{name:'No matching accounts',exact:true}).waitFor();
+   assert.equal(await assignmentFrame.locator('input[name=q]').inputValue(),'No synthetic account matches this');
+   assert.equal(await actor.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1);
    if(actor===owner){
     await assignmentNav.locator('[data-tk2m-customer-target="register"]').click();
     const register=actor.p.locator('[data-window-id="route:/master-register"]');
@@ -509,6 +527,96 @@ async function run(){
    await shot(actor.p,'customer360-linked-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
   }
   console.log('TK2M_CUSTOMER360_SEARCH_BROWSER_PASS: full production detail route and template, exact-number auto-open and result click, three roles, prospect and linked account records.');
+  // Actual linked-account navigation and actual Details write route. Synthetic
+  // form inputs, invalid email, duplicate protection, persistence and return.
+  await db.query("UPDATE clients SET cell_number_normalised='27700000990' WHERE id=990");
+  await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,email,is_active,lifecycle_status,line_status) VALUES(989,'Synthetic Other Prospect','0700000989','27700000989','duplicate@example.invalid',1,'prospect','active')");
+  for(const actor of [owner,manager,staff]){
+   // An ordinary bookmarked page, even with panel=1, opens the OS rather than
+   // the classic sidebar, and its child route still enforces existing auth.
+   await goto(actor.p,'/customers/990/360?panel=1');
+   const recordWin=actor.p.locator('[data-window-id="customer:990"]');
+   const prospect=recordWin.frameLocator('iframe');
+   await prospect.getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+   assert.equal(new URL(actor.p.url()).pathname,'/workspace');
+   assert.equal(await actor.p.locator('.command-sidebar').count(),0);
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
+   // Open real edit form, leave unsaved text and return without a second record.
+   await prospect.getByRole('link',{name:'Edit Customer Details',exact:true}).click();
+   const editWin=actor.p.locator('[data-window-id="route:/customers/990/details"]');
+   const edit=editWin.frameLocator('iframe');
+   await edit.getByRole('heading',{name:'Edit Customer Details',exact:true}).waitFor();
+   assert.equal(await edit.locator('input[name=account_number]').count(),actor===staff?0:1);
+   const name=edit.locator('input[name=client_name]');
+   await name.fill('Synthetic unfinished draft');
+   await edit.locator('input[name=email]').fill('invalid-email');
+   assert.equal(await edit.locator('input[name=email]').evaluate(el=>el.checkValidity()),false);
+   await edit.getByRole('link',{name:/Back to Customer 360/}).click();
+   await prospect.getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+   assert.equal(await actor.p.locator('[data-window-id="customer:990"]').count(),1);
+   assert.equal(await actor.p.locator('[data-window-id="route:/customers/990/360"]').count(),0);
+   await recordWin.getByRole('button',{name:'Minimize',exact:true}).click();
+   await actor.p.locator('[data-taskbar-window="route:/customers/990/details"]').click();
+   assert.equal(await name.inputValue(),'Synthetic unfinished draft','Unsaved edit must survive returning to the record');
+   await edit.locator('input[name=email]').fill('duplicate@example.invalid');
+   const duplicate=actor.p.waitForResponse(r=>new URL(r.url()).pathname==='/customers/990/details' && r.request().method()==='POST');
+   await edit.getByRole('button',{name:'Save Customer Details',exact:true}).click();
+   assert.equal((await duplicate).status(),409);
+   await edit.getByRole('heading',{name:'Possible existing customer found',exact:true}).waitFor();
+   const [[before]]=await db.query('SELECT client_name,email,account_id FROM clients WHERE id=990');
+   assert.equal(before.client_name,'Synthetic Prospect');assert.equal(before.account_id,null);
+   // Successful save returns to the existing Customer 360 and closes ONLY
+   // the completed form; no customer row or linked record is recreated.
+   await edit.locator('input[name=client_name]').fill('Synthetic Prospect');
+   await edit.locator('input[name=email]').fill('verified-'+(actor===owner?'owner':actor===manager?'manager':'staff')+'@example.invalid');
+   await edit.locator('input[name=city_town]').fill('Synthetic Town');
+   const saved=actor.p.waitForResponse(r=>new URL(r.url()).pathname==='/customers/990/details' && r.request().method()==='POST');
+   await edit.getByRole('button',{name:'Save Customer Details',exact:true}).click();
+   assert.equal((await saved).status(),302);
+   await editWin.waitFor({state:'detached'});
+   await recordWin.frameLocator('iframe').getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+   const [[after]]=await db.query('SELECT client_name,email,city_town,account_id FROM clients WHERE id=990');
+   assert.equal(after.client_name,'Synthetic Prospect');
+   assert.equal(after.email,'verified-'+(actor===owner?'owner':actor===manager?'manager':'staff')+'@example.invalid');
+   assert.equal(after.city_town,'Synthetic Town');assert.equal(after.account_id,null);
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
+   await shot(actor.p,'customer-details-save-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
+  }
+  // Link-to-record and search-to-record identities must be identical while
+  // distinct mobile lines remain distinct records.
+  await goto(owner.p,'/clients/assignment-centre?view=all');
+  const assignment=owner.p.locator('[data-window-id="route:/clients/assignment-centre"]');
+  const af=assignment.frameLocator('iframe');
+  const main=af.locator('.assignment-client-card').filter({hasText:'Synthetic Line 101'}).getByRole('link',{name:'Open Main Account',exact:true});
+  await main.click();
+  const line1=owner.p.locator('[data-window-id="customer:101"]');
+  await line1.frameLocator('iframe').getByRole('heading',{name:'Synthetic Line 101',exact:true}).waitFor();
+  assert.equal(await line1.getAttribute('aria-label'),'Synthetic Line 101');
+  await line1.getByRole('button',{name:'Minimize',exact:true}).click();
+  await assignment.getByRole('button',{name:'Minimize',exact:true}).click();
+  await owner.p.locator('#os-global-search').fill('0700000101');
+  await line1.waitFor({state:'visible'});
+  assert.equal(await owner.p.locator('[data-window-id="customer:101"]').count(),1);
+  assert.equal(await owner.p.locator('[data-window-id="route:/customers/101/360"]').count(),0);
+  await line1.frameLocator('iframe').locator('a[href*="/customers/102/360"]').first().click();
+  const line2=owner.p.locator('[data-window-id="customer:102"]');
+  await line2.frameLocator('iframe').getByRole('heading',{name:'Synthetic Line 102',exact:true}).waitFor();
+  assert.equal(await owner.p.locator('[data-window-id^="customer:"]').count(),2);
+  // In the actual assignment form, a selected account must not disappear
+  // silently if the user changes tabs. Cancel once, then confirm the change.
+  await goto(owner.p,'/clients/assignment-centre?view=unassigned');
+  const unassigned=owner.p.locator('[data-window-id="route:/clients/assignment-centre"]').frameLocator('iframe');
+  const selected=unassigned.locator('#bulk-claim-989');
+  await selected.check();
+  await unassigned.getByText('1 selected',{exact:true}).waitFor();
+  owner.p.once('dialog',dialog=>dialog.dismiss());
+  await unassigned.locator('.assignment-centre-tabs').getByRole('link',{name:/My Accounts/}).click();
+  assert.equal(await selected.isChecked(),true);
+  owner.p.once('dialog',dialog=>dialog.accept());
+  await unassigned.locator('.assignment-centre-tabs').getByRole('link',{name:/My Accounts/}).click();
+  await unassigned.locator('.assignment-centre-tabs a.active').filter({hasText:'My Accounts'}).waitFor();
+  assert.equal(await owner.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1);
+  console.log('TK2M_CUSTOMER_WINDOWS_REAL_FORMS_PASS: actual assignment route, one window, filter inputs, selection cancel/confirm, actual details duplicate rejection and saved-row verification, role fields, old bookmark OS entry, separate linked lines.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();}
