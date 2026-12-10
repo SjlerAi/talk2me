@@ -80,7 +80,7 @@ db("""
 CREATE TABLE customer_accounts (id INT PRIMARY KEY,label VARCHAR(120) NOT NULL, nullable_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (nullable_json IS NULL OR JSON_VALID(nullable_json))) ENGINE=InnoDB;
 CREATE TABLE clients (id INT PRIMARY KEY,account_id INT NOT NULL,FOREIGN KEY(account_id) REFERENCES customer_accounts(id)) ENGINE=InnoDB;
 CREATE TABLE fixed_accounts (id INT PRIMARY KEY) ENGINE=InnoDB;
-CREATE TABLE staff_users (id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE staff_users (id BIGINT UNSIGNED PRIMARY KEY,role ENUM('owner','manager','staff') NOT NULL,is_active TINYINT NOT NULL,deleted_at DATETIME NULL) ENGINE=InnoDB;
 CREATE TABLE schema_migrations (
  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
  migration_name VARCHAR(255) NOT NULL UNIQUE,checksum CHAR(64) NOT NULL,
@@ -88,7 +88,7 @@ CREATE TABLE schema_migrations (
 ) ENGINE=InnoDB;
 INSERT INTO customer_accounts(id,label) VALUES (1,'synthetic, (a) and quote ''example'''),(2,'synthetic two');
 INSERT INTO clients VALUES (10,1),(20,2);
-INSERT INTO staff_users VALUES (1);
+INSERT INTO staff_users VALUES (1,'owner',1,NULL),(2,'staff',1,NULL);
 """, SOURCE)
 db((ROOT / "migrations" / M039).read_text(), SOURCE)
 db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
@@ -108,6 +108,13 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     backups = d / "backups"
     ops.mkdir(mode=0o700)
     backups.mkdir(mode=0o700)
+    prior = d / "prior"
+    (prior / "migrations").mkdir(parents=True)
+    for name in (M039, M040):
+        shutil.copyfile(ROOT / "migrations" / name, prior / "migrations" / name)
+    plan_helper = ops / "tk2m_migration_plan.py"
+    shutil.copyfile(ROOT / "scripts" / plan_helper.name, plan_helper)
+    plan_helper.chmod(0o700)
     config = ops / "recovery-db.cnf"
     config.write_text("[client]\nuser=" + USER + "\npassword=" + PASSWORD
                       + "\nhost=localhost\nprotocol=socket\n")
@@ -124,6 +131,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     substitutions = {
         '/home/talk/crm-live/ops': str(ops),
         '/home/talk/crm-live/backups': str(backups),
+        '/home/talk/repositories/talk2me-crm-stage': str(prior),
         'CLIENT = "/bin/mariadb"': 'CLIENT = "' + str(wrapper) + '"',
         'SOURCE = "talk_crm_stage"': 'SOURCE = "' + SOURCE + '"',
         'RECOVERY = "talk_crm_recovery_261209"': 'RECOVERY = "' + TARGET + '"',
@@ -186,7 +194,8 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         p.chmod(0o600)
         return p
 
-    def attempt(p, *, expected=None, migration=False, bad_hash=False, request=REQUEST, table_count=10):
+    def attempt(p, *, expected=None, migration=False, bad_hash=False, request=REQUEST, table_count=10,
+                reviewed=None, previous=None):
         args = [sys.executable, str(helper), "--request", request, "--release", RELEASE,
                 "--backup", p.name, "--backup-sha256", "f"*64 if bad_hash else digest(p),
                 "--size", str(p.stat().st_size)]
@@ -195,6 +204,22 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "migrations" / M040, staged)
             args += ["--migration-file", str(staged), "--migration-sha", H040]
+        if previous is not None:
+            args += ["--prior-plan-sha", previous]
+        if reviewed is not None:
+            doc, files = reviewed
+            root = ops / "release-journals-v2" / request / "candidate"
+            migrations = root / "migrations"
+            migrations.mkdir(parents=True, exist_ok=True)
+            for name in (M039, M040):
+                shutil.copyfile(ROOT / "migrations" / name, migrations / name)
+            for name, data in files.items():
+                (migrations / name).write_bytes(data)
+            payload = json.dumps(doc, sort_keys=True).encode()
+            (migrations / "plan.json").write_bytes(payload)
+            latest = doc["migrations"][-1]
+            args += ["--migration-file", str(root / latest["file"]), "--migration-sha", latest["sha256"],
+                     "--plan-sha", hashlib.sha256(payload).hexdigest()]
         r = subprocess.run(args, capture_output=True, text=True, timeout=180)
         if expected is not None:
             assert r.returncode != 0 and expected in r.stderr, (r.returncode, r.stdout, r.stderr)
@@ -263,6 +288,90 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
             db("DROP TABLE " + ",".join(qi(n) for n in sorted(added)) + ";", TARGET)
         empty()
     print("PASS actual 040 wrong type/default/missing JSON check refused", flush=True)
+
+    # Exact commissioned helper (only synthetic paths/identities substituted),
+    # now exercised with an actual trigger-bearing source backup and subsequent
+    # reviewed additive migration. Existing 039/040 history remains intact.
+    import copy
+    import tk2m_migration_plan as plan
+    import test_tk2m_migration_plan as fixtures
+
+    grant("UPDATE, TRIGGER", TARGET)
+    first_file = fixtures.FIRST_ID + ".sql"
+    second_file = fixtures.SECOND_ID + ".sql"
+    first_doc = fixtures.document()
+    table_check = ("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                   "AND TABLE_NAME='tk2m_staff_delegations';")
+    column_check = ("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                    "AND TABLE_NAME='tk2m_staff_delegations' AND COLUMN_NAME='qa_revision';")
+    preserve = ["SELECT id,role,is_active,deleted_at FROM staff_users ORDER BY id;",
+                "SELECT id,label FROM customer_accounts ORDER BY id;",
+                "SELECT id,account_id FROM clients ORDER BY id;"]
+    grant_query = ("SELECT staff_id,capability,granted_role,starts_on,ends_on,granted_by,invalidated_at "
+                   "FROM tk2m_staff_delegations ORDER BY staff_id,capability;")
+    def check(sql, data):
+        return {"sql": sql, "sha256": plan.digest(data)}
+    first_doc["migrations"][0]["before"] = [check(table_check,b"0\n")]
+    first_doc["migrations"][0]["after"] = [check(table_check,b"1\n"),
+        check("SELECT COUNT(*) FROM tk2m_staff_delegations;",b"0\n")]
+    first_doc["migrations"][0]["preserve"] = preserve
+    first_raw = json.dumps(first_doc, sort_keys=True).encode()
+    first_sha = plan.digest(first_raw)
+    first_files = {first_file: fixtures.FIRST}
+
+    v = attempt(migrated, reviewed=(first_doc,first_files), request=REQUEST + "-generic-first", table_count=14)
+    assert v["migration"]["file"] == first_file and v["migration"]["status"] == "applied"
+    assert v["migration"]["planSha256"] == first_sha and v["triggersVerified"] and v["triggerCount"] == 1
+    empty()
+    print("PASS installed recovery helper rehearses exact first reviewed trigger migration", flush=True)
+
+    # Simulate the first verified source release in the disposable fixture.
+    db(fixtures.FIRST.decode(), SOURCE)
+    db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
+       + first_file + "','" + plan.digest(fixtures.FIRST) + "','fixture');", SOURCE)
+    db("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) "
+       "VALUES (2,'fixture-report','staff','2026-12-10',1);", SOURCE)
+    (prior / "migrations" / first_file).write_bytes(fixtures.FIRST)
+    (prior / "migrations" / "plan.json").write_bytes(first_raw)
+    trigger_dump = run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID, "mariadb-dump",
+                        "-uroot", "--single-transaction", "--quick", "--routines", "--events", "--triggers", SOURCE])
+    assert b"tk2m_delegations_invalidate_staff" in trigger_dump and b"DELIMITER ;;" in trigger_dump
+    trigger_backup = backup("synthetic-trigger-baseline", trigger_dump)
+    grant_before = db(grant_query, SOURCE)
+    v = attempt(trigger_backup, previous=first_sha, request=REQUEST + "-trigger-codeonly", table_count=15)
+    assert v["migration"] is None and v["triggerCount"] == 1 and v["priorPlanSha256"] == first_sha
+    empty()
+    print("PASS actual trigger-bearing backup restored for subsequent code-only release", flush=True)
+
+    second_doc = copy.deepcopy(first_doc)
+    second = fixtures.descriptor(fixtures.SECOND_ID,fixtures.SECOND,[])
+    second["before"] = [check(column_check,b"0\n")]
+    second["after"] = [check(column_check,b"1\n")]
+    second["preserve"] = preserve + [grant_query]
+    second_doc["migrations"].append(second)
+    v = attempt(trigger_backup, previous=first_sha, reviewed=(second_doc,{**first_files,second_file:fixtures.SECOND}),
+                request=REQUEST + "-generic-second", table_count=15)
+    assert v["migration"]["file"] == second_file and v["triggerCount"] == 1 and v["triggersVerified"]
+    assert len(v["migration"]["preservationSha256"]) == len(preserve)+1
+    assert db(grant_query, SOURCE) == grant_before
+    empty()
+    print("PASS actual recovery helper rehearses subsequent migration with historical trigger and grant preserved", flush=True)
+
+    invalid = trigger_dump.replace(b"DEFINER=\x60root\x60@\x60localhost\x60*/ /*!50003 TRIGGER",
+                                    b"DEFINER=\x60foreign\x60@\x60localhost\x60*/ /*!50003 TRIGGER",1)
+    assert invalid != trigger_dump
+    attempt(backup("wrong-trigger-definer",invalid),previous=first_sha,expected="unreviewed source trigger envelope",
+            request=REQUEST+"-wrong-trigger-definer")
+    empty()
+    invalid = trigger_dump.replace(b"SET invalidated_at=UTC_TIMESTAMP(6)",b"SET invalidated_at=NULL",1)
+    assert invalid != trigger_dump
+    attempt(backup("wrong-trigger-body",invalid),previous=first_sha,expected="dumped trigger differs",
+            request=REQUEST+"-wrong-trigger-body")
+    empty()
+    attempt(trigger_backup,expected="unsupported table-only dump format",request=REQUEST+"-trigger-without-plan")
+    empty()
+    print("PASS unreviewed trigger definer/body and absent historical plan refused before import", flush=True)
+    print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
 
     attempt(p, expected="exact backup digest", bad_hash=True, request=REQUEST + "-digest")
     empty()
