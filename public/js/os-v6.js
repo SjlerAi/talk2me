@@ -214,7 +214,8 @@
             if (actual.origin === location.origin) currentUrl = actual.href;
           } catch (_) { /* Pending or cross-origin frame: retain the assigned URL. */ }
         }
-        if (resolvedUrl && (!existingFrame || currentUrl !== resolvedUrl)) {
+        const urlChanged = !existingFrame || (options.canonicalRoute ? currentUrl !== resolvedUrl : existingFrame.src !== resolvedUrl);
+        if (resolvedUrl && urlChanged) {
           existing.options = { ...existing.options, ...options };
           existing.node.setAttribute('aria-label', options.title);
           existing.node.querySelector('.t2m-os-window-title strong').textContent = options.title;
