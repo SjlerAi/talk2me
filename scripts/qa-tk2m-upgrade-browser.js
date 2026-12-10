@@ -26,29 +26,32 @@ async function run(){
   const [[identity]]=await db.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,DB);assert.match(identity.version,/MariaDB/i);
   await db.query(`
    CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),role VARCHAR(20),is_active TINYINT,email VARCHAR(120)) ENGINE=InnoDB;
-   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,client_name VARCHAR(100),cell_number VARCHAR(30),query_text TEXT,action_taken TEXT,follow_up_at DATETIME,status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,staff_id BIGINT UNSIGNED) ENGINE=InnoDB;
+   CREATE TABLE inquiries(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,client_name VARCHAR(100),cell_number VARCHAR(30),query_text TEXT,action_taken TEXT,follow_up_at DATETIME,status VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,staff_id BIGINT UNSIGNED,category_id BIGINT UNSIGNED,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+   CREATE TABLE inquiry_categories(id BIGINT UNSIGNED PRIMARY KEY,category_name VARCHAR(100));
    CREATE TABLE calendar_personal_items(id BIGINT UNSIGNED PRIMARY KEY,item_type VARCHAR(30),title VARCHAR(200),details TEXT,starts_at DATETIME,assigned_to BIGINT UNSIGNED,client_id BIGINT UNSIGNED,status VARCHAR(30));
    CREATE TABLE customer_followups(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,customer_name VARCHAR(100),contact_number VARCHAR(40),reason TEXT,notes TEXT,scheduled_at DATETIME,assigned_to BIGINT UNSIGNED,status VARCHAR(30));
    CREATE TABLE customer_callbacks LIKE customer_followups;
    CREATE TABLE staff_attention_acknowledgments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,source_kind VARCHAR(40),source_id BIGINT UNSIGNED,source_key VARCHAR(100),acknowledged_at DATETIME DEFAULT CURRENT_TIMESTAMP,ack_method VARCHAR(20));
    CREATE TABLE staff_chat_messages(id BIGINT UNSIGNED PRIMARY KEY,body TEXT,message_type VARCHAR(30),conversation_key VARCHAR(100),sender_staff_id BIGINT UNSIGNED,created_at DATETIME);
-   CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED);
+   CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
    CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),birthday DATE,id_number VARCHAR(30),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
    CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,display_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
-   CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
+   CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30),account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(30),linked_mobile_account_number VARCHAR(30)) ENGINE=InnoDB;
+   CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED) ENGINE=InnoDB;
    CREATE TABLE crm_master_runs(id INT PRIMARY KEY,state VARCHAR(30));
    CREATE TABLE crm_master_active(singleton INT PRIMARY KEY,run_id INT);
    CREATE TABLE crm_master_customers(run_id INT,customer_key VARCHAR(100),display_name VARCHAR(100),account_number VARCHAR(30),verification_state VARCHAR(30),crm_account_id BIGINT UNSIGNED);
-   CREATE VIEW crm_v_master_clients AS SELECT c.*,CONCAT('qa:',c.account_id) master_customer_key,'linked' master_link_state,c.account_number master_account_number FROM clients c;
+   CREATE VIEW crm_v_master_clients AS SELECT c.*,CONCAT('qa:',c.account_id) master_customer_key,CONCAT('qa:line:',c.id) master_service_key,'linked' master_link_state,c.account_number master_account_number FROM clients c;
    CREATE VIEW crm_v_master_actionable_upgrades AS SELECT * FROM crm_v_master_clients WHERE is_active=1 AND next_upgrade_date IS NOT NULL;
    CREATE TABLE mobile_base_current(id INT PRIMARY KEY,account_code VARCHAR(30),account_code_core VARCHAR(30),account_name VARCHAR(100),first_name VARCHAR(100),surname VARCHAR(100),msisdn_original VARCHAR(30),msisdn_normalised VARCHAR(30),email_address VARCHAR(120),master_account_holder VARCHAR(1));
-   CREATE TABLE crm_v_master_service_register(mobile_base_id INT,master_customer_key VARCHAR(100),link_state VARCHAR(30));
+   CREATE TABLE crm_v_master_service_register(mobile_base_id INT,master_customer_key VARCHAR(100),link_state VARCHAR(30),service_key VARCHAR(100),phone VARCHAR(40),service_type VARCHAR(20),crm_client_id BIGINT UNSIGNED,fixed_service_id BIGINT UNSIGNED,display_name VARCHAR(100));
    CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(40),entity_type VARCHAR(40),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(80),summary VARCHAR(255),reason TEXT,proposed_data_json LONGTEXT,required_approval_role VARCHAR(20),status VARCHAR(30),requested_by BIGINT UNSIGNED,reviewed_by BIGINT UNSIGNED,reviewed_at DATETIME,review_comment TEXT,applied_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
    INSERT INTO staff_users VALUES(1,'QA Owner','owner',1,NULL),(2,'QA Manager','manager',1,NULL),(10,'QA Staff A','staff',1,NULL),(20,'QA Staff B','staff',1,NULL);
    INSERT INTO customer_accounts VALUES(1,'Synthetic Account','QA-ACCOUNT');
    INSERT INTO crm_master_runs VALUES(1,'ready'); INSERT INTO crm_master_active VALUES(1,1);
    INSERT INTO crm_master_customers VALUES(1,'qa:1','Synthetic Account','QA-ACCOUNT','account_reference',1);
+   ALTER TABLE crm_master_customers ADD service_count INT DEFAULT 0;
   `);
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
@@ -70,6 +73,8 @@ async function run(){
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
   const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
   for(const n of [101,102])await addLine(n);
+  await db.query("UPDATE crm_master_customers SET service_count=2 WHERE customer_key='qa:1'");
+  await db.query("INSERT INTO crm_v_master_service_register(master_customer_key,link_state,service_key,phone,service_type,crm_client_id,display_name) SELECT 'qa:1','linked',CONCAT('qa:line:',id),cell_number,'mobile',id,client_name FROM clients WHERE id IN (101,102)");
   // Use actual auth/authorization, routes, report snapshot, database and templates.
   // Attachment storage/external dispatch is outside the operational CRM-list test.
   inject('../src/config/db',db);
