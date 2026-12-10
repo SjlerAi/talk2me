@@ -212,6 +212,11 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Prove reusable migration source adapter through actual Node database pool
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-plan-source.js
       - name: Run real MariaDB identity correction and rollback tests
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
