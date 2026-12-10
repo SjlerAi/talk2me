@@ -1,5 +1,17 @@
 <div class="import-centre">
-<% if (typeof uploadOnly!=='undefined'&&uploadOnly) { %>
+<% if (typeof processOnly!=='undefined'&&processOnly) { %>
+  <header class="import-header"><div><span class="eyebrow">My Responsibilities</span><h1>Monthly Import — Process Files</h1><p>Match all confirmed staging rows. Only deterministic unique exact matches are automatically approved; manual decisions and finalisation remain separate.</p></div></header>
+  <% if (notice) { %><div class="flash success" role="status"><%= notice %></div><% } %>
+  <% if (error) { %><div class="flash error" role="alert"><%= error %></div><% } %>
+  <section id="process" class="workflow-card"><div><h2>Process staged reports</h2><p><strong><%= pending %></strong> staged or confirmed batches. Reprocessing preserves independent recorded decisions and existing CRM records.</p>
+    <% if(!schemaReady){ %><p class="phase-notice warning">Required matching components are unavailable.</p><% } %>
+    <form method="post" action="<%= basePath %>/backoffice/data-import/process?view=process<%= panelMode?'&panel=1':'' %>">
+      <input type="hidden" name="import_process_csrf" value="<%= processCsrf %>">
+      <label><input type="checkbox" name="confirm_process" value="1" required> Confirm processing and deterministic exact-match approvals only.</label>
+      <button <%= !schemaReady?'disabled':'' %>>Process Monthly Import</button>
+    </form>
+  </div></section>
+<% } else if (typeof uploadOnly!=='undefined'&&uploadOnly) { %>
   <header class="import-header"><div><span class="eyebrow">My Responsibilities</span><h1>Monthly Import — Upload Files</h1><p>Stage supplier reports for processing by authorised staff. This responsibility does not grant access to other import records, matching or finalisation.</p></div></header>
   <% if (notice) { %><div class="flash success" role="status"><%= notice %></div><% } %>
   <% if (error) { %><div class="flash error" role="alert"><%= error %></div><% } %>

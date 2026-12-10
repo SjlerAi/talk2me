@@ -65,3 +65,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Customer account details
 
 `customers.account_details` opens a focused active-customer lookup and the existing Customer Details form. It grants only the extra account-number, lifecycle and line-status fields normally inherited by Owner/Manager/Admin. Ordinary staff edit access remains separate. Existing account-link conflict rules, duplicate checks and record readback apply; no archive, merge or linked-account reassignment. A delegated save requires a session CSRF token, full original-row fingerprint, active non-archived record and fresh transaction-level grant. The actual actor and before/after account/status values are audited atomically. No additional schema change.
+
+## Monthly import processing
+
+`imports.process` is independent from upload, report and manual exception/finalisation authority. It reuses the canonical matching engine and deterministic exact-match auto-approval, with a focused confirmation screen. For a delegated actor, legacy staging confirmation, matching, exact-match approval and actual-actor audit commit atomically under the existing permission lock. The original management flow is preserved. Manual decisions, retry and finalisation remain under their original guards; no customer record is finalised. No schema change.

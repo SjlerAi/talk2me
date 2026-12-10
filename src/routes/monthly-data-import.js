@@ -45,6 +45,16 @@ function managementOnly(req, res, next) {
   next();
 }
 const uploadAccess = staffDelegation.guard('imports.upload',[...roles],managementOnly);
+const processAccess = staffDelegation.guard('imports.process',[...roles],managementOnly);
+function processCsrf(req){if(!req.session.monthlyImportProcessCsrf)req.session.monthlyImportProcessCsrf=crypto.randomBytes(32).toString('hex');return req.session.monthlyImportProcessCsrf;}
+function processTokenValid(req){const a=req.body?.import_process_csrf,b=req.session.monthlyImportProcessCsrf;return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));}
+async function renderProcess(req,res,{notice='',error=''}={},status=200){
+  res.set('Cache-Control','private, no-store');
+  const schemaReady=await ready()&&await matchingReady();
+  let pending=0;
+  if(schemaReady){const [[r]]=await db.query("SELECT COUNT(*) n FROM monthly_import_batches WHERE status IN ('preview','confirmed')");pending=Number(r.n);}
+  return res.status(status).render('monthly-data-import',{title:'Monthly Import — Process Files',processOnly:true,schemaReady,processCsrf:processCsrf(req),pending,notice,error});
+}
 const delegatedUpload = req => !roles.has(String(req.session.user?.role || '').toLowerCase());
 function uploadCsrf(req) {
   if (!req.session.monthlyImportUploadCsrf) req.session.monthlyImportUploadCsrf=crypto.randomBytes(32).toString('hex');
@@ -397,11 +407,18 @@ router.post('/backoffice/data-import/batches/:id/match', requireAuth, management
   } catch (error) { next(error); }
 });
 
-router.post('/backoffice/data-import/process', requireAuth, managementOnly, async (req, res, next) => {
+router.get('/backoffice/data-import/process',requireAuth,processAccess,async(req,res,next)=>{
+  try{await renderProcess(req,res);}catch(e){next(e);}
+});
+router.post('/backoffice/data-import/process', requireAuth, processAccess, async (req, res, next) => {
+  const delegated=!roles.has(String(req.session.user?.role||'').toLowerCase());
+  const focused=delegated||String(req.query.view||'')==='process';
+  if(focused&&(!processTokenValid(req)||String(req.body.confirm_process||'')!=='1'))return res.status(403).render('error',{title:'Access denied',message:'Reopen the processing form and confirm the operation.'});
   const connection = await db.getConnection();
   try {
     if (!await matchingReady()) throw new Error('Apply the reviewed matching one-off SQL before processing the Monthly Import.');
     await connection.beginTransaction();
+    if(delegated&&!await staffDelegation.inTransaction(req,res,connection,'imports.process'))throw uploadError(403,'Processing responsibility was withdrawn.');
     const [previewBatches] = await connection.execute(`
       SELECT id FROM monthly_import_batches WHERE status='preview' FOR UPDATE
     `);
@@ -418,14 +435,19 @@ router.post('/backoffice/data-import/process', requireAuth, managementOnly, asyn
         WHERE status='preview'
       `, { userId: req.session.user.id });
     }
-    await connection.commit();
-    const summary = await runMatching();
+    if(!delegated)await connection.commit();
+    const summary = await runMatching(delegated?{connection}:{});
     const context = {
       userId: req.session.user.id,
       ip: req.ip,
       userAgent: req.headers['user-agent']
     };
-    const autoApproved = await autoApproveDeterministicMatches(context);
+    const autoApproved = await autoApproveDeterministicMatches(context,delegated?{connection}:{});
+    if(delegated){
+      await connection.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,after_json) VALUES (?,?,?,?,?,?)',[context.userId,'delegated_monthly_import_processed','monthly_import_batches',null,'Delegated staging processing and deterministic approvals',JSON.stringify({...summary,autoApproved,confirmedLegacyBatches:previewBatches.length})]);
+      await connection.commit();
+      return renderProcess(req,res,{notice:'Monthly Import processed '+summary.total+' rows. '+autoApproved+' deterministic exact match(es) were approved; conflicts remain for review. No customer records were finalised.'});
+    }
     await audit(req, {
       actionType: 'monthly_import_processed',
       entityType: 'monthly_import_batches',
@@ -433,11 +455,13 @@ router.post('/backoffice/data-import/process', requireAuth, managementOnly, asyn
       description: `Monthly Import processed ${summary.total} eligible rows and auto-approved ${autoApproved} deterministic exact matches.`,
       after: { ...summary, autoApproved, confirmedLegacyBatches: previewBatches.length }
     });
+    if(focused)return renderProcess(req,res,{notice:'Monthly Import processed '+summary.total+' rows. '+autoApproved+' deterministic exact match(es) were approved; conflicts remain for review.'});
     return res.redirect(`${res.locals.basePath}/backoffice/data-import?notice=${encodeURIComponent(
       `Monthly Import processed ${summary.total} rows. ${autoApproved} deterministic exact match(es) were approved; conflicts remain for review.`
     )}${panelQuery(req)}`);
   } catch (error) {
     if (connection) await connection.rollback();
+    if(focused){try{return await renderProcess(req,res,{error:error.status===403?'Processing responsibility was withdrawn.':'Processing could not be completed. No delegated transaction was committed.'},error.status===403?403:400);}catch(e){return next(e);}}
     try { await render(req, res, { activeTab: 'overview', error: error.message }, 400); } catch (renderError) { next(renderError); }
   } finally {
     connection.release();

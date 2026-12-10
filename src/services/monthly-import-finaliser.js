@@ -121,10 +121,10 @@ async function writeAudit(connection, context, actionType, entityType, entityId,
   `, auditValues(context, actionType, entityType, entityId, description, before, after));
 }
 
-async function autoApproveDeterministicMatches(context) {
-  const connection = await db.getConnection();
+async function autoApproveDeterministicMatches(context, {connection:existingConnection=null}={}) {
+  const connection = existingConnection || await db.getConnection();
   try {
-    await connection.beginTransaction();
+    if (!existingConnection) await connection.beginTransaction();
     const [rows] = await connection.execute(`
       SELECT a.id,a.match_id,a.action_type,a.approval_status,a.applied_status,r.batch_id,m.review_status,m.classification,
         m.confidence_score,m.proposed_client_id,m.proposed_fixed_service_id
@@ -165,13 +165,13 @@ async function autoApproveDeterministicMatches(context) {
       );
       approved += 1;
     }
-    await connection.commit();
+    if (!existingConnection) await connection.commit();
     return approved;
   } catch (error) {
-    await connection.rollback();
+    if (!existingConnection) await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (!existingConnection) connection.release();
   }
 }
 
