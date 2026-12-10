@@ -1,4 +1,4 @@
-<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; const delegated=typeof delegatedAllocation!=='undefined'&&delegatedAllocation; const compareOnly=typeof reconciliationOnly!=='undefined'&&reconciliationOnly; const showComparison=typeof canReconcile!=='undefined'?canReconcile:!delegated; %>
+<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; const delegated=typeof delegatedAllocation!=='undefined'&&delegatedAllocation; const compareOnly=typeof reconciliationOnly!=='undefined'&&reconciliationOnly; const showComparison=typeof canReconcile!=='undefined'?canReconcile:!delegated; const showAllocation=typeof canAllocate!=='undefined'?canAllocate:true;const showExcel=typeof canExcel!=='undefined'?canExcel:!delegated; %>
 <style>
   .upgrade-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:12px 0}
   .upgrade-kpis .panel{margin:0;min-width:0}
@@ -37,7 +37,7 @@
     <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a><% } else { %><a class="btn" href="<%= basePath %>/workspace">Back to My Day</a><% } %>
   </div>
 </section>
-<% if(delegated){ %><p class="muted"><% if(showComparison){ %>Delegated internal allocation and supplier reconciliation. Team worklist oversight and Excel delivery remain separate responsibilities.<% } else { %>Delegated internal allocation only. Team worklist oversight, supplier reconciliation and Excel delivery remain restricted.<% } %></p><% if(allocationReceipt){ %><p class="success-banner" role="status"><% if(allocationReceipt.created>0){ %><%= allocationReceipt.created %> upgrade lines allocated successfully through the CRM.<% } else { %>No new allocation was required. Existing worklists were preserved.<% } %></p><% } %><% } %>
+<% if(delegated){ %><p class="muted">Additional permissions: <%= [showAllocation?'CRM worklist allocation':'',showExcel?'private Excel delivery':'',showComparison?'supplier reconciliation':''].filter(Boolean).join(', ') %>. Other responsibilities remain separately protected.</p><% if(allocationReceipt){ %><p class="success-banner" role="status"><% if(allocationReceipt.created>0){ %><%= allocationReceipt.created %> upgrade lines allocated successfully through the CRM.<% } else { %>No new allocation was required. Existing worklists were preserved.<% } %></p><% } %><% } %>
 <section class="upgrade-kpis" aria-label="Live upgrade totals">
   <div class="panel"><small>All actionable</small><strong><%= report.counts.all.toLocaleString('en-ZA') %></strong></div>
   <div class="panel"><small>Overdue</small><strong><%= report.counts.overdue.toLocaleString('en-ZA') %></strong></div>
@@ -60,8 +60,8 @@
     <div class="upgrade-actions">
       <button class="btn primary" type="submit">Run report</button>
       <% if(!confirmation){ %>
-        <button class="btn primary" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-worklists/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review and send CRM worklist</button>
-        <% if(!delegated){ %><button class="btn" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review staff Excel delivery (optional reminder)</button><% } %>
+        <% if(showAllocation){ %><button class="btn primary" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-worklists/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review and send CRM worklist</button><% } %>
+        <% if(showExcel){ %><button class="btn" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review staff Excel delivery (optional reminder)</button><% } %>
       <% } %>
     </div>
   </form>

@@ -85,7 +85,8 @@ async function run(){
   inject('../src/config/db',db);
   await require('../src/services/usage-telemetry').ensureUsageSchema();
   await db.query("INSERT INTO crm_usage_events(staff_id,event_type,screen_key,route_path) VALUES(10,'screen_view','workspace','/workspace')");
-  inject('../src/services/work-dispatch',{taskAttachments:async()=>[],getTaskAttachmentDownload:async()=>{throw Error('No fixture attachments');},storeUploadedFile:async()=>{throw Error('No external or Excel dispatch');},createWorkDispatch:async()=>{throw Error('No external or Excel dispatch');}});
+  // Use the actual private attachment and internal dispatch store in the disposable fixture.
+  const actualDispatch=require('../src/services/work-dispatch');await actualDispatch.ensureWorkDispatchSchema();
   const {businessDate}=require('../src/middleware/auth');
   const app=express();app.set('views',path.join(ROOT,'views'));app.set('view engine','ejs');
   app.use(express.urlencoded({extended:true}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
@@ -1424,6 +1425,41 @@ async function run(){
   await setOffice(false);assert.equal(await code(staff.c,base+officePath),403);assert.equal(await code(staff.c,base+'/api/office-files/'+officeWord.id),403);assert.equal((await officePost(officeFields)).status(),403);
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_PRIVATE_OFFICE_DOCUMENTS_BROWSER_PASS: actual Word and Excel bytes/readback, escaped XML/formulas, own-file isolation, email/inbox denied, transactional grant and actor audit, revocation');
+  // Actual private Excel attachment dispatch, not an operational CRM worklist.
+  const excelCap='upgrades.dispatch_excel',excelPath='/upgrade-centre?view=excel';
+  const setExcel=async on=>{const f=await openGrant();await f.form.locator('input[value="'+excelCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  assert.equal(await code(staff.c,base+excelPath),403);await setExcel(true);
+  await goto(staff.p,excelPath+'&staff_id=20&window=all&q=Synthetic&panel=1');
+  assert.equal(await staff.p.locator('button[formaction*="/upgrade-worklists/preview"]').count(),0);
+  assert.equal(await staff.p.locator('form[action*="/reconcile"]').count(),0);
+  const excelPreview=staff.p.getByRole('button',{name:'Review staff Excel delivery (optional reminder)',exact:true});
+  await excelPreview.click();await staff.p.getByRole('heading',{name:'Confirm CRM delivery'}).waitFor();
+  const excelForm=staff.p.locator('form[action*="/dispatch/confirm"]'),excelFields=await excelForm.evaluate(f=>Object.fromEntries(new FormData(f)));
+  const beforeExcel=await count('SELECT COUNT(*) n FROM work_dispatches');
+  const beforeWorklists=await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists');
+  const excelPost=form=>staff.c.request.post(base+'/upgrade-centre/dispatch/confirm',{form,maxRedirects:0});
+  assert.equal((await excelPost({...excelFields,upgrade_csrf:'invalid'})).status(),403);
+  await setExcel(false);assert.equal((await excelPost(excelFields)).status(),403);
+  await setExcel(true);await goto(staff.p,excelPath+'&staff_id=20&window=all&q=Synthetic&panel=1');
+  await excelPreview.click();await staff.p.getByRole('heading',{name:'Confirm CRM delivery'}).waitFor();
+  const validExcelFields=await excelForm.evaluate(f=>Object.fromEntries(new FormData(f)));
+  await staff.p.setViewportSize({width:820,height:1180});await shot(staff.p,'ipad-delegated-excel-delivery');
+  const deliveredExcel=await excelPost(validExcelFields);assert.equal(deliveredExcel.status(),302,await deliveredExcel.text());
+  assert.equal((await excelPost(validExcelFields)).status(),409);
+  assert.equal(await count('SELECT COUNT(*) n FROM work_dispatches'),beforeExcel+1);
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists'),beforeWorklists);
+  const [[sentExcel]]=await db.query("SELECT d.id,d.task_id,d.created_by,d.recipient_staff_id,d.delivery_channel,d.external_status,a.id attachment_id FROM work_dispatches d JOIN staff_task_attachments a ON a.task_id=d.task_id WHERE d.created_by=10 ORDER BY d.id DESC LIMIT 1");
+  assert.deepEqual([Number(sentExcel.created_by),Number(sentExcel.recipient_staff_id),sentExcel.delivery_channel,sentExcel.external_status],[10,20,'internal','internal_delivered']);
+  const filePath='/tasks/'+sentExcel.task_id+'/attachments/'+sentExcel.attachment_id+'/download';
+  const actualExcelResponse=await other.c.request.get(base+filePath);assert.equal(actualExcelResponse.status(),200);
+  const sentWorkbook=require('xlsx').read(await actualExcelResponse.body(),{type:'buffer'});assert.ok(sentWorkbook.SheetNames.length>0);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='upgrade_report_dispatched' AND staff_id=10 AND entity_id=?",[sentExcel.id]),1);
+  await setExcel(false);assert.equal(await code(staff.c,base+excelPath),403);
+  assert.equal(await code(staff.c,base+'/upgrade-centre.xlsx'),403);
+  // The issued attachment remains in the sender/recipient's normal history.
+  assert.equal(await code(staff.c,base+filePath),200);
+  await staff.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_DELEGATED_EXCEL_DELIVERY_BROWSER_PASS: confirmed exact recipient and current report, real internal workbook, actual file/notification/dispatch/audit transaction, no worklist mutation or external communication, CSRF, replay, grant revocation');
   console.log('TK2M_DELEGATED_ATTENDANCE_OPERATIONS_BROWSER_PASS: independently granted leave and time operations, actual actor audit, CSRF, scope, overlap and revocation; configuration protected');
   console.log('TK2M_RESPONSIBILITIES_TABLET_CHROMIUM_PASS: portrait 820x1180, landscape 1180x820, actual Owner/Staff pages and screenshots, grants/revoke, no horizontal form overflow');
   assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403);

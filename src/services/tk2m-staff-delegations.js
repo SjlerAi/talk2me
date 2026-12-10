@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'upgrades.dispatch_excel',label:'Upgrade Excel Delivery — send a confirmed private workbook to one selected staff member (no CRM worklist allocation or external email)',group:'Upgrades',path:'/upgrade-centre?view=excel',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'office.documents',label:'Office Documents — generate and download own Word/Excel documents (no email, inbox or other staff files)',group:'Staff & team work',path:'/backoffice/office-tools',icon:'▤',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'tasks.coordinate',label:'Team Task Coordination — adjust deadlines and priority, or cancel ordinary active staff tasks with a reason (no private messages, owner tasks or contract outcomes)',group:'Staff & team work',path:'/tasks?view=coordinate',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'upgrades.grouped_report',label:'Grouped Upgrade Accounts — view account groups, telephone lines and review CSV (no corrections or customer creation)',group:'Upgrades',path:'/grouped-upgrade-accounts',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
@@ -39,7 +40,7 @@ const PROTECTED = Object.freeze([
   'Owner email, Zippy identity and external customer sending', 'Global working-hours and attendance rule configuration'
 ]);
 const PENDING = Object.freeze([
-  'Protected account identity corrections and additional customer workflows','Optional Excel delivery',
+  'Protected account identity corrections and additional customer workflows',
   'Merge Planner proposal storage and independent approval','Monthly import protected fixed creation approval, legacy individual decisions, finalisation and retry','Protected task/assignment workflows',
   'Grouped upgrade corrections and other historical workflows','Protected external communication workflows'
 ]);

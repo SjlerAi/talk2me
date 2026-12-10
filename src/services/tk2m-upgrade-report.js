@@ -220,10 +220,10 @@ function buildReport(snapshot,query={}){
   return {today,filters:{window:requested,staff_id:staffFilter,q},periods,periodOptions:PERIOD_OPTIONS,periodLabel:periodLabel(requested),futureThrough:dayPlus(today,90),staff,counts,groups:result,selected:result.reduce((n,g)=>n+g.lines.length,0)};
 }
 
-async function snapshot(db){
-  const conn=await db.getConnection();
+async function snapshot(db,{connection=null}={}){
+  const conn=connection||await db.getConnection();
   try{
-    await conn.query('START TRANSACTION READ ONLY');
+    if(!connection)await conn.query('START TRANSACTION READ ONLY');
     const [[clock]]=await conn.query("SELECT "+REPORT_DAY_SQL+" AS today,(SELECT COUNT(*) FROM crm_master_active ar JOIN crm_master_runs mr ON mr.id=ar.run_id AND mr.state='ready' WHERE ar.singleton=1) AS ready");
     if(Number(clock.ready)!==1)throw Error('The verified master register is not ready.');
     const [staff]=await conn.query('SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name,id');
@@ -231,9 +231,9 @@ async function snapshot(db){
     if(new Set(clients.map(r=>id(r.id))).size!==clients.length)throw Error('The customer register returned duplicate record identities.');
     const [actions]=await conn.query("SELECT c.id,c.master_customer_key,c.master_account_number,c.client_name,c.account_number,c.cell_number,c.package_name,c.handset,c.contract_term_months,DATE_FORMAT(c.previous_upgrade_date,'%Y-%m-%d') previous_date,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') next_date,c.last_upgrade_consultant,c.line_status,raw.account_id,ca.id linked_account_id,ca.display_name linked_name,ca.account_number linked_account,mc.display_name master_name,mc.account_number master_account,mc.verification_state master_verification,s.id assigned_staff_id FROM crm_v_master_actionable_upgrades c JOIN clients raw ON raw.id=c.id LEFT JOIN crm_master_active ar ON ar.singleton=1 LEFT JOIN crm_master_customers mc ON mc.run_id=ar.run_id AND mc.customer_key=c.master_customer_key LEFT JOIN customer_accounts ca ON ca.id=COALESCE(mc.crm_account_id,raw.account_id) LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC,a2.id DESC LIMIT 1) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id AND s.is_active=1 WHERE c.line_status<>'cancelled' AND c.next_upgrade_date IS NOT NULL ORDER BY c.id");
     const [sourceHolders]=await conn.query("SELECT v.master_customer_key,b.account_code,b.account_code_core,b.account_name,b.first_name,b.surname,b.msisdn_original,b.msisdn_normalised,b.email_address FROM crm_v_master_service_register v JOIN mobile_base_current b ON b.id=v.mobile_base_id WHERE v.master_customer_key IS NOT NULL AND v.link_state<>'needs_conflict_review' AND b.master_account_holder='Y'");
-    await conn.rollback();
+    if(!connection)await conn.rollback();
     return {today:clock.today,staff,clients,actions,sourceHolders};
-  }finally{try{await conn.rollback();}finally{conn.release();}}
+  }finally{if(!connection){try{await conn.rollback();}finally{conn.release();}}}
 }
 
 function reconcile(source,snap){

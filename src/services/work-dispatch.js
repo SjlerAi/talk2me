@@ -419,6 +419,38 @@ async function resolveWorkFilePayloads(ids,userId) {
   return payloads;
 }
 
+// One atomic, private workbook delivery. No external channel, unrelated
+// attachments, generic workflow dispatch or partially committed message.
+async function createInternalWorkbookDispatch({createdBy,recipientId,authorize,prepare}){
+  if(!idOf(createdBy)||!idOf(recipientId)||typeof authorize!=='function'||typeof prepare!=='function')throw Error('Invalid workbook delivery.');
+  await ensureWorkDispatchSchema();
+  const conn=await db.getConnection();let target=null,committed=false;
+  try{
+    await conn.beginTransaction();
+    if(!await authorize(conn))throw Object.assign(Error('Excel delivery responsibility has been withdrawn.'),{status:403});
+    const [[recipient]]=await conn.execute("SELECT id,full_name FROM staff_users WHERE id=? AND is_active=1 AND deleted_at IS NULL FOR UPDATE",[recipientId]);
+    if(!recipient)throw Object.assign(Error('The selected recipient is no longer active.'),{status:409});
+    const item=await prepare(conn);
+    if(!item||!Buffer.isBuffer(item.buffer))throw Error('The verified workbook is missing.');
+    const meta=validateFile({originalName:item.originalName,mimeType:item.mimeType,size:item.buffer.length});
+    if(meta.ext!=='.xlsx')throw Error('An Excel workbook is required.');
+    const stored=Date.now()+'-'+crypto.randomBytes(16).toString('hex')+meta.ext;
+    const destination=path.join(uploadDir,stored);
+    fs.writeFileSync(destination,item.buffer,{mode:0o600,flag:'wx'});target=destination;
+    const [file]=await conn.execute("INSERT INTO work_files(storage_kind,original_name,stored_filename,mime_type,extension,file_bytes,uploaded_by,status) VALUES('uploaded',?,?,?,?,?,?,'active')",[meta.name,stored,meta.mime,meta.ext,meta.bytes,createdBy]);
+    const subject=clean(item.subject,180),message=clean(item.message,5000);
+    const [task]=await conn.execute("INSERT INTO staff_tasks(type,title,message,priority,status,assigned_to,created_by,email_status) VALUES('notification',?,?,'normal','unread',?,?,'not_configured')",[subject,message,recipientId,createdBy]);
+    const taskId=Number(task.insertId);
+    await conn.execute("INSERT INTO staff_task_workflow(task_id,workflow_state) VALUES(?,'active')",[taskId]);
+    await conn.execute("INSERT INTO staff_task_notifications(task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES(?,?,?,'work_dispatch',?,0)",[taskId,recipientId,createdBy,clean('New work/file dispatch: '+subject,500)]);
+    const [d]=await conn.execute("INSERT INTO work_dispatches(created_by,recipient_staff_id,task_id,delivery_channel,subject,instruction,priority,require_reply,require_completion,status,external_status) VALUES(?,?,?,'internal',?,?,'normal',0,0,'sent','internal_delivered')",[createdBy,recipientId,taskId,subject,message]);
+    await conn.execute("INSERT INTO staff_task_attachments(task_id,work_file_id,uploaded_by,original_name,stored_filename,mime_type,file_bytes) VALUES(?,?,?,?,?,?,?)",[taskId,file.insertId,createdBy,meta.name,'work-file-'+file.insertId,meta.mime,meta.bytes]);
+    await conn.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,after_json) VALUES(?,?,?,?,?,?)',[createdBy,'upgrade_report_dispatched','work_dispatches',d.insertId,'Delegated private internal Excel delivery',JSON.stringify({...item.audit,recipient_staff_id:Number(recipientId),task_id:taskId,sha256:crypto.createHash('sha256').update(item.buffer).digest('hex')})]);
+    await conn.commit();committed=true;
+    return {taskId,dispatchId:Number(d.insertId)};
+  }catch(e){if(!committed){await conn.rollback();if(target)fs.unlinkSync(target);}throw e;}finally{conn.release();}
+}
+
 async function createWorkDispatch({createdBy,action}) {
   await ensureWorkDispatchSchema();
   if(!action||action.type!=='work_dispatch') throw new Error('Invalid work dispatch action.');
@@ -674,6 +706,7 @@ module.exports={
   channelAvailability,
   resolveWorkFilePayloads,
   createWorkDispatch,
+  createInternalWorkbookDispatch,
   taskAttachments,
   getTaskAttachmentDownload,
   recentDispatchStatus
