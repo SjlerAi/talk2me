@@ -198,7 +198,7 @@
               Different values need your choice. <strong>No customer, mobile line, account or upgrade date is changed by this preview.</strong></p>
           </form>
         </section>
-        <% } else if(['duplicate_phone','identity','migration'].includes(selected.kind) && selected.members.length){ %>
+        <% } else if((typeof mergeAvailable==='undefined'||mergeAvailable)&&['duplicate_phone','identity','migration'].includes(selected.kind) && selected.members.length){ %>
         <section class="review-subsection">
           <h3>Compare or combine these records</h3>
           <p><%= typeof quickMergeWarning==='string'&&quickMergeWarning?quickMergeWarning:'This case does not currently have at least two eligible related records.' %></p>
