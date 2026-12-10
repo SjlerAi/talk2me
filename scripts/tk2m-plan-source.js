@@ -121,7 +121,8 @@ function normalizedTriggerContext(context){
     const x=context[name];
     need(identOk(name)&&Array.isArray(x)&&x.length===4&&x.every(v=>typeof v==='string')&&
       /^[A-Z0-9_,]*$/.test(x[0])&&!x[0].split(',').includes('ANSI_QUOTES')&&/^utf8(?:mb3|mb4)?$/.test(x[1])&&
-      x.slice(2).every(v=>/^utf8(?:mb3|mb4)?_[a-z0-9_]+$/.test(v)),
+      /^utf8(?:mb3|mb4)?_[a-z0-9_]+$/.test(x[2])&&
+      (x[3]==='latin1_swedish_ci'||/^utf8(?:mb3|mb4)?_[a-z0-9_]+$/.test(x[3])),
       'unsupported reviewed trigger context');
     result[name]=[x[0].split(',').sort().join(','),...x.slice(1)];
   }
