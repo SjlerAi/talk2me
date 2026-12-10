@@ -44,6 +44,9 @@ function cloneState(){return structuredClone(state)}
 function errSchema(){const e=new Error('Synthetic schema not installed');e.code='ER_NO_SUCH_TABLE';throw e}
 const fakeDb={
  async execute(sql,p={}){
+  // The legacy visual fixture models no active grants and no delegation schema.
+  // The actual grant/revoke path is separately tested with real MariaDB.
+  if(/FROM staff_users WHERE id IN|FROM tk2m_staff_delegations/.test(sql))errSchema();
   if(!state.schemaReady && /account_intelligence_(?:documents|entries|reviews|account_links|email_drafts)/.test(sql))errSchema();
   if(/SELECT COALESCE\(MAX\(id\),0\) revision_id FROM account_intelligence_identity_history/.test(sql))return [[{revision_id:0}]];
   if(/SELECT id,account_number,original_filename,document_kind/.test(sql)&&/FROM account_intelligence_documents/.test(sql))

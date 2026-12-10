@@ -175,7 +175,7 @@ async function investigationEvidence(conn,{account,month,actor,lock=false}){
    return independent&&comparison.changes.some(c=>c.key===key)&&(!existing||existing.status!=='verified'&&Number(existing.reviewer_id)===Number(actor));
  };
  const revision=crypto.createHash('sha256').update(JSON.stringify({account,prior,month,documents,entries,reviews})).digest('hex');
- return {revision,allowed};
+ return {revision,allowed,comparison,reviews};
 }
 async function saveInvestigation(req,res,{account,month,prior,key,status,reason}){
  if(status!=='investigate'||reason.length<12||!csrfValid(req))throw fail(403,'This responsibility records internal investigation evidence only. Verification and external communication remain with management.');
@@ -245,8 +245,16 @@ async function dashboard(req,res) {
    const byKey=new Map(existing.map(x=>[x.match_key,x]));
    report.top=report.top.map(x=>({...x,review:byKey.get(x.key)||null}));
    if(!access.manager&&access.investigate){
-     try{investigation=await investigationEvidence(db,{account:selected,month,actor:req.session.user.id});report.top=report.top.map(x=>({...x,canInvestigate:investigation.allowed(x.key)}));}
-     catch(e){if(e.status!==409)throw e;investigation={revision:'',limitReached:true};}
+     const snapshot=await db.getConnection();
+     try{
+       await snapshot.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+       await snapshot.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+       investigation=await investigationEvidence(snapshot,{account:selected,month,actor:req.session.user.id});
+       report=investigation.comparison;reviews=investigation.reviews;
+       const currentByKey=new Map(reviews.map(x=>[x.match_key,x]));
+       report.top=crmAnnotations(report.top,crm.lines).map(x=>({...x,review:currentByKey.get(x.key)||null,canInvestigate:investigation.allowed(x.key)}));
+     }catch(e){if(e.status!==409)throw e;investigation={revision:'',limitReached:true};}
+     finally{try{await snapshot.rollback();}finally{snapshot.release();}}
    }
    const statements=documents.filter(d=>d.account_number===selected&&d.document_kind==='statement');
    const invoiceDocs=documents.filter(d=>d.account_number===selected&&d.document_kind==='invoice'&&d.source_date&&String(d.source_date).slice(0,7)===month);

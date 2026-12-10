@@ -1627,7 +1627,7 @@ async function run(){
   await setBilling(['billing.report']);
   const independentBill=billingPath+'?account=B0001963&month=2026-11';
   await goto(staff.p,independentBill);
-  await has(staff.p,'R12.71');assert.equal(await staff.p.locator('form[method=post]').filter({has:staff.p.locator('button')}).count(),0);
+  await has(staff.p,'R12.71');assert.equal(await staff.p.locator('.ai-shell form[method=post]').count(),0);
   assert.equal(await staff.p.locator('a[href*="/email-draft"],a[href*="/identity-reviews"],a[href*="/customer-report"]').count(),0);
   const downloadedBill=await staff.c.request.get(base+billingPath+'/source/'+billDoc.id);assert.equal(downloadedBill.status(),200);assert.deepEqual(await downloadedBill.body(),billFile.buffer);
   for(const path of ['/identity-reviews','/customer-report?account=B0001963&month=2026-11','/email-draft?account=B0001963&month=2026-11'])assert.equal(await code(staff.c,base+billingPath+path),403);

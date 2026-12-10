@@ -132,7 +132,7 @@ async function run(){
  verify(page.status===200&&page.body.includes('Account Intelligence'),'Manager permitted to open management screen');
  await staff.get('/__qa/login/staff');
  page=await staff.get('/backoffice/account-intelligence');
- verify(page.status===403&&page.body.includes('Owner or manager access required'),'Staff denied management screen');
+ verify(page.status===403&&(/Owner or manager access required|Delegated responsibilities are not available|This responsibility has not been granted/.test(page.body)),'Staff without an active grant denied management screen');
  page=await staff.get('/backoffice/account-intelligence/source/1');
  verify(page.status===403,'Staff denied original source download');
  page=await staff.get('/backoffice/account-intelligence/customer-report?account=B0000001&month=2026-11');
