@@ -1697,7 +1697,9 @@ async function loadAttendance(req){
   return {filters,rows,summary,staff};
 }
 
-router.get('/backoffice/attendance',requireAuth,staffDelegation.guard('attendance.report',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
+// The earlier-mounted attendance router owns /backoffice/attendance (administration).
+// Give the separately grantable login report its own unambiguous canonical URL.
+router.get('/backoffice/attendance/login-report',requireAuth,staffDelegation.guard('attendance.report',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
   try{res.render('attendance',{title:'Login & Attendance',...(await loadAttendance(req))});}catch(e){next(e)}
 });
 

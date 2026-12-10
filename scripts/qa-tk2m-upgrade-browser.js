@@ -167,8 +167,12 @@ async function run(){
   app.use(require('../src/routes/contact-list-builder'));
   app.use(require('../src/routes/staff-usage-daily'));
   app.use(require('../src/routes/staff-usage-weekly').router);
+  // Preserve production's earlier attendance administration mount. Restrict
+  // this fixture to the attendance paths; no unrelated middleware is exercised.
+  const attendanceRoutes=require('../src/routes/attendance');
+  app.use((req,res,next)=>req.path.startsWith('/backoffice/attendance')?attendanceRoutes(req,res,next):next());
   const staffRoutes=require('../src/routes/index');
-  app.use((req,res,next)=>req.path==='/my-responsibilities'||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>req.path==='/backoffice/attendance/login-report'||req.path==='/backoffice/attendance.csv'||req.path==='/my-responsibilities'||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
@@ -1022,6 +1026,19 @@ async function run(){
   assert.equal(await staff.p.getByRole('button',{name:'Save outcome to CRM'}).count(),0);
   assert.equal(await staff.p.getByRole('link',{name:'Original task'}).count(),0);
   assert.equal(await code(other.c,base+'/my-responsibilities'),200);
+  // Prove the delegated report resolves past the earlier attendance-admin
+  // router, rather than being denied or accidentally exposing administration.
+  const loginReport='/backoffice/attendance/login-report';
+  const loginCsv='/backoffice/attendance.csv';
+  const oldAttendance='/backoffice/attendance';
+  await db.execute("INSERT INTO staff_login_sessions(staff_id,session_token,login_at,last_activity_at,expires_at,session_status,logout_at,logout_reason,ip_address,user_agent) VALUES(20,?,TIMESTAMP(?, '08:00:00'),TIMESTAMP(?, '09:00:00'),TIMESTAMP(?, '17:00:00'),'logged_out',TIMESTAMP(?, '09:00:00'),'manual','192.0.2.1','Synthetic Browser')",['b'.repeat(64),today,today,today,today]);
+  assert.equal(await code(staff.c,base+loginReport),403);
+  assert.equal(await code(staff.c,base+loginCsv),403);
+  await goto(owner.p,oldAttendance);
+  await owner.p.getByRole('heading',{name:'Attendance Register',exact:true}).waitFor();
+  assert.equal(await owner.p.getByRole('link',{name:'Login & Attendance Report',exact:true}).getAttribute('href'),loginReport);
+  await goto(manager.p,loginReport+'?from='+today+'&to='+today);
+  await manager.p.getByRole('heading',{name:'Login & Attendance',exact:true}).waitFor();
   // Tablet dimensions (Chromium, not a physical iPad/Safari claim).
   const tabletCaps=['ownership.resolve','customers.assign','tasks.review','attendance.report','reviews.decide','register.read','reports.inquiries',oversight];
   for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
@@ -1038,10 +1055,29 @@ async function run(){
     assert.equal(await staff.p.locator('a[data-delegated-capability]').count(),tabletCaps.length);
     assert.ok(await staff.p.locator('section[aria-label="Additional responsibilities"]').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'Staff tablet workspace overflow');
     await shot(staff.p,'ipad-'+viewport.width+'-staff-responsibilities');
+    const delegatedLink=staff.p.locator('a[data-delegated-capability="attendance.report"]');
+    assert.equal(await delegatedLink.getAttribute('href'),loginReport);
+    await goto(staff.p,loginReport+'?from='+today+'&to='+today);
+    await staff.p.getByRole('heading',{name:'Login & Attendance',exact:true}).waitFor();
+    await staff.p.getByText('Synthetic Browser',{exact:true}).waitFor();
+    assert.equal(await staff.p.locator('.attendance-admin-shell').count(),0);
+    assert.equal(await staff.p.locator('form[method="post"]').count(),0);
+    assert.equal(await code(other.c,base+loginReport),403);
+    assert.equal(await code(staff.c,base+oldAttendance),403);
+    for(const suffix of ['/settings','/manual-entry','/adjust','/leave','/leave/1/cancel']){
+      const denied=await staff.c.request.post(base+oldAttendance+suffix,{form:{},maxRedirects:0});
+      assert.equal(denied.status(),403);
+    }
+    const csv=await staff.c.request.get(base+loginCsv+'?from='+today+'&to='+today);
+    assert.equal(csv.status(),200);assert.match(await csv.text(),/Synthetic Browser/);
+    await shot(staff.p,'ipad-'+viewport.width+'-delegated-attendance-report');
   }
   await owner.p.setViewportSize({width:1280,height:900});await staff.p.setViewportSize({width:1280,height:900});
   const revoke=await openGrant();for(const key of tabletCaps)await revoke.form.locator('input[value="'+key+'"]').uncheck();
   await revoke.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,base+loginReport),403);
+  assert.equal(await code(staff.c,base+loginCsv),403);
+  console.log('TK2M_DELEGATED_ATTENDANCE_MOUNTED_BROWSER_PASS: distinct report path, actual synthetic data and CSV, earlier attendance admin route and five POSTs denied, revocation and baseline preserved');
   await setOversight(false);
   console.log('TK2M_RESPONSIBILITIES_TABLET_CHROMIUM_PASS: portrait 820x1180, landscape 1180x820, actual Owner/Staff pages and screenshots, grants/revoke, no horizontal form overflow');
   assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403);

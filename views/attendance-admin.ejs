@@ -11,7 +11,10 @@
       <h1>Attendance Register</h1>
       <p>Use one section at a time to manage today’s register, working hours, leave and time corrections.</p>
     </div>
-    <a class="btn" href="<%= basePath %>/attendance/my">My Attendance</a>
+    <div class="hero-actions">
+      <% if(typeof currentUser!=='undefined' && ['owner','manager'].includes(currentUser?.role)){ %><a class="btn" href="<%= basePath %>/backoffice/attendance/login-report">Login &amp; Attendance Report</a><% } %>
+      <a class="btn" href="<%= basePath %>/attendance/my">My Attendance</a>
+    </div>
   </section>
 
   <% if(savedKey){ %><div class="success-box">Attendance changes saved successfully.</div><% } %>
