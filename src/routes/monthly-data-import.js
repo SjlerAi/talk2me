@@ -264,7 +264,10 @@ router.get('/backoffice/data-import/upload',requireAuth,uploadAccess,async(req,r
   try { await renderUpload(req,res); } catch(error) { next(error); }
 });
 router.post('/backoffice/data-import/upload', requireAuth, uploadAccess, (req,res,next)=>{
-  upload.fields([{name:'dealer_reports',maxCount:10},{name:'dealer_report',maxCount:1}])(req,res,error=>{
+  upload.fields([
+    { name: 'dealer_reports', maxCount: 10 },
+    { name: 'dealer_report', maxCount: 1 }
+  ])(req,res,error=>{
     if(!error)return next();
     if(delegatedUpload(req))return renderUpload(req,res,{error:'Select up to 10 valid spreadsheet reports, 12 MB each.'},400).catch(next);
     next(error);
