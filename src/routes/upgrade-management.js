@@ -19,6 +19,7 @@ function authorised(req,res,next){
   res.set('Cache-Control','private, no-store');
   next();
 }
+const allocationAccess=require('../middleware/tk2m-staff-delegation').guard('upgrades.allocate',[...management],authorised);
 function csrf(req){
   if(!req.session.upgradeReportCsrf)req.session.upgradeReportCsrf=crypto.randomBytes(32).toString('hex');
   return req.session.upgradeReportCsrf;
@@ -36,16 +37,19 @@ function render(req,res,report,confirmation=null){
   const size=50,pages=Math.max(1,Math.ceil(report.groups.length/size));
   const page=Math.min(pages,Math.max(1,parseInt(req.query?.page,10)||1));
   const queryFor=(changes={})=>new URLSearchParams({...report.filters,...changes}).toString();
-  return res.render('upgrade-centre',{title:'Upgrade Centre',report,groups:report.groups.slice((page-1)*size,page*size),page,pages,queryFor,upgradeCsrf:csrf(req),confirmation,sent:req.query?.sent==='1'});
+  const delegatedAllocation=!management.has(String(req.session?.user?.role||''));
+  const allocationReceipt=delegatedAllocation?req.session.delegatedAllocationReceipt||null:null;
+  if(allocationReceipt)delete req.session.delegatedAllocationReceipt;
+  return res.render('upgrade-centre',{title:'Upgrade Centre',report,groups:report.groups.slice((page-1)*size,page*size),page,pages,queryFor,upgradeCsrf:csrf(req),confirmation,sent:req.query?.sent==='1',delegatedAllocation,allocationReceipt});
 }
-router.get('/upgrade-centre',requireAuth,authorised,async(req,res,next)=>{
+router.get('/upgrade-centre',requireAuth,allocationAccess,async(req,res,next)=>{
   try{return render(req,res,await load(req.query));}catch(e){next(e);}
 });
-router.get('/upgrade-centre.xlsx',requireAuth,authorised,async(req,res,next)=>{
+router.get('/upgrade-centre.xlsx',requireAuth,allocationAccess,async(req,res,next)=>{
   try{const report=await load(req.query);return excel(res,filename(report),makeUpgradeWorkbook(report));}catch(e){next(e);}
 });
 // Keep the previous CSV endpoint and its column contract for existing workflows.
-router.get('/upgrade-centre.csv',requireAuth,authorised,async(req,res,next)=>{
+router.get('/upgrade-centre.csv',requireAuth,allocationAccess,async(req,res,next)=>{
   try{
     const report=await load(req.query);
     const esc=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};

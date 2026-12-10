@@ -241,7 +241,7 @@
     if(tools.length){
       const heading=document.createElement('span');heading.className='t2m-os-sidebar-label';heading.textContent='Delegated responsibilities';section.appendChild(heading);
       tools.forEach(tool=>{
-        if(typeof tool?.path!=='string'||!/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path))return;
+        if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||tool.path==='/upgrade-centre'))return;
         const button=document.createElement('button');button.type='button';button.dataset.osRoute=basePath+tool.path;button.dataset.routeTitle=tool.label;button.dataset.routeIcon=tool.icon;button.dataset.delegatedCapability=tool.key;button.title=tool.label;button.setAttribute('aria-label',tool.label);
         const icon=document.createElement('span');icon.textContent=tool.icon;const label=document.createElement('strong');label.textContent=tool.label;button.append(icon,label);section.appendChild(button);
       });

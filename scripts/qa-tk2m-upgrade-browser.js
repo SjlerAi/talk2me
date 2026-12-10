@@ -214,7 +214,7 @@ async function run(){
   const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
   const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
   const stale=await openGrant();
-  assert.equal(await stale.form.locator('input[name=selected]').count(),3);
+  assert.equal(await stale.form.locator('input[name=selected]').count(),4);
   assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
   assert.equal(await code(manager.c,report),200);
   let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
@@ -894,6 +894,64 @@ async function run(){
   }
   assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE job_title='Synthetic unfinished staff draft'"),0,'Live-like navigation tests must not save staff drafts');
   console.log('TK2M_REPORT_STAFF_WINDOWS_BROWSER_PASS: actual daily/weekly reports, date/staff filters and CSV downloads, management roles, staff denial, named independent profile windows and unavailable-photo fallback.');
+  // Separate internal allocation delegation. Existing fixtures above are
+  // complete; add distinct synthetic lines only in the disposable database.
+  exerciseOsEntry=false;
+  const allocationCap='upgrades.allocate';
+  const setAllocation=async on=>{
+    const f=await openGrant();
+    await f.form.locator('input[value="'+allocationCap+'"]').setChecked(on);
+    if(on)await f.form.locator('[name="starts['+allocationCap+']"]').fill(today);
+    await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+    await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  };
+  const addDelegatedLine=async n=>{
+    await addLine(n);
+    await db.execute('UPDATE client_assignments SET assigned_staff_id=20 WHERE client_id=?',[n]);
+    await db.execute("INSERT INTO crm_v_master_service_register(master_customer_key,link_state,service_key,phone,service_type,crm_client_id,display_name) SELECT 'qa:1','linked',CONCAT('qa:line:',id),cell_number,'mobile',id,client_name FROM clients WHERE id=?",[n]);
+  };
+  await addDelegatedLine(909);await addDelegatedLine(910);
+  const allocationReport=base+'/upgrade-centre?window=all&staff_id=20&q=0700000909';
+  assert.equal(await code(staff.c,allocationReport),403);
+  await setAllocation(true);
+  await goto(staff.p,'/__qa/os-navigation');
+  await staff.p.locator('.t2m-simple-nav [data-delegated-capability="upgrades.allocate"]').waitFor({state:'visible'});
+  await goto(staff.p,'/upgrade-centre?window=all&staff_id=20&q=0700000909');
+  assert.equal(await staff.p.locator('form[action*="/upgrade-centre/dispatch/"]').count(),0);
+  assert.equal(await staff.p.locator('form[action*="/upgrade-centre/reconcile"]').count(),0);
+  assert.equal(await code(other.c,allocationReport),403);
+  assert.equal(await code(staff.c,base+'/upgrade-centre.csv?window=all&staff_id=20&q=0700000909'),200);
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist'}).click();
+  await staff.p.getByRole('heading',{name:'Confirm staff upgrade worklist'}).waitFor();
+  await shot(staff.p,'delegated-allocation-confirmation');
+  const beforeAlloc=await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists");
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await staff.p.getByText('1 upgrade lines allocated successfully through the CRM.',{exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  const [[receipt]]=await db.query("SELECT w.id,w.created_by,w.recipient_staff_id,i.client_id FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id WHERE i.client_id=909");
+  assert.equal(Number(receipt.created_by),10);assert.equal(Number(receipt.recipient_staff_id),20);
+  assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403,'No extra oversight access');
+  assert.equal(await code(other.c,base+'/upgrade-worklists/'+receipt.id),200,'Actual recipient can open the allocation');
+  for(const action of ['reconcile','dispatch/preview','dispatch/confirm']){
+    const response=await staff.c.request.post(base+'/upgrade-centre/'+action,{form:{},maxRedirects:0});assert.equal(response.status(),403);
+  }
+  await goto(staff.p,'/upgrade-centre?window=all&staff_id=20&q=0700000910');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist'}).click();
+  await staff.p.getByRole('heading',{name:'Confirm staff upgrade worklist'}).waitFor();
+  const pendingForm=staff.p.locator('form[action*="/upgrade-worklists/confirm"]');
+  const pendingFields={upgrade_csrf:await pendingForm.locator('[name=upgrade_csrf]').inputValue(),request_key:await pendingForm.locator('[name=request_key]').inputValue()};
+  await setAllocation(false);
+  const revoked=await staff.c.request.post(base+'/upgrade-worklists/confirm',{form:pendingFields,maxRedirects:0});
+  assert.equal(revoked.status(),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  // The service itself refuses a revoked grant even if invoked after a
+  // previously authorised route request, and must not write a task.
+  const reportService=require('../src/services/tk2m-upgrade-report');
+  const pendingReport=reportService.buildReport(await reportService.snapshot(db),{window:'all',staff_id:'20',q:'0700000910'});
+  await assert.rejects(require('../src/services/tk2m-upgrade-worklists').createAllocation(db,{actor:users.staff,recipientId:20,report:pendingReport,requestKey:'a'.repeat(64),allowDelegated:true}),e=>e.status===403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
+  console.log('TK2M_DELEGATED_INTERNAL_ALLOCATION_PASS: granted Staff allocates actual synthetic CRM worklist to another Staff member; assignment, receipt, private recipient, role, revocation before confirmation and transaction guard verified; Excel dispatch and reconciliation denied.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}

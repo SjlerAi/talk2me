@@ -1,4 +1,4 @@
-<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; %>
+<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; const delegated=typeof delegatedAllocation!=='undefined'&&delegatedAllocation; %>
 <style>
   .upgrade-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:12px 0}
   .upgrade-kpis .panel{margin:0;min-width:0}
@@ -26,10 +26,11 @@
   <div><div class="eyebrow">Customer intelligence</div><h1>Upgrade Centre</h1><p>Live overdue, today and future upgrade opportunities, grouped by account holder. Conflicting or superseded service records remain in the existing review register.</p></div>
   <div class="upgrade-actions">
     <% if(currentUser.role==='owner'){ %><a class="btn" href="<%= basePath %>/master-register/upgrade-holds">Held upgrade records</a><% } %>
-    <a class="btn primary" href="<%= basePath %>/upgrade-worklists">Upgrade work management</a>
-    <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a>
+    <% if(!delegated){ %><a class="btn primary" href="<%= basePath %>/upgrade-worklists">Upgrade work management</a>
+    <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a><% } else { %><a class="btn" href="<%= basePath %>/workspace">Back to My Day</a><% } %>
   </div>
 </section>
+<% if(delegated){ %><p class="muted">Delegated internal allocation only. Team worklist oversight, supplier reconciliation and Excel delivery remain restricted.</p><% if(allocationReceipt){ %><p class="success-banner" role="status"><% if(allocationReceipt.created>0){ %><%= allocationReceipt.created %> upgrade lines allocated successfully through the CRM.<% } else { %>No new allocation was required. Existing worklists were preserved.<% } %></p><% } %><% } %>
 <section class="upgrade-kpis" aria-label="Live upgrade totals">
   <div class="panel"><small>All actionable</small><strong><%= report.counts.all.toLocaleString('en-ZA') %></strong></div>
   <div class="panel"><small>Overdue</small><strong><%= report.counts.overdue.toLocaleString('en-ZA') %></strong></div>
@@ -52,10 +53,10 @@
         <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
         <button class="btn primary" type="submit">Review and send CRM worklist</button>
       </form>
-      <form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>">
+      <% if(!delegated){ %><form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>">
         <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
         <button class="btn" type="submit">Review staff Excel delivery (optional reminder)</button>
-      </form>
+      </form><% } %>
     <% } %>
   </div>
   <p class="muted">Use the CRM worklist for operational allocation, recorded outcomes and completion tracking. Excel is an optional report or reminder; it cannot record staff progress. Select one staff member and run the report before sending.</p>
@@ -66,13 +67,13 @@
   <form class="upgrade-actions" method="post" action="<%= basePath %>/upgrade-centre/dispatch/confirm<%= workPanelSuffix %>"><input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="dispatch_token" value="<%= confirmation.token %>"><button class="btn primary" type="submit">Confirm and send Excel through CRM</button><a class="btn" href="<%= basePath %>/upgrade-centre?<%= queryFor() %>">Cancel</a></form>
 </section>
 <% } %>
-<section class="panel">
+<% if(!delegated){ %><section class="panel">
   <h2>Compare supplier list with live CRM</h2>
   <p>Upload the original supplier Excel workbook or the prepared comparison CSV. All Lines is used once; individual representative tabs are not repeated. Download the exact account/mobile/date discrepancy report. This action does not import, overwrite, reassign or remove customers.</p>
   <form class="upgrade-source" method="post" enctype="multipart/form-data" action="<%= basePath %>/upgrade-centre/reconcile">
     <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><div><label for="upgrade-source">Supplier workbook (.xlsx or .csv)</label><input id="upgrade-source" name="supplier_file" type="file" accept=".xlsx,.csv" required></div><button class="btn" type="submit">Download reconciliation Excel</button>
   </form>
-</section>
+</section><% } %>
 <section class="panel"><h2><%= report.selected.toLocaleString('en-ZA') %> upgrade lines in <%= report.groups.length.toLocaleString('en-ZA') %> account groups</h2>
 <p class="muted">Confirmed authority is distinguished from recorded CRM or historical supplier contacts. Confirm unverified details before acting. Missing or conflicting details are flagged.</p>
 <% if(!groups.length){ %><p>No upgrade lines match these filters.</p><% } %>

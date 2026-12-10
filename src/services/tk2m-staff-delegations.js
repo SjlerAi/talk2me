@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const CATALOG = Object.freeze([
   Object.freeze({key:'staff.usage.daily', label:'Daily Screen Usage (including CSV)', group:'Reports', path:'/backoffice/staff-usage/daily', icon:'▤', baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'staff.usage.weekly', label:'Weekly Detailed Staff Audit (including CSV)', group:'Reports', path:'/backoffice/staff-usage', icon:'▦', baseline:Object.freeze(['owner','manager'])}),
-  Object.freeze({key:'contacts.prepare', label:'Customer Contact Lists (all records: view, copy and export only)', group:'Customers', path:'/backoffice/contact-lists', icon:'☷', baseline:Object.freeze(['owner'])})
+  Object.freeze({key:'contacts.prepare', label:'Customer Contact Lists (all records: view, copy and export only)', group:'Customers', path:'/backoffice/contact-lists', icon:'☷', baseline:Object.freeze(['owner'])}),
+  Object.freeze({key:'upgrades.allocate',label:'Upgrade Centre (all actionable lines, reports and internal CRM worklist allocation)',group:'Upgrades',path:'/upgrade-centre',icon:'↗',baseline:Object.freeze(['owner','manager','admin'])})
 ]);
 const PROTECTED = Object.freeze([
   'Grant or withdraw other staff permissions', 'Change staff identity, access level or password',
@@ -14,7 +15,7 @@ const PROTECTED = Object.freeze([
   'Owner email, Zippy identity and external customer sending'
 ]);
 const PENDING = Object.freeze([
-  'Customer edits and account assignments','Upgrade report, allocation and worklist management',
+  'Customer edits and account assignments','Upgrade team oversight, optional Excel delivery and supplier reconciliation',
   'Merge Planner and data review decisions','Imports and reconciliation','Team task and attendance administration',
   'Master Register and historical evidence','Office document tools and authorised communication workflows'
 ]);
@@ -125,17 +126,25 @@ async function save(pool,user,targetId,body) {
 }
 // Do not store effective authority in the session. Recheck active account,
 // role at grant, business dates and exact permission on every delegated request.
+// Recheck extra authority under the existing business transaction's actor lock.
+async function allowedInTransaction(conn,user,key,{day=businessDay(),log=true}={}) {
+  const c=BY_KEY.get(key),id=staffId(user?.id);
+  if(!c||!id||!validRole(user.role)||user.role==='owner')return false;
+  const row=(await people(conn,[id],true))[0];
+  if(!sameActor(row,user))return false;
+  const g=(await grants(conn,id,true)).find(x=>x.capability===key);
+  if(!active(g,row.role,day))return false;
+  if(log)await audit(conn,id,id,'delegated_permission_authorised',key,null,{capability:key,granted_by:g.granted_by,starts_on:g.starts_on,ends_on:g.ends_on});
+  return true;
+}
 async function allowed(pool,user,key,{day=businessDay(),log=true}={}) {
   const c=BY_KEY.get(key),id=staffId(user?.id);
   if(!c||!id||!validRole(user.role)||user.role==='owner')return false;
   const conn=await pool.getConnection();
   try{
     await conn.beginTransaction();
-    const row=(await people(conn,[id],true))[0];
-    if(!sameActor(row,user)){await conn.rollback();return false;}
-    const g=(await grants(conn,id,true)).find(x=>x.capability===key);
-    if(!active(g,row.role,day)){await conn.rollback();return false;}
-    if(log)await audit(conn,id,id,'delegated_permission_authorised',key,null,{capability:key,granted_by:g.granted_by,starts_on:g.starts_on,ends_on:g.ends_on});
+    const result=await allowedInTransaction(conn,user,key,{day,log});
+    if(!result){await conn.rollback();return false;}
     await conn.commit();return true;
   }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
@@ -147,4 +156,4 @@ async function toolsFor(pool,user,day=businessDay()) {
   const current=await grants(pool,id);
   return CATALOG.filter(c=>!inherited(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,path:c.path,icon:c.icon}));
 }
-module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,active,revision,selection,panel,save,allowed,toolsFor};
+module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,active,revision,selection,panel,save,allowed,allowedInTransaction,toolsFor};

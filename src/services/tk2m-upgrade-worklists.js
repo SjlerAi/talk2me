@@ -50,13 +50,19 @@ function flatten(report,recipient){
  if(!rows.length||rows.length!==report.selected||new Set(rows.map(r=>r.id)).size!==rows.length)throw fail(409,'The selected report is empty or inconsistent.');
  return rows.sort((a,b)=>a.id-b.id);
 }
-async function createAllocation(db,{actor,recipientId,report,requestKey}){
+async function createAllocation(db,{actor,recipientId,report,requestKey,allowDelegated=false}){
  const actorId=id(actor?.id),recipient=id(recipientId);
- if(!manager(actor)||!actorId||!recipient||String(report.filters.staff_id)!==String(recipient)||!/^[a-f0-9]{64}$/.test(requestKey))throw fail(403,'Management authorisation and one confirmed staff recipient are required.');
+ if((!manager(actor)&&!allowDelegated)||!actorId||!recipient||String(report.filters.staff_id)!==String(recipient)||!/^[a-f0-9]{64}$/.test(requestKey))throw fail(403,'Management authorisation and one confirmed staff recipient are required.');
  const selected=flatten(report,recipient);
  return tx(db,async conn=>{
   const [users]=await conn.execute("SELECT id,role,is_active FROM staff_users WHERE id IN (?,?) ORDER BY id FOR UPDATE",[actorId,recipient]);
-  if(!users.some(u=>id(u.id)===actorId&&Number(u.is_active)&&manager(u))||!users.some(u=>id(u.id)===recipient&&Number(u.is_active)))throw fail(403,'The manager or recipient is no longer active.');
+  const fresh=users.find(u=>id(u.id)===actorId&&Number(u.is_active));
+  if(!fresh||!users.some(u=>id(u.id)===recipient&&Number(u.is_active)))throw fail(403,'The allocating staff member or recipient is no longer active.');
+  if(!manager(actor)||!manager(fresh)){
+   let authorised=false;
+   if(allowDelegated&&!manager(actor))try{authorised=await require('./tk2m-staff-delegations').allowedInTransaction(conn,actor,'upgrades.allocate');}catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;}
+   if(!authorised)throw fail(403,'Internal worklist allocation is not authorised or has expired.');
+  }
   const [[existing]]=await conn.execute("SELECT id,task_id,created_by,recipient_staff_id FROM tk2m_upgrade_worklists WHERE request_key=?",[requestKey]);
   if(existing){if(id(existing.created_by)!==actorId||id(existing.recipient_staff_id)!==recipient)throw fail(409,'Invalid confirmation.');return {id:id(existing.id),taskId:id(existing.task_id),replayed:true};}
   if(await clock(conn)!==report.today)throw fail(409,'The reporting date changed. Run the report again.');
