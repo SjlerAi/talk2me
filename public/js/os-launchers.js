@@ -112,6 +112,8 @@
 
     const title = String(payload?.title || 'Talk2Me').trim().replace(/\s+/g, ' ').slice(0, 90) || 'Talk2Me';
     const icon = String(payload?.icon || 'C').trim().slice(0, 4) || 'C';
+    const canonical = window.Talk2MeOS.canonicalRouteOptions?.(url.href);
+    if (canonical) return windows.open(canonical);
     const routeKey = `${url.pathname}${url.search}`;
 
     windows.open({

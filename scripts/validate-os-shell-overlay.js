@@ -48,3 +48,35 @@ assert(client.includes('record.restore = windowGeometry.clampFloatingRect'), 'ma
 assert(client.includes('frame.src = panelUrl(record.options.url)'), 'route iframe creation and same-origin panel behavior must remain intact');
 
 console.log('OS shell-level overlay validation passed at 943x768, 1366x768, 1440x900, 1600x900 and 1920x1080.');
+
+
+// Execute the actual shared canonical route helper, including both caller paths.
+const vm = require('node:vm');
+const routeSource = client.slice(client.indexOf('  function canonicalRouteOptions('), client.indexOf('  function openRoute('));
+const origin = 'https://crm.tk2m.co.za';
+function routeFixture(live, staging=false) {
+  return vm.runInNewContext(routeSource+'\ncanonicalRouteOptions', {
+    config:{isLive:live,isStaging:staging}, basePath:'', location:{origin}, URL,
+    panelUrl:url=>new URL(url,origin).href
+  });
+}
+const canonical = routeFixture(true);
+assert.equal(canonical('/approvals').id, canonical('/approvals?tab=client_claims&panel=1').id);
+assert.equal(canonical('/approvals?tab=history').title, 'Approval Centre');
+assert.equal(new URL(canonical('/approvals?tab=history&panel=1').url).searchParams.get('tab'),'history');
+assert.equal(new URL(canonical('/approvals?tab=history&panel=1').url).searchParams.has('panel'),false);
+assert.equal(canonical('/backoffice/clients').id, canonical(origin+'/backoffice/clients?panel=1').id);
+assert.equal(canonical('/backoffice/clients').title,'Customers');
+assert.equal(canonical('/data-review').title,'Data Review');
+assert.notEqual(canonical('/backoffice/clients?view=unassigned').id,canonical('/backoffice/clients').id);
+assert.equal(canonical('/customers/123/360'),null);
+assert.equal(canonical('/approvals/edit'),null);
+assert.equal(canonical('https://example.invalid/approvals'),null);
+assert.equal(routeFixture(false)('/approvals'),null);
+assert.equal(routeFixture(false,true)('/approvals').title,'Approval Centre');
+assert.match(read('public/js/os-launchers.js'), /canonicalRouteOptions\?\.\(url\.href\)/);
+assert.match(client, /windows\.open\(canonicalRouteOptions\(url\) \|\|/);
+const nav=read('public/js/calendar-home-uat.js');
+assert.match(nav, /data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals"/);
+assert.match(nav, /data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades"/);
+console.log('TK2M_CANONICAL_OS_NAVIGATION=PASS');
