@@ -133,7 +133,7 @@ def verify_config():
 def client():
     return [CLIENT, "--defaults-file=" + str(CONFIG), "--protocol=socket",
             "--host=localhost", "--user=" + USER, "--database=" + RECOVERY,
-            "--batch", "--skip-column-names", "--raw", "--binary-mode",
+            "--batch", "--skip-column-names", "--raw", "--binary-mode", "--default-character-set=utf8mb4",
             "--local-infile=0", "--skip-reconnect"]
 
 
@@ -605,8 +605,8 @@ def restore_reviewed_triggers(mod, captured, prior):
               "SET SESSION character_set_client=" + session["character_set_client"] + ";"
               "SET SESSION character_set_results=" + session["character_set_results"] + ";"
               "SET SESSION collation_connection=" + session["collation_connection"] + ";" + statement)
-        actual = query("SELECT SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION FROM information_schema.TRIGGERS "
-                       "WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='" + name + "';").split("\t")
+        actual = query_bytes("SELECT SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION FROM information_schema.TRIGGERS "
+                             "WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='" + name + "';").decode("utf-8").rstrip("\r\n").split("\t")
         require(len(actual) == 3 and set(actual[0].split(",")) == set(session["sql_mode"].split(","))
                 and actual[1] == session["character_set_client"] and actual[2] == session["collation_connection"],
                 "restored trigger session context differs")
@@ -639,6 +639,25 @@ def reviewed_migration_inventory(mod, migration, baseline, views):
     return created, changed
 
 
+def reviewed_trigger_context(mod, applied):
+    names = trigger_contracts(mod, applied)
+    raw = query_bytes("SELECT TRIGGER_NAME,SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION,DATABASE_COLLATION "
+                      "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;")
+    result = {}
+    for row in raw.decode("utf-8").splitlines():
+        fields = row.split("\t")
+        require(len(fields) == 5 and fields[0] in names and fields[0] not in result,
+                "reviewed trigger context inventory differs")
+        name, mode, charset, collation, database_collation = fields
+        require(re.fullmatch(r"[A-Z0-9_,]*", mode) is not None and "ANSI_QUOTES" not in mode.split(",")
+                and re.fullmatch(r"utf8(?:mb3|mb4)?", charset) is not None
+                and all(re.fullmatch(r"utf8(?:mb3|mb4)?_[a-z0-9_]+", x) is not None
+                        for x in (collation, database_collation)), "unsupported reviewed trigger context")
+        result[name] = [",".join(sorted(mode.split(","))), charset, collation, database_collation]
+    require(set(result) == set(names), "reviewed trigger context missing")
+    return result
+
+
 def reviewed_schema_digest(mod, names):
     out = {}
     for name in sorted(names):
@@ -658,6 +677,7 @@ def rehearse_reviewed(mod, loaded, baseline, views, journal, args):
     checks = content_checksums(untouched)
     before = [mod.digest(query_bytes(sql)) for sql in latest.preserve]
     before_schema = reviewed_schema_digest(mod, changed)
+    before_trigger_context = reviewed_trigger_context(mod, loaded[:-1])
 
     def guard():
         phase_check()
@@ -682,7 +702,8 @@ def rehearse_reviewed(mod, loaded, baseline, views, journal, args):
              "status": "applied", "planSha256": args.plan_sha,
              "descriptorSha256": latest.plan_sha256, "preservationSha256": before,
              "beforeSchemaSha256": before_schema, "afterSchemaSha256": reviewed_schema_digest(mod, changed | created),
-             "newTables": sorted(created)}, wanted)
+             "newTables": sorted(created), "beforeTriggerContext": before_trigger_context,
+             "afterTriggerContext": reviewed_trigger_context(mod, loaded)}, wanted)
 
 
 def inspect_dump(p, verified, mod=None, contracts=None, captured=None):
