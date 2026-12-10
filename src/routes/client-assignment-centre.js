@@ -1,4 +1,7 @@
 const express = require('express');
+const crypto=require('node:crypto');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const {reassignAccount}=require('../services/legacy-client-claim-decision');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
@@ -239,10 +242,19 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
   try {
     const userId = Number(req.session.user.id);
     const management = isManagement(req.session.user);
-    const allowed = ['unassigned', 'mine', 'requests', 'pending', 'all'];
+    const canAssign=await delegation.has(req,res,'customers.assign',{log:false});
+    const allowed = ['unassigned', 'mine', 'requests', 'pending', 'all','manage'];
     let view = allowed.includes(String(req.query.view || '')) ? String(req.query.view) : 'unassigned';
     if (!management && ['pending', 'all'].includes(view)) view = 'unassigned';
+    if(view==='manage'&&!canAssign)return res.status(403).render('error',{title:'Access denied',message:'Account reassignment has not been granted.'});
     const q = clean(req.query.q, 200);
+    let assignmentStaff=[];
+    if(view==='manage'){
+      res.set('Cache-Control','private, no-store');
+      if(!req.session.assignmentManagementCsrf)req.session.assignmentManagementCsrf=crypto.randomBytes(32).toString('hex');
+      [assignmentStaff]=await db.query('SELECT id,full_name FROM staff_users WHERE is_active=1 AND deleted_at IS NULL ORDER BY full_name,id');
+      if(!['owner','manager'].includes(req.session.user.role))assignmentStaff=assignmentStaff.filter(x=>Number(x.id)!==userId);
+    }
     let clients = [];
     let requests = [];
     const groups = await loadAccountGroups();
@@ -270,12 +282,13 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         if (view === 'unassigned' && group.assigned_staff_id) return false;
         if (view === 'mine' && Number(group.assigned_staff_id) !== userId) return false;
         if (view === 'all' && !group.assigned_staff_id) return false;
+        if(view==='manage'&&!q)return false;
         if (q && !group.search_text.includes(q.toLowerCase())) return false;
         return true;
       }).sort((a, b) => {
         if (Boolean(a.pending_claim_id) !== Boolean(b.pending_claim_id)) return a.pending_claim_id ? 1 : -1;
         return String(a.client_name || '').localeCompare(String(b.client_name || '')) || Number(a.id) - Number(b.id);
-      }).slice(0, 1000);
+      }).slice(0, view==='manage'?100:1000);
     }
 
     const [[requestCounts]] = await db.execute(`SELECT
@@ -299,6 +312,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests,
       counts,
       isManagement: management,
+      canAssign,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
       requested: req.query.requested,
       claimed: req.query.claimed,
       conflict: req.query.conflict,
@@ -320,6 +334,23 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
   } catch (error) {
     next(error);
   }
+});
+
+router.post('/clients/:id/reassign', requireAuth, async (req,res,next)=>{
+  const a=req.body?.csrf,b=req.session.assignmentManagementCsrf;
+  if(typeof a!=='string'||typeof b!=='string'||!/^[a-f0-9]{64}$/.test(a)||!/^[a-f0-9]{64}$/.test(b)||!crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex')))return res.sendStatus(403);
+  if(req.body.confirm!=='1')return res.status(400).render('error',{title:'Confirmation required',message:'Confirm all linked customer lines before saving.'});
+  const query=new URLSearchParams({view:'manage',q:clean(req.body.q,200)});
+  if(String(req.body.panel||'')==='1')query.set('panel','1');
+  try{
+    await reassignAccount(req.params.id,req.body.staff_id,{user:req.session.user,allowDelegated:delegation.enabled(res),reason:req.body.reason,expectedClientIds:req.body.expected_client_ids,expectedAccount:req.body.expected_account,expectedOwner:req.body.expected_owner});
+    query.set('reassigned','1');
+  }catch(e){
+    if(e.statusCode===403)return res.sendStatus(403);
+    if(!e.statusCode)return next(e);
+    query.set('assignment_error',e.message);
+  }
+  return res.redirect(res.locals.basePath+'/clients/assignment-centre?'+query.toString());
 });
 
 router.post('/clients/bulk-claim', requireAuth, async (req, res, next) => {
