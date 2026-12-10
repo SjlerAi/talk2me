@@ -100,6 +100,15 @@ async function run(){
     (management?'<button type="button" data-os-route="/approvals" data-route-title="Approval Centre" aria-label="Open approval centre"><b data-approval-count>3</b></button>':'')+
     '</div></header><aside class="t2m-os-sidebar"><button id="os-sidebar-toggle"><span>«</span><strong>Collapse sidebar</strong></button></aside><main id="os-workspace"></main><div id="os-window-layer" class="t2m-os-window-layer"></div><footer id="os-taskbar" class="t2m-os-taskbar"><div id="os-taskbar-items"></div></footer><div id="os-toast-region"></div></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script>'+scripts.map(file=>'<script defer src="/public/js/'+file+'"></script>').join('')+'</body></html>');
   });
+  // Actual Administration and standalone review templates with synthetic
+  // render-only fixtures. The tested links must reveal the parent My Day.
+  app.get('/backoffice',require('../src/middleware/auth').requireAuth,(req,res)=>{
+   if(req.session.user.role==='staff')return res.sendStatus(403);
+   res.render('backoffice-home',{title:'Administration Centre'});
+  });
+  app.get('/data-review',require('../src/middleware/auth').requireAuth,(req,res,next)=>{
+   ejs.renderFile(path.join(ROOT,'views/tk2m-review-portal.ejs'),{...res.locals,title:'Data Review Centre',canManage:req.session.user.role!=='staff',notice:null,selected:null,history:[],kinds:{}},(err,html)=>err?next(err):res.send(html));
+  });
   app.get('/api/tk2m/communications/myday',require('../src/middleware/auth').requireAuth,async(req,res,next)=>{
    try{const u=req.session.user;res.json(await require('../src/services/tk2m-myday-communications').myDayCommunications(db,u.id,{scope:req.query.scope==='team'&&u.role!=='staff'?'team':'mine',now:new Date(d.today+'T12:00:00Z')}));}catch(error){next(error);}
   });
@@ -150,7 +159,28 @@ async function run(){
    await actor.p.getByRole('button',{name:'Open approval centre',exact:true}).click();
    await frame.getByRole('heading',{name:'Approval Centre',exact:true}).waitFor();
    assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
+   await win.getByRole('button',{name:'Minimize',exact:true}).click();
+   await nav.getByRole('button',{name:'Administration',exact:true}).click();
+   const admin=actor.p.locator('[data-window-id="route:/backoffice"]');
+   await admin.frameLocator('iframe').getByRole('link',{name:/Back to My Day/}).click();
+   await actor.p.locator('[data-window-id="route:/backoffice"].is-minimized').waitFor({state:'attached'});
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
+   assert.equal(await actor.p.locator('.t2m-os-window:not(.is-minimized)').count(),0);
+   assert.equal(await actor.p.locator('[data-window-id="route:/workspace"]').count(),0);
+   await actor.p.locator('[data-taskbar-window="route:/approvals"]').click();
+   await frame.getByRole('heading',{name:'Approval Centre',exact:true}).waitFor();
+   await win.getByRole('button',{name:'Minimize',exact:true}).click();
+   await nav.getByRole('button',{name:'Data Review',exact:true}).click();
+   const review=actor.p.locator('[data-window-id="route:/data-review"]');
+   await review.frameLocator('iframe').getByRole('link',{name:'My Day',exact:true}).click();
+   await actor.p.locator('[data-window-id="route:/data-review"].is-minimized').waitFor({state:'attached'});
+   assert.equal(await actor.p.locator('.t2m-os-window').count(),3);
+   assert.equal(await actor.p.locator('.t2m-os-window:not(.is-minimized)').count(),0);
+   assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
+   assert.equal(await actor.p.locator('[data-window-id="route:/workspace"]').count(),0);
+   await shot(actor.p,'os-return-my-day-'+(actor===owner?'owner':'manager'));
   }
+  console.log('TK2M_OS_RETURN_HOME_BROWSER_PASS: actual Administration and review template links preserve parent My Day and open windows.');
   await goto(staff.p,'/__qa/os-navigation');
   await staff.p.locator('.t2m-simple-nav').waitFor();
   assert.equal(await staff.p.getByRole('button',{name:'Approvals',exact:true}).count(),0);
