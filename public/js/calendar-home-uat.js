@@ -1010,6 +1010,7 @@
       const home = event.target.closest('[data-home-today]');
       if (!home) return;
       event.preventDefault();
+      window.Talk2MeOS?.returnToWorkspace?.(`${basePath}/workspace`);
       const now = new Date();
       state.month = monthStart(now);
       state.selected = iso(now);

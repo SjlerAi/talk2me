@@ -80,3 +80,24 @@ const nav=read('public/js/calendar-home-uat.js');
 assert.match(nav, /data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals"/);
 assert.match(nav, /data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades"/);
 console.log('TK2M_CANONICAL_OS_NAVIGATION=PASS');
+
+const homeSource=client.slice(client.indexOf('  function returnToWorkspace('),client.indexOf('  function openRoute('));
+const records=new Map([['approval',{minimized:false}],['review',{minimized:true}],['notes',{minimized:false}]]);
+const minimized=[];let focused=0;
+const returnHome=vm.runInNewContext(homeSource+'\nreturnToWorkspace',{
+  config:{isLive:true},basePath:'',location:{origin},URL,panelUrl:url=>new URL(url,origin).href,
+  windows:{windows:records,minimize:id=>{minimized.push(id);records.get(id).minimized=true;}},
+  document:{querySelector:()=>({focus:()=>focused++})}
+});
+assert.equal(returnHome('https://example.invalid/workspace'),false);
+assert.equal(returnHome('/workspace/other'),false);
+assert.deepEqual(minimized,[]);
+assert.equal(returnHome('/workspace?panel=1'),true);
+assert.deepEqual(minimized,['approval','notes']);
+assert.equal(records.size,3,'Returning to My Day must never destroy work windows');
+assert.equal(focused,1);
+assert.equal(returnHome('/workspace'),true);
+assert.equal(minimized.length,2,'Already minimized work must not be minimized again');
+assert.match(read('public/js/os-launchers.js'),/returnToWorkspace\?\.\(url\.href\)/);
+assert.match(read('views/tk2m-review-portal.ejs'),/window\.parent\.Talk2MeOS\?\.returnToWorkspace/);
+console.log('TK2M_RETURN_TO_EXISTING_WORKSPACE=PASS');

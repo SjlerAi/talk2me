@@ -537,7 +537,22 @@
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };
   }
 
+  // My Day is the existing parent workspace, never a child CRM window.
+  // Minimize instead of closing so users can resume unfinished work.
+  function returnToWorkspace(url) {
+    if (!config.isLive && !config.isStaging) return false;
+    let destination;
+    try { destination = new URL(panelUrl(url)); } catch (_) { return false; }
+    if (destination.origin !== location.origin || destination.pathname.replace(/\/$/, '') !== basePath + '/workspace') return false;
+    for (const [id, record] of windows.windows) {
+      if (!record.minimized) windows.minimize(id);
+    }
+    document.querySelector('.t2m-simple-nav [data-home-today]')?.focus();
+    return true;
+  }
+
   function openRoute(url, title, icon = '▣') {
+    if (returnToWorkspace(url)) return;
     return windows.open(canonicalRouteOptions(url) || { id: `route:${url}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application', url, width: 1100, height: 690 });
   }
   function openCustomers() {
@@ -625,7 +640,7 @@
   }
   setInterval(refresh, 15000);
   window.Talk2MeOS = {
-    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, refresh, sidebarState,
+    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, refresh, sidebarState,
     setExternalWindowCount(count) { sidebarState.updateWindowCounts({ external: count }); }
   };
 })();

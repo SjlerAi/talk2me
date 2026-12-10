@@ -19,7 +19,7 @@
     <nav class="review-nav" aria-label="Review navigation">
       <a href="<%= basePath %>/data-review">Review queue</a>
       <a href="<%= basePath %>/data-review/history">Decision history</a>
-      <a href="<%= basePath %>/workspace">My Day</a>
+      <a href="<%= basePath %>/workspace" data-tk2m-workspace-home>My Day</a>
       <form method="post" action="<%= basePath %>/logout"><button>Log out</button></form>
     </nav>
   </header>
@@ -340,5 +340,15 @@
   <% if(selected && typeof quickMerge!=='undefined' && quickMerge){ %>
   <script defer src="<%= basePath %>/public/js/tk2m-review-quickpick.js?v=<%= encodeURIComponent(assetVersion||'1') %>"></script>
   <% } %>
+<script>
+  // Standalone review pages retain normal links. Inside the OS, return to the
+  // original workspace without nesting a second shell or losing open reviews.
+  document.querySelector('[data-tk2m-workspace-home]')?.addEventListener('click', event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || window.parent === window) return;
+    try {
+      if (window.parent.Talk2MeOS?.returnToWorkspace?.(event.currentTarget.href)) event.preventDefault();
+    } catch (_) { /* Standalone or unrelated embedding: retain normal navigation. */ }
+  });
+</script>
 </body>
 </html>
