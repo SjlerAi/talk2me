@@ -11,6 +11,7 @@ const {
   toCsv
 } = require('../services/monthly-import-management');
 const { retryMonthlyImportAction } = require('../services/monthly-import-finaliser');
+const {previewExistingPublication,publishExistingRecords}=require('../services/monthly-import-existing-publication');
 const {
   loadBulkPreview,
   withImportSnapshot,
@@ -44,6 +45,8 @@ function ownerManagerOnly(req, res, next) {
 
 // Viewing evidence is distinct from approval, retry and publication authority.
 const reportAccess = staffDelegation.guard('imports.report',['owner','manager'],ownerManagerOnly);
+const previewAccess=staffDelegation.guardAny(['imports.report','imports.publish_existing'],['owner','manager'],ownerManagerOnly);
+const publishAccess=staffDelegation.guard('imports.publish_existing',['owner','manager'],ownerManagerOnly);
 const exceptionAccess=staffDelegation.guardAny(['imports.correct','imports.review'],['owner','manager'],ownerManagerOnly);
 const correctionAccess=staffDelegation.guard('imports.correct',['owner','manager'],ownerManagerOnly);
 const reviewAccess=staffDelegation.guard('imports.review',['owner','manager'],ownerManagerOnly);
@@ -120,8 +123,17 @@ router.get('/backoffice/monthly-import-management', requireAuth, reportAccess, a
 });
 
 router.get('/backoffice/monthly-import-management/bulk/preview',
-  requireAuth, reportAccess, async (req, res, next) => {
+  requireAuth, previewAccess, async (req, res, next) => {
     try {
+      if(req.query.view==='publish'){
+        if(!await staffDelegation.has(req,res,'imports.publish_existing',{log:false}))return res.status(403).render('error',{title:'Access denied',message:'Publication is a separate responsibility.'});
+        const publication=await previewExistingPublication(req.session.user.id,req.query);
+        const token=crypto.randomBytes(32).toString('hex');
+        req.session.existingPublication={ids:publication.ids,revision:publication.revision,token,actor:req.session.user.id,expires:Date.now()+10*60*1000};
+        res.set('Cache-Control','private, no-store');
+        return res.render('monthly-import-bulk-preview',{title:'Publish Approved Existing Records',publication,publicationToken:token,returnQuery:new URLSearchParams({view:'publish',...(publication.batch?{batch:publication.batch}:{}),...(panelMode(req)?{panel:'1'}:{})}).toString()});
+      }
+      if(!await staffDelegation.has(req,res,'imports.report',{log:false}))return res.status(403).render('error',{title:'Access denied',message:'General import reporting is a separate responsibility.'});
       const preview = await loadBulkPreview(req.query);
       res.render('monthly-import-bulk-preview', {
         title: 'Preview Safe Monthly Import Records',
@@ -197,6 +209,21 @@ router.post('/backoffice/monthly-import-management/exceptions/:rowId/decision',
         : `Decision saved. The record remains excluded: ${safety.reason}`);
     } catch (error) {
       return exceptionFailure(req,res,error);
+    }
+  });
+
+router.post('/backoffice/monthly-import-management/bulk/publish-existing',
+  requireAuth,publishAccess,async(req,res,next)=>{
+    const pending=req.session.existingPublication;
+    if(!pending||pending.actor!==req.session.user.id||pending.expires<=Date.now()||!sameToken(req.body.publication_token,pending.token)||req.body.confirm_publication!=='yes')return res.status(403).render('error',{title:'Publication confirmation required',message:'Open a fresh preview and confirm the selected existing records.'});
+    delete req.session.existingPublication;
+    try{
+      const result=await publishExistingRecords(operationContext(req),pending,conn=>staffDelegation.inTransaction(req,res,conn,'imports.publish_existing'));
+      return res.render('monthly-import-bulk-results',{title:'Approved Existing Records Published',result,publicationMode:true,returnQuery:'view=publish'+(panelMode(req)?'&panel=1':'')});
+    }catch(error){
+      if([400,403,409].includes(error.status))return res.status(error.status).render('error',{title:'Publication not completed',message:error.message});
+      console.error('Existing publication transaction failed',error.code||error.name);
+      return res.status(409).render('error',{title:'Publication not completed',message:'The update could not be completed safely. Check the current publication preview before attempting again.'});
     }
   });
 

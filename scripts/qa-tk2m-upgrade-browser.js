@@ -1495,6 +1495,60 @@ async function run(){
   assert.equal((await basePost('/21/reconcile',confirmedBase)).status(),403);await goto(manager.p,baseDetailsPath);assert.ok(await manager.p.locator('form[action$="/unify-accounts"]').count()>0);
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_BASE_DETAILS_BROWSER_PASS: actual report, pending-only per-batch matching, non-base and protected operations denied, preserved independent decisions, actual rematch against source line, transactional actor audit, revoke and management baseline');
+  // Existing publication: independent exact approval, single locked commit,
+  // no general bulk authority, no identity or creation work.
+  await db.query(`ALTER TABLE fixed_services ADD router_model VARCHAR(100), ADD package_name_normalised VARCHAR(100), ADD raw_import_json LONGTEXT, ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD service_status VARCHAR(30);
+    INSERT INTO clients(id,account_id,client_name,cell_number,cell_number_normalised,account_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES (1963,987,'Synthetic publication mobile','0700001963','27700001963','QA-DETAILS',1,'client','active',24),(1964,987,'Synthetic own approval','0700001964','27700001964','QA-DETAILS',1,'client','active',24),(1965,987,'Synthetic unapproved mobile','0700001965','27700001965','QA-DETAILS',1,'client','active',24),(1966,987,'Synthetic archived mobile','0700001966','27700001966','QA-DETAILS',0,'client','inactive',24);
+    INSERT INTO fixed_accounts(id,customer_name,account_number,account_id,account_number_normalised,account_status) VALUES(1967,'Synthetic existing fixed','QA-DETAILS',987,'QA-DETAILS','active');
+    INSERT INTO fixed_services(id,fixed_account_id,service_title,order_number,solution_id,service_status) VALUES(1968,1967,'Synthetic existing fixed','QA-PUB-ORDER','QA-PUB-SOLUTION','active');
+    INSERT INTO monthly_import_batches(id,import_type,source_system,original_filename,file_hash,status,total_rows,valid_rows,imported_by,confirmed_by) VALUES(22,'upgrade','B12','QA approved existing mobiles.xlsx',REPEAT('3',64),'confirmed',5,5,2,2),(23,'fixed_base','FIXED_BASE','QA approved fixed.xlsx',REPEAT('4',64),'confirmed',1,1,2,2);
+    INSERT INTO monthly_import_rows(id,batch_id,source_row_number,row_fingerprint,import_status,phone_original,phone_normalised,account_number,customer_name,transaction_date,package_name,raw_data_json) VALUES
+    (2201,22,2,REPEAT('5',64),'confirmed','0700001963','27700001963','QA-DETAILS','Synthetic approved mobile','2026-12-01','QA published plan','{}'),
+    (2202,22,3,REPEAT('6',64),'confirmed','0700001964','27700001964','QA-DETAILS','Synthetic own approval','2026-12-01','QA must stay blank','{}'),
+    (2203,22,4,REPEAT('7',64),'confirmed','0700001965','27700001965','QA-DETAILS','Synthetic pending approval','2026-12-01','QA must stay blank','{}'),
+    (2204,22,5,REPEAT('8',64),'confirmed','0700001966','27700001966','QA-DETAILS','Synthetic archived mobile','2026-12-01','QA must stay blank','{}'),
+    (2205,22,6,REPEAT('9',64),'confirmed','0700001969','27700001969','QA-DETAILS','Synthetic prohibited creation','2026-12-01','QA must not create','{}');
+    INSERT INTO monthly_import_rows(id,batch_id,source_row_number,row_fingerprint,import_status,account_number,customer_name,transaction_date,package_name,order_number,solution_id,raw_data_json) VALUES(2301,23,2,REPEAT('0',64),'confirmed','QA-DETAILS','Synthetic approved fixed','2026-12-01','QA published fixed plan','QA-PUB-ORDER','QA-PUB-SOLUTION','{}');
+    INSERT INTO monthly_import_matches(import_row_id,classification,match_domain,confidence_score,proposed_client_id,proposed_account_id,review_status,reviewed_by,reviewed_at,match_reason,candidate_json) VALUES
+    (2201,'exact_match','mobile',100,1963,987,'approved',2,NOW(),'Synthetic verified','{}'),(2202,'exact_match','mobile',100,1964,987,'approved',10,NOW(),'Synthetic self approval','{}'),(2203,'exact_match','mobile',100,1965,987,'pending',NULL,NULL,'Synthetic unapproved','{}'),(2204,'exact_match','mobile',100,1966,987,'approved',2,NOW(),'Synthetic archived','{}'),(2205,'new_record','mobile',100,NULL,987,'approved',2,NOW(),'Synthetic new customer','{}');
+    INSERT INTO monthly_import_matches(import_row_id,classification,match_domain,confidence_score,proposed_account_id,proposed_fixed_account_id,proposed_fixed_service_id,review_status,reviewed_by,reviewed_at,match_reason,candidate_json) VALUES(2301,'exact_match','fixed',100,987,1967,1968,'approved',2,NOW(),'Synthetic existing fixed','{}');
+    INSERT INTO monthly_import_actions(import_row_id,match_id,action_type,target_entity_type,target_entity_id,approval_status,approved_by,approved_at,proposed_json) SELECT import_row_id,id,IF(import_row_id=2205,'create_mobile_record',IF(import_row_id=2301,'link_fixed_service','link_mobile_client')),IF(import_row_id=2301,'fixed_services','clients'),COALESCE(proposed_client_id,proposed_fixed_service_id),review_status,reviewed_by,reviewed_at,'{}' FROM monthly_import_matches WHERE import_row_id BETWEEN 2201 AND 2301;
+  `);
+  const publicationCap='imports.publish_existing',publicationPath='/backoffice/monthly-import-management/bulk/preview?view=publish',publicationPost='/backoffice/monthly-import-management/bulk/publish-existing';
+  const setPublication=async on=>{const f=await openGrant();await f.form.locator('input[value="'+publicationCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  const submitPublication=form=>staff.c.request.post(base+publicationPost,{form,maxRedirects:0});
+  assert.equal(await code(staff.c,base+publicationPath),403);
+  await setPublication(true);await goto(staff.p,publicationPath);
+  await has(staff.p,'2 independently approved record(s) ready');
+  assert.equal(await staff.p.locator('[data-publication-action]').count(),2);
+  assert.equal(await staff.p.locator('form[action$="/bulk/finalise"]').count(),0);
+  assert.equal(await code(staff.c,base+'/backoffice/monthly-import-management.csv'),403);
+  assert.equal(await code(staff.c,base+'/backoffice/monthly-import-management/bulk/preview'),403);
+  assert.equal((await staff.c.request.post(base+'/backoffice/monthly-import-management/bulk/finalise',{form:{confirm_bulk:'yes'},maxRedirects:0})).status(),403);
+  const pubFields=async()=>({publication_token:await staff.p.locator('[name=publication_token]').inputValue(),confirm_publication:'yes'});
+  const stalePublication=await pubFields();
+  assert.equal((await submitPublication({...stalePublication,publication_token:'invalid'})).status(),403);
+  await db.execute("UPDATE clients SET notes='Synthetic newer record evidence' WHERE id=1963");
+  assert.equal((await submitPublication(stalePublication)).status(),409);
+  assert.equal(await count("SELECT COUNT(*) n FROM monthly_import_actions WHERE import_row_id IN (2201,2301) AND applied_status='not_applied'"),2);
+  await goto(staff.p,publicationPath);const revokedPublication=await pubFields();await setPublication(false);assert.equal((await submitPublication(revokedPublication)).status(),403);
+  await setPublication(true);await goto(staff.p,publicationPath);
+  const finalPublication=await pubFields();
+  await staff.p.setViewportSize({width:820,height:1180});await shot(staff.p,'delegated-existing-publication');
+  const publicationClients=await count('SELECT COUNT(*) n FROM clients'),publicationAccounts=await count('SELECT COUNT(*) n FROM customer_accounts'),publicationFixed=await count('SELECT COUNT(*) n FROM fixed_services');
+  await staff.p.locator('[name=confirm_publication]').check();await staff.p.getByRole('button',{name:'Publish approved records',exact:true}).click();
+  await staff.p.getByRole('heading',{name:'Approved existing records published',exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM monthly_import_actions WHERE import_row_id IN (2201,2301) AND approval_status='approved' AND approved_by=2 AND applied_status='applied' AND applied_by=10"),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM monthly_import_matches WHERE import_row_id IN (2201,2301) AND reviewed_by=2 AND review_status='approved'"),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=1963 AND package_name='QA published plan' AND previous_upgrade_date='2026-12-01' AND next_upgrade_date='2028-12-01' AND account_id=987"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM fixed_services WHERE id=1968 AND fixed_account_id=1967 AND package_name='QA published fixed plan' AND activation_date='2026-12-01'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM monthly_import_actions WHERE import_row_id BETWEEN 2202 AND 2205 AND applied_status='not_applied'"),4);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_existing_import_applied' AND staff_id=10"),2);
+  assert.equal(await count('SELECT COUNT(*) n FROM clients'),publicationClients);assert.equal(await count('SELECT COUNT(*) n FROM customer_accounts'),publicationAccounts);assert.equal(await count('SELECT COUNT(*) n FROM fixed_services'),publicationFixed);
+  assert.equal((await submitPublication(finalPublication)).status(),403);
+  assert.equal(await code(other.c,base+publicationPath),403);await setPublication(false);assert.equal(await code(staff.c,base+publicationPath),403);
+  await staff.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_DELEGATED_EXISTING_PUBLICATION_BROWSER_PASS: real independently approved existing mobile and fixed updates, actor and independent decisions preserved, stale/replay/revoked denied, no new customer/account/service or general approval authority');
   // Independent task coordination, actual status and recipient history retained.
   const coordinatePath='/tasks?view=coordinate',coordCap='tasks.coordinate';
   const setCoord=async on=>{const f=await openGrant();await f.form.locator('input[value="'+coordCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};

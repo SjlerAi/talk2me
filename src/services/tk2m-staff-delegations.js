@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'imports.publish_existing',label:'Monthly Import — publish independently approved exact updates to existing customers and fixed services (no creation, conflict approval or retry)',group:'Data & verification',path:'/backoffice/monthly-import-management/bulk/preview?view=publish',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.source_evidence',label:'Refresh Original Import Evidence — restore raw source rows from the identical verified original file (no match, approval or customer changes)',group:'Data & verification',path:'/backoffice/data-import/source-evidence',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'base_details.report',label:'Base Details Centre — review current mobile-base totals, batch evidence and event statistics (read only)',group:'Data & verification',path:'/backoffice/base-details',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'base_details.reconcile',label:'Base Details Reconciliation — match pending rows of one confirmed Base Details batch (no publication, account creation or CRM changes)',group:'Data & verification',path:'/backoffice/base-details?view=reconcile',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
@@ -46,7 +47,7 @@ const PROTECTED = Object.freeze([
 ]);
 const PENDING = Object.freeze([
   'Protected account identity corrections and additional customer workflows',
-  'Merge Planner proposal storage and independent approval','Monthly import protected fixed creation approval, legacy individual decisions, finalisation and retry','Protected task/assignment workflows',
+  'Merge Planner proposal storage and independent approval','Monthly import protected creation, conflict publication, legacy individual decisions and retry','Protected task/assignment workflows',
   'Grouped account identity corrections, protected creation/merge and other historical workflows','Protected external communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));

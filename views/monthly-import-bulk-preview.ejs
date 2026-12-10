@@ -1,3 +1,20 @@
+<% if(typeof publication!=='undefined'){ %>
+<main class="mim-shell mim-bulk-page">
+  <header class="mim-hero"><div><span class="eyebrow">Monthly Import · delegated publication</span><h1>Publish approved existing records</h1><p>Apply independently approved exact matches to active existing mobile customers or fixed services. No new customers, approvals, unresolved conflicts, historical cohort or retries are included.</p></div><nav><a class="btn" href="<%= basePath %>/my-responsibilities">My Responsibilities</a></nav></header>
+  <form method="get" action="<%= basePath %>/backoffice/monthly-import-management/bulk/preview" class="panel">
+    <input type="hidden" name="view" value="publish"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
+    <label for="pub-batch">Batch number (optional)</label><input id="pub-batch" name="batch" type="number" min="20" value="<%= publication.batch %>"><button class="btn">Refresh preview</button>
+  </form>
+  <section class="panel mim-bulk-confirm" id="confirm"><h2><%= publication.rows.length %> independently approved record(s) ready</h2><p>Up to 25 records per confirmation. Every selected row and target is checked again in a single transaction; if any changed, the whole selection is refused.</p>
+    <% if(publication.rejected){ %><p><%= publication.rejected %> examined records were withheld because their current evidence did not pass the publishing checks or their target was already selected.</p><% } %>
+    <% if(publication.rows.length){ %><div class="mim-bulk-rows"><% publication.rows.forEach(row=>{ %><article data-publication-action="<%= row.action_id %>"><strong><%= row.customer_name||'Existing record' %></strong><span><%= row.reference %> · <%= row.source %></span><small><%= row.target %> · Approved by staff #<%= row.approver %></small></article><% }) %></div>
+    <form method="post" action="<%= basePath %>/backoffice/monthly-import-management/bulk/publish-existing<%= panelMode?'?panel=1':'' %>">
+      <input type="hidden" name="publication_token" value="<%= publicationToken %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><label><input name="confirm_publication" type="checkbox" value="yes" required> I reviewed this exact selection and confirm its existing-record updates.</label><button class="btn primary">Publish approved records</button>
+    </form><% }else{ %><p>No publishable records in this preview. Other import approvals and protected work remain with their authorised reviewers.</p><% } %>
+    <% if(publication.next){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?view=publish&after=<%= publication.next %><%= publication.batch?'&batch='+publication.batch:'' %><%= panelMode?'&panel=1':'' %>">Examine next records</a><% } %>
+  </section>
+</main><link rel="stylesheet" href="<%= basePath %>/public/css/monthly-import-management.css?v=<%= encodeURIComponent(appVersion) %>-bulk-safe">
+<% }else{ %>
 <%
 const allowImportActions = typeof canManageImports !== 'undefined' && canManageImports === true;
 const scopeSuffix = returnQuery ? `?${returnQuery}` : '';
@@ -57,3 +74,5 @@ const counts = preview.counts;
   </section>
 </main>
 <link rel="stylesheet" href="<%= basePath %>/public/css/monthly-import-management.css?v=<%= encodeURIComponent(appVersion) %>-bulk-safe">
+
+<% } %>

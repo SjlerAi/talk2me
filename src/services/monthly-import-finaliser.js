@@ -589,7 +589,8 @@ const ACTION_SELECT_SQL = `
     r.phone_original,r.phone_normalised,r.account_number,r.customer_name,r.transaction_date,
     r.agent_code,r.deal_sheet_number,r.imei,r.order_number,r.mac_address,r.solution_id,
     r.sim_number,r.package_name,r.description,r.raw_data_json,r.warning_text,
-    b.original_filename,b.import_type,b.source_system
+    b.original_filename,b.import_type,b.source_system,b.status batch_status,b.imported_by,
+    DATE_FORMAT(r.transaction_date,'%Y-%m-%d') transaction_day
   FROM monthly_import_actions a
   JOIN monthly_import_matches m ON m.id=a.match_id
   JOIN monthly_import_rows r ON r.id=a.import_row_id
