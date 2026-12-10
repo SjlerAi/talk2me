@@ -1,0 +1,38 @@
+<%
+// Keep the operational, ownership and source-evidence scopes separate.
+// Server-side authorization of each destination remains authoritative.
+const showCustomerNav = ((typeof isLive !== 'undefined' && isLive) || (typeof isStaging !== 'undefined' && isStaging)) && typeof currentUser !== 'undefined' && currentUser;
+if (showCustomerNav) {
+  const owner = String(currentUser.role || '').toLowerCase() === 'owner';
+  const destinations = [
+    ['records','/backoffice/clients','Customers','Live CRM customer and contract-line records'],
+    ['assignments','/clients/assignment-centre','Account Assignments','Account-level staff responsibility'],
+    ...(owner ? [['register','/master-register','Master Register','Historical supplier and service evidence']] : [])
+  ];
+%>
+<nav class="tk2m-customer-navigation" aria-label="Customer navigation" data-tk2m-customer-navigation>
+  <% destinations.forEach(([key,route,label,description]) => { %>
+    <% if (customerSection === key) { %>
+      <span class="tk2m-customer-nav-item is-active" aria-current="page"><strong><%= label %></strong><small><%= description %></small></span>
+    <% } else { %>
+      <a class="tk2m-customer-nav-item" href="<%= basePath %><%= route %>" data-tk2m-customer-target="<%= key %>"><strong><%= label %></strong><small><%= description %></small></a>
+    <% } %>
+  <% }) %>
+  <% if (customerSection === 'detail') { %><span class="tk2m-customer-nav-item is-active" aria-current="page"><strong>Customer 360</strong><small>Individual customer and linked records</small></span><% } %>
+</nav>
+<script>
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[data-tk2m-customer-target], a[data-tk2m-customer-home]');
+  if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || window.parent === window || link.origin !== location.origin) return;
+  try {
+    const os = window.parent.Talk2MeOS;
+    if (link.hasAttribute('data-tk2m-customer-home')) {
+      if (os?.returnToWorkspace?.(link.href)) event.preventDefault();
+    } else if (typeof os?.openRoute === 'function') {
+      os.openRoute(link.href, link.querySelector('strong')?.textContent || 'Customers', 'C');
+      event.preventDefault();
+    }
+  } catch (_) { /* Normal link remains available outside TK2M OS. */ }
+});
+</script>
+<% } %>

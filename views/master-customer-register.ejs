@@ -23,12 +23,13 @@
   <div class="top">
     <div>
       <div class="eyebrow">TALK2ME · MASTER CRM</div>
-      <h1>One customer and service register</h1>
+      <h1><%= ((typeof isLive !== 'undefined' && isLive) || (typeof isStaging !== 'undefined' && isStaging)) ? 'Master Register' : 'One customer and service register' %></h1>
       <p class="small">All CRM, Vodacom, fixed-service and import records are accounted for in this one register.
         Source files remain available as evidence, not separate customer lists.</p>
     </div>
-    <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts?mode=review<%= panelMode?'&panel=1':'' %>">Back to Conflict Resolution</a>
+    <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts?mode=review<%= panelMode?'&panel=1':'' %>">Open Flagged Upgrade Account Review</a>
   </div>
+  <%- include('partials/tk2m-customer-navigation',{customerSection:'register'}) %>
   <div class="cards">
     <div class="card"><strong><%= stats.account_groups %></strong><small>Customer / account-holder groups</small></div>
     <div class="card"><strong><%= stats.services %></strong><small>Telephone and fixed-service entries</small></div>
