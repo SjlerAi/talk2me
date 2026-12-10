@@ -505,3 +505,101 @@ def rehearse_then_apply(source, recovery, plan, migration, *, source_identity, r
     need(snapshot(source, source_identity) == rehearsed, "source result differs from rehearsed migration")
     record("source_verified")
     return migration.id
+
+
+def repository_reader(root):
+    """Read only immutable migration-plan/SQL files from an exact staged root."""
+    import os
+    import pathlib
+    import stat
+    root = pathlib.Path(root)
+    need(root.is_absolute() and root.resolve() == root and root.is_dir(), "staged root identity")
+    migrations = root / "migrations"
+    need(migrations.resolve() == migrations and migrations.is_dir(), "migration root identity")
+
+    def read_file(name):
+        need(name == PLAN_PATH or MIGRATION_PATH.fullmatch(name), "unexpected migration path")
+        path = root / name
+        meta = path.lstat()
+        limit = 65536 if name == PLAN_PATH else MAX_SQL
+        need(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1
+             and path.resolve() == path and 0 < meta.st_size <= limit, "migration file identity")
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            opened = os.fstat(f.fileno())
+            need((opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) ==
+                 (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns), "migration file changed")
+            raw = f.read(limit + 1)
+            final = os.fstat(f.fileno())
+            need(len(raw) == meta.st_size and final.st_mtime_ns == meta.st_mtime_ns
+                 and final.st_size == meta.st_size, "migration file changed during read")
+            return raw
+    return read_file
+
+
+def describe_plan(plan, plan_sha):
+    """Serialize only reviewed repository source, never database contents."""
+    migrations = []
+    for m in plan:
+        contracts = []
+        for sql in m.sql:
+            match = TRIGGER_HEADER.fullmatch(sql[:-1])
+            if match is None:
+                continue
+            name, table, body, target = match.groups()
+            contracts.append({"name": name, "table": table, "target": target,
+                              "timing": "AFTER", "event": "UPDATE",
+                              "tokens": TOKEN.findall(body)})
+        migrations.append({"id": m.id, "file": m.file, "sha256": m.sha256,
+                           "descriptorSha256": m.plan_sha256, "sql": list(m.sql),
+                           "before": [v._asdict() for v in m.before],
+                           "after": [v._asdict() for v in m.after],
+                           "preserve": list(m.preserve), "triggers": contracts})
+    return {"planSha256": plan_sha, "baseline": list(BASELINE), "migrations": migrations}
+
+
+def main():
+    import argparse
+    import pathlib
+    parser = argparse.ArgumentParser(description="Read-only exact TK2M repository plan validation")
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--plan-sha256", required=True)
+    parser.add_argument("--migration-file")
+    parser.add_argument("--migration-sha256")
+    parser.add_argument("--prior-root")
+    parser.add_argument("--changes")
+    args = parser.parse_args()
+    read_file = repository_reader(args.root)
+    raw = read_file(PLAN_PATH)
+    need(SHA256.fullmatch(args.plan_sha256) and digest(raw) == args.plan_sha256,
+         "plan differs from exact approval")
+    loaded = load_plan(raw, read_file)
+    if args.migration_file is not None or args.migration_sha256 is not None:
+        need(args.migration_file == loaded[-1].file.rsplit("/", 1)[-1]
+             and args.migration_sha256 == loaded[-1].sha256, "exact requested migration differs")
+    if args.prior_root is not None or args.changes is not None:
+        need(args.prior_root is not None and args.changes is not None and args.migration_file is not None,
+             "complete release-admission evidence required")
+        prior_reader = repository_reader(args.prior_root)
+        prior_path = pathlib.Path(args.prior_root) / PLAN_PATH
+        try:
+            prior_raw = prior_reader(PLAN_PATH)
+        except FileNotFoundError:
+            need(not prior_path.is_symlink(), "prior plan identity")
+            prior_raw = None
+        changes = json.loads(args.changes)
+        admitted = admit_release(prior_raw, raw, prior_reader, read_file, changes, args.plan_sha256)
+        need(admitted == loaded[-1], "release admission differs")
+    print("TK2M_MIGRATION_PLAN " + json.dumps(describe_plan(loaded, args.plan_sha256),
+                                              separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # The caller receives no SQL, filesystem details or private data
+        # on refusal. Source-only fixture tests inspect errors separately.
+        import sys
+        print("TK2M_MIGRATION_PLAN_REFUSED", file=sys.stderr)
+        sys.exit(1)
