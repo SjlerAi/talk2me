@@ -77,6 +77,27 @@ async function main(){
   assert.deepEqual(events,[]);
   await assert.rejects(applyReviewedPlan(pool,first,identity,opts(first,events,{...receipt1,preservationSha256:['0'.repeat(64)]})),/preflight refused/);
   assert.deepEqual(events,[]);
+  // Hosting inventory 10 December: the existing CRM principal is also
+  // granted ALL on a second schema. Prove this is a real preflight refusal
+  // before any DDL or journal intent; do not weaken the exclusive-schema gate.
+  const legacy='tk2m_plan_node_legacy_qa';
+  const legacyScope=tick+legacy.replaceAll('_','\\_')+tick+'.*';
+  await root.query('CREATE DATABASE '+tick+legacy+tick);
+  await root.query('CREATE TABLE '+tick+legacy+tick+'.sentinel(id INT PRIMARY KEY)');
+  await root.query('INSERT INTO '+tick+legacy+tick+'.sentinel VALUES(99)');
+  await root.query('GRANT ALL PRIVILEGES ON '+legacyScope+" TO '"+user+"'@'%'");
+  const [visible]=await pool.query('SHOW DATABASES');
+  assert.ok(visible.some(x=>Object.values(x).includes(legacy)));
+  await assert.rejects(applyReviewedPlan(pool,first,identity,opts(first,events,receipt1)),/preflight refused/);
+  assert.deepEqual(events,[]);
+  const [[notCreated]]=await pool.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations'");
+  assert.equal(Number(notCreated.n),0);
+  const [[ledger]]=await pool.query('SELECT COUNT(*) n FROM schema_migrations');
+  assert.equal(Number(ledger.n),first.baseline.length);
+  const [[sentinel]]=await root.query('SELECT id FROM '+tick+legacy+tick+'.sentinel');
+  assert.equal(sentinel.id,99);
+  await root.query('REVOKE ALL PRIVILEGES ON '+legacyScope+" FROM '"+user+"'@'%'");
+  console.log('TK2M_REAL_SECOND_SCHEMA_GRANT_PREFLIGHT_REFUSAL_PASS');
   const result=await applyReviewedPlan(pool,first,identity,opts(first,events,receipt1));
   assert.equal(result.status,'applied');
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
