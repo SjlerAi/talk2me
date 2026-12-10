@@ -96,7 +96,7 @@
         <strong><%= resolution.supplierAccount.account_number %></strong>. The supplier file is from September 2026.
         It is evidence, not proof of the account's current status.
       </div>
-      <form method="post" action="<%= basePath %>/master-register/service/<%= encodeURIComponent(service.service_key) %>/resolve">
+      <% if(typeof canResolve==='undefined'||canResolve){ %><form method="post" action="<%= basePath %>/master-register/service/<%= encodeURIComponent(service.service_key) %>/resolve">
         <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
         <input type="hidden" name="source_hash" value="<%= resolution.sourceHash %>">
         <p class="steps">Step 2 — Select the correct decision for this one number</p>
@@ -123,7 +123,7 @@
           the date and time, the selected account, and the exact changes. Saving confirms the selected action for
           <%= service.phone %>. A confirmed correction disappears from the open conflict list; “Cannot confirm yet”
           keeps the case open. No SMS, email or staff task is sent automatically.</p>
-      </form>
+      </form><% }else{ %><p class="note">Read-only evidence. Resolving this conflict requires the separate Master Service Conflicts responsibility.</p><% } %>
     <% } %>
   </section>
   <% }else if(evidence.owner_decision||recordedDecision){ %>
