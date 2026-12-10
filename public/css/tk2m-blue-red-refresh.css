@@ -1127,3 +1127,10 @@ body.command-body .mim-hero p a { color:#dbeafe !important; text-decoration:unde
 #talk2me-os .t2m-os-taskbar-items{flex:1 1 auto;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 #talk2me-os .t2m-os-taskbar-item{flex:0 0 auto;max-width:190px;min-width:0}
 #talk2me-os .t2m-os-taskbar-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Keep the identifier visible when distinct lines have a long shared name. */
+#talk2me-os .t2m-os-taskbar-item:has(.t2m-taskbar-detail){max-width:245px}
+#talk2me-os .t2m-taskbar-name{flex:1 1 auto;min-width:0}
+#talk2me-os .t2m-taskbar-detail{flex:0 0 auto;white-space:nowrap;font-size:10px;font-weight:750;margin-inline-start:3px}
+[data-tk2m-staff-photo][hidden],[data-tk2m-photo-fallback][hidden]{display:none!important}
+.large-profile-photo[data-tk2m-photo-fallback]{display:grid;place-items:center;font-size:2rem;background:#e1edf6;color:#224e78}
