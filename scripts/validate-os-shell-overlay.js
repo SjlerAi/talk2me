@@ -126,3 +126,20 @@ assert.equal(canonical('/backoffice/monthly-import-management').title,'Monthly I
 assert.equal(canonical('/backoffice/legacy-client-claim-reconciliation').title,'Historical Claim Review');
 assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',requireOwner/);
 console.log('TK2M_CUSTOMER_NAVIGATION_PHASE2A_PASS');
+
+
+// Match Express/EJS's implicit render-data option behavior, not a compile-only
+// check or an explicit-options render that hides the production regression.
+const detailFilename=path.join(root,'views/customer-360.ejs');
+const detailHeader=read('views/customer-360.ejs').split('\n').slice(0,2).join('\n');
+const detailLocals={filename:detailFilename,basePath:'',isLive:true,isStaging:false,currentUser:{role:'owner'},customerRecord:{id:901,client_name:'Synthetic Customer'}};
+const legacyInclude=detailHeader.split('\n').slice(1).join('\n');
+assert.throws(()=>ejs.render(legacyInclude,{...detailLocals,client:detailLocals.customerRecord}),/include is not a function/,'Reproduce the reserved client render-data collision');
+for(const role of ['owner','manager','staff']){
+ const html=ejs.render(detailHeader,{...detailLocals,currentUser:{role}});
+ assert.match(html,/aria-current="page"><strong>Customer 360/);
+ assert.equal(html.includes('href="/master-register"'),role==='owner');
+}
+assert.match(read('src/routes/customer-360-safe.js'),/res\.render\('customer-360',\s*\{[\s\S]*?customerRecord: client,/);
+assert.match(read('src/routes/index.js'),/res\.render\('customer-360',\{title:[^\n]*customerRecord:client,/);
+console.log('TK2M_CUSTOMER360_EJS_RENDER_REGRESSION_PASS');
