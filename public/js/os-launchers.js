@@ -320,6 +320,10 @@
       openInternalRoute(event.data);
       return;
     }
+    if (event.data?.type === 'talk2me:customer-saved') {
+      window.Talk2MeOS.completeCustomerDetails?.(event.source);
+      return;
+    }
     if (event.data?.type === 'talk2me:launcher-settings-saved') refreshManagedLaunchers();
   });
 
