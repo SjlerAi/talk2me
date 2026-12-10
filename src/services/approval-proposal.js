@@ -24,4 +24,11 @@ function requiresOwner(request, proposal) {
     ownershipConflict(proposal);
 }
 
-module.exports={decodeProposal,ownershipConflict,requiresOwner};
+// Shared read-only classification for the Approval Centre and its dashboard.
+function isClientClaim(requestType, proposed = {}) {
+  const type = String(requestType || '').toLowerCase();
+  return type === 'claim_client' || type === 'claim_account' || type.startsWith('claim_')
+    || Boolean(proposed?.assigned_staff_id && (proposed.scope === 'account' || Array.isArray(proposed.linked_client_ids)));
+}
+
+module.exports={decodeProposal,ownershipConflict,requiresOwner,isClientClaim};

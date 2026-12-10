@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const { decodeProposal } = require('./approval-proposal');
 
 const MAX_PENDING_REQUESTS = 5000;
 const MAX_IDENTIFIERS = 10000;
@@ -27,14 +28,11 @@ function normaliseAccount(value) {
 }
 
 function parseProposal(value) {
-  try {
-    const text = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '');
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Proposal is not an object.');
-    return { proposal: parsed, error: null };
-  } catch (_) {
-    return { proposal: {}, error: 'Malformed proposal data.' };
-  }
+  // Preserve the report's fail-closed handling of missing or invalid proposals.
+  const parsed = value == null || value === '' ? null : decodeProposal(value);
+  return parsed === null
+    ? { proposal: {}, error: 'Malformed proposal data.' }
+    : { proposal: parsed, error: null };
 }
 
 function unique(values) {
