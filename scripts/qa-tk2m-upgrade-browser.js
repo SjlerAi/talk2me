@@ -237,10 +237,10 @@ async function run(){
     await assignmentFrame.locator('.assignment-centre-tabs a.active').filter({hasText:label}).waitFor();
     assert.equal(await actor.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1,'Assignment tabs must reuse one window');
    }
-   await assignmentFrame.locator('input[name=q]').fill('No synthetic account matches this');
+   await assignmentFrame.locator('.assignment-centre-filter input[name=q][type=search]').fill('No synthetic account matches this');
    await assignmentFrame.getByRole('button',{name:'Search',exact:true}).click();
    await assignmentFrame.getByRole('heading',{name:'No matching accounts',exact:true}).waitFor();
-   assert.equal(await assignmentFrame.locator('input[name=q]').inputValue(),'No synthetic account matches this');
+   assert.equal(await assignmentFrame.locator('.assignment-centre-filter input[name=q][type=search]').inputValue(),'No synthetic account matches this');
    assert.equal(await actor.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1);
    if(actor===owner){
     await assignmentNav.locator('[data-tk2m-customer-target="register"]').click();
@@ -614,7 +614,7 @@ async function run(){
   const selected=unassigned.locator('#bulk-claim-989');
   await selected.check();
   await unassigned.getByText('1 selected',{exact:true}).waitFor();
-  await unassigned.locator('input[name=q]').fill('Synthetic');
+  await unassigned.locator('.assignment-centre-filter input[name=q][type=search]').fill('Synthetic');
   owner.p.once('dialog',dialog=>dialog.dismiss());
   await unassigned.getByRole('button',{name:'Search',exact:true}).click();
   assert.equal(await selected.isChecked(),true,'Cancel search preserves selected accounts');
