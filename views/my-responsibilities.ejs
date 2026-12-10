@@ -1,0 +1,8 @@
+<section class="page-head"><div><div class="eyebrow">Additional work assigned by the Owner</div><h1>My Responsibilities</h1><p>Your normal staff role stays the same. These are the additional functions currently granted to you individually.</p></div><a class="btn" href="<%= basePath %>/workspace">My Day</a></section>
+<section class="panel" aria-label="Additional responsibilities">
+  <% if(!tools.length){ %><h2>No additional responsibilities</h2><p>Your usual work remains available in My Day. When the Owner allocates another function, it will appear here.</p><% }else{ %>
+  <h2>Currently authorised functions</h2><p>Open any of the functions below. The Owner can withdraw a responsibility at any time.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px">
+    <% tools.forEach(tool=>{ %><a class="btn" style="display:flex;gap:9px;align-items:center;justify-content:flex-start;white-space:normal;text-align:left;min-height:52px" href="<%= basePath+tool.path %>" data-delegated-capability="<%= tool.key %>"><span aria-hidden="true"><%= tool.icon %></span><span><%= tool.label %></span></a><% }) %>
+  </div><% } %>
+</section>
