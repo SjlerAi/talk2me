@@ -45,6 +45,7 @@ async function runReviewedMigration(db,mode){
   const root=path.resolve(__dirname,'..'),dir=path.join(OPS,'release-journals-v2',mode.request);
   need(root===path.join(dir,'candidate')&&fs.realpathSync(root)===root,'exact staged candidate required');
   const route=process.env.TK2M_INVOKE_ROUTE;
+  let exactRecovery=null;
   function guard(){
     need(cmd('git',['-C',CONTROL,'remote','get-url','--all','origin'])===ORIGIN&&
       cmd('git',['-C',CONTROL,'rev-parse','HEAD'])===mode.controlCommit&&
@@ -70,8 +71,13 @@ async function runReviewedMigration(db,mode){
       r?.request===mode.request&&r.release===mode.releaseSha&&r.cleaned===true&&
       r.rowCountsVerified===true&&r.viewsVerified===true&&r.triggersVerified===true&&
       r.migration?.file===mode.file&&r.migration.sha256===mode.expectedSha&&
-      r.migration.planSha256===mode.planSha&&r.migration.status==='applied',
+      r.migration.planSha256===mode.planSha&&r.migration.status==='applied'&&
+      r.backup===j.backup?.name&&r.sha256===j.backup?.sha256&&r.size===j.backup?.size&&
+      r.priorPlanSha256===j.plan.priorPlanSha256,
       'durable exact recovery rehearsal required');
+    const current=JSON.stringify(r.migration);
+    need(exactRecovery===null||exactRecovery===current,'recovery receipt changed');
+    exactRecovery=current;
   }
   guard();
   const helper=path.join(OPS,'tk2m_migration_plan.py');privateFile(helper,0o700);
@@ -89,7 +95,8 @@ async function runReviewedMigration(db,mode){
   };
   try{
     return await applyReviewedPlan(db,plan,{schema:'talk_crm_stage',user:'talk_crmstg',allowExistingScopedAll:true},
-      {expectedFile:mode.file,expectedSha:mode.expectedSha,expectedPlanSha:mode.planSha,guard,record});
+      {expectedFile:mode.file,expectedSha:mode.expectedSha,expectedPlanSha:mode.planSha,
+        expectedRecovery:JSON.parse(exactRecovery),guard,record});
   }finally{fs.closeSync(fd)}
 }
 module.exports={parsePlanMode,runReviewedMigration};
