@@ -4,6 +4,13 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'claims.history',label:'Historical Claim Review — view and export',group:'Customers & assignments',path:'/backoffice/legacy-client-claim-reconciliation',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
+  Object.freeze({key:'reviews.decide',label:'Data Review Centre — review all cases and record non-destructive decisions',group:'Data & verification',path:'/data-review',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'register.read',label:'Master Customer Register — all accounts, services and upgrade holds (view only)',group:'Data & verification',path:'/master-register',icon:'C',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'register.resolve',label:'Master Service Conflicts — verify and correct one service relationship',group:'Data & verification',path:'/grouped-upgrade-accounts/master-review',icon:'◆',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'reports.inquiries',label:'Inquiry Reporting Centre — view and CSV export',group:'Reports',path:'/backoffice/inquiries',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
+  Object.freeze({key:'reports.new_contacts',label:'New Walk-in Contacts — view and filter all staff',group:'Reports',path:'/backoffice/reports/new-contacts',icon:'▤',baseline:Object.freeze(['owner','manager','admin'])}),
+  Object.freeze({key:'reports.birthday_corrections',label:'Birthday Correction Report — includes customer identity evidence (view only)',group:'Reports',path:'/backoffice/reports/birthday-corrections',icon:'▤',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'ownership.resolve',label:'Manage conflicts — client ownership and competing claims',group:'Customers & assignments',path:'/approvals?tab=client_claims',icon:'◆',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'upgrades.oversight',label:'Upgrade Work Management — team progress and worklist history (view only)',group:'Upgrades',path:'/upgrade-worklists',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'staff.usage.daily', label:'Daily Screen Usage (including CSV)', group:'Reports', path:'/backoffice/staff-usage/daily', icon:'▤', baseline:Object.freeze(['owner','manager'])}),
@@ -18,8 +25,8 @@ const PROTECTED = Object.freeze([
 ]);
 const PENDING = Object.freeze([
   'Customer edits and general account assignments','Optional Excel delivery and supplier reconciliation',
-  'Merge Planner and data review decisions','Imports and reconciliation','Team task and attendance administration',
-  'Master Register and historical evidence','Office document tools and authorised communication workflows'
+  'Merge Planner proposal storage and independent approval','Imports and reconciliation','Team task and attendance administration',
+  'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));
 const validRole = role => ['owner','manager','staff','admin'].includes(role);
@@ -156,6 +163,6 @@ async function toolsFor(pool,user,day=businessDay()) {
   const row=(await people(pool,[id]))[0];
   if(!sameActor(row,user))return [];
   const current=await grants(pool,id);
-  return CATALOG.filter(c=>!inherited(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,path:c.path,icon:c.icon}));
+  return CATALOG.filter(c=>!inherited(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,group:c.group,path:c.path,icon:c.icon}));
 }
 module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,active,revision,selection,panel,save,allowed,allowedInTransaction,toolsFor};
