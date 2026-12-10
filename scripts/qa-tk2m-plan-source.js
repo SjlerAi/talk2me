@@ -48,8 +48,9 @@ function rehearse(plan,created,changed){
   return {descriptorSha256:m.descriptorSha256,preservationSha256,beforeSchemaSha256,afterSchemaSha256,newTables:created,beforeTriggerContext,afterTriggerContext:contexts()};
 }
 async function main(){
-  await root.query('CREATE DATABASE '+tick+schema+tick+' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
-  await root.query('CREATE DATABASE '+tick+mirror+tick+' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+  // Exact observed TK2M database defaults, without changing the UTF-8 client connection.
+  await root.query('CREATE DATABASE '+tick+schema+tick+' CHARACTER SET latin1 COLLATE latin1_swedish_ci');
+  await root.query('CREATE DATABASE '+tick+mirror+tick+' CHARACTER SET latin1 COLLATE latin1_swedish_ci');
   await root.query("CREATE USER '"+user+"'@'%' IDENTIFIED BY '"+password+"'");
   // Match existing TK2M's schema-local ALL PRIVILEGES; not global access.
   await root.query('GRANT ALL PRIVILEGES ON '+tick+schema.replaceAll('_','\\_')+tick+".* TO '"+user+"'@'%'");
@@ -66,6 +67,8 @@ async function main(){
       +"INSERT INTO staff_users VALUES(1,'owner',1,NULL),(2,'staff',1,NULL);"
       +"INSERT INTO fixture_customer VALUES(1,'synthetic-a'),(2,'synthetic-b');");
   const receipt1=rehearse(first,['tk2m_staff_delegations'],[]);
+  const trigger=Object.keys(receipt1.afterTriggerContext)[0];
+  assert.equal(receipt1.afterTriggerContext[trigger][3],'latin1_swedish_ci');
   function opts(plan,events,expectedRecovery){
     const m=plan.migrations.at(-1);
     return {expectedFile:m.file.split('/').at(-1),expectedSha:m.sha256,expectedPlanSha:plan.planSha256,
@@ -98,6 +101,9 @@ async function main(){
   assert.equal(sentinel.id,99);
   await root.query('REVOKE ALL PRIVILEGES ON '+legacyScope+" FROM '"+user+"'@'%'");
   console.log('TK2M_REAL_SECOND_SCHEMA_GRANT_PREFLIGHT_REFUSAL_PASS');
+  const mismatched={...receipt1,afterTriggerContext:{[trigger]:[...receipt1.afterTriggerContext[trigger].slice(0,3),'utf8mb4_unicode_ci']}};
+  await assert.rejects(applyReviewedPlan(pool,first,identity,opts(first,events,mismatched)),/preflight refused/);
+  assert.deepEqual(events,[]);
   const pre=await applyReviewedPlan(pool,first,identity,{...opts(first,events,receipt1),preflightOnly:true});
   assert.equal(pre.status,'preflight_verified');assert.deepEqual(events,[]);
   const [[beforePreflightDDL]]=await pool.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations'");
@@ -128,5 +134,6 @@ async function main(){
   console.log('TK2M_REUSABLE_NODE_SOURCE_ADAPTER_TWO_RELEASES_PASS');
   console.log('TK2M_REAL_CLI_REHEARSAL_TO_NODE_SCHEMA_AND_DATA_BINDING_PASS');
   console.log('TK2M_REAL_READONLY_SOURCE_PREFLIGHT_BEFORE_MIGRATION_INTENT_PASS');
+  console.log('TK2M_REAL_HOST_LATIN1_DATABASE_DEFAULT_TRIGGER_CONTEXT_PASS');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end();await root.end()});
