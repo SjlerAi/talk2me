@@ -23,7 +23,7 @@ const tick=String.fromCharCode(96);
 const mirror='tk2m_plan_node_recovery_qa';
 function cli(sql){
   const x=spawnSync('docker',['exec','-i','-e','MYSQL_PWD='+process.env.QA_DB_PASSWORD,CID,
-    'mariadb','-uroot','--batch','--skip-column-names','--raw','--binary-mode','--local-infile=0','--skip-reconnect',mirror],
+    'mariadb','-uroot','--batch','--skip-column-names','--raw','--binary-mode','--default-character-set=utf8mb4','--local-infile=0','--skip-reconnect',mirror],
     {input:sql,timeout:30000,maxBuffer:2*1024*1024});
   assert.equal(x.status,0,x.stderr.toString());return x.stdout;
 }
@@ -31,16 +31,21 @@ function shape(name){
   const raw=cli('SHOW CREATE TABLE '+tick+name+tick+';').toString('utf8').replace(/ AUTO_INCREMENT=\d+(?= |[\r\n]|$)/g,'');
   return sha(Buffer.from(raw,'utf8'));
 }
+function contexts(){
+  return Object.fromEntries(cli('SELECT TRIGGER_NAME,SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION,DATABASE_COLLATION FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;')
+    .toString('utf8').split('\n').filter(Boolean).map(line=>{const [name,mode,...rest]=line.split('\t');return [name,[mode.split(',').sort().join(','),...rest]];}));
+}
 function rehearse(plan,created,changed){
   const m=plan.migrations.at(-1);
   const beforeSchemaSha256=Object.fromEntries(changed.map(n=>[n,shape(n)]));
+  const beforeTriggerContext=contexts();
   const preservationSha256=m.preserve.map(s=>sha(cli(s)));
   for(const a of m.before)assert.equal(sha(cli(a.sql)),a.sha256);
   for(const sql of m.sql)cli(sql);
   for(const a of m.after)assert.equal(sha(cli(a.sql)),a.sha256);
   assert.deepEqual(m.preserve.map(s=>sha(cli(s))),preservationSha256);
   const afterSchemaSha256=Object.fromEntries([...changed,...created].map(n=>[n,shape(n)]));
-  return {descriptorSha256:m.descriptorSha256,preservationSha256,beforeSchemaSha256,afterSchemaSha256,newTables:created};
+  return {descriptorSha256:m.descriptorSha256,preservationSha256,beforeSchemaSha256,afterSchemaSha256,newTables:created,beforeTriggerContext,afterTriggerContext:contexts()};
 }
 async function main(){
   await root.query('CREATE DATABASE '+tick+schema+tick+' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
