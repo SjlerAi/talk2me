@@ -232,7 +232,7 @@ async function run(){
   await goto(manager.p,profile);
   assert.equal(await manager.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).count(),0);
   const stale=await openGrant();
-  assert.equal(await stale.form.locator('input[name=selected]').count(),6);
+  assert.equal(await stale.form.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>!c.baseline.includes('staff')).length);
   assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
   assert.equal(await code(manager.c,report),200);
   let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
@@ -1022,7 +1022,28 @@ async function run(){
   assert.equal(await staff.p.getByRole('button',{name:'Save outcome to CRM'}).count(),0);
   assert.equal(await staff.p.getByRole('link',{name:'Original task'}).count(),0);
   assert.equal(await code(other.c,base+'/my-responsibilities'),200);
+  // Tablet dimensions (Chromium, not a physical iPad/Safari claim).
+  const tabletCaps=['ownership.resolve','customers.assign','tasks.review','attendance.report','reviews.decide','register.read','reports.inquiries',oversight];
+  for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
+    await owner.p.setViewportSize(viewport);await staff.p.setViewportSize(viewport);
+    const form=await openGrant();
+    for(const key of tabletCaps)await form.form.locator('input[value="'+key+'"]').check();
+    const bounds=await form.form.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,check:[...el.querySelectorAll('input[type=checkbox]')].every(x=>x.getBoundingClientRect().width>=20),save:el.querySelector('button[type=submit]').getBoundingClientRect().height}));
+    assert.ok(bounds.scroll<=bounds.width+2,'Permissions form overflows at '+viewport.width);assert.ok(bounds.check&&bounds.save>=44);
+    await shot(owner.p,'ipad-'+viewport.width+'-owner-responsibilities');
+    await form.form.getByRole('button',{name:'Save responsibilities'}).click();
+    await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+    await goto(staff.p,'/my-responsibilities');
+    for(const key of tabletCaps)await staff.p.locator('a[data-delegated-capability="'+key+'"]').waitFor({state:'visible'});
+    assert.equal(await staff.p.locator('a[data-delegated-capability]').count(),tabletCaps.length);
+    assert.ok(await staff.p.locator('section[aria-label="Additional responsibilities"]').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'Staff tablet workspace overflow');
+    await shot(staff.p,'ipad-'+viewport.width+'-staff-responsibilities');
+  }
+  await owner.p.setViewportSize({width:1280,height:900});await staff.p.setViewportSize({width:1280,height:900});
+  const revoke=await openGrant();for(const key of tabletCaps)await revoke.form.locator('input[value="'+key+'"]').uncheck();
+  await revoke.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   await setOversight(false);
+  console.log('TK2M_RESPONSIBILITIES_TABLET_CHROMIUM_PASS: portrait 820x1180, landscape 1180x820, actual Owner/Staff pages and screenshots, grants/revoke, no horizontal form overflow');
   assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403);
   await goto(staff.p,'/my-responsibilities');await staff.p.getByText('No additional responsibilities',{exact:true}).waitFor();
   console.log('TK2M_MY_RESPONSIBILITIES_OVERSIGHT_BROWSER_PASS: real indefinite Owner grant, second staff workspace, team read-only access, no allocation or other outcome controls, immediate revoke and unchanged role');
