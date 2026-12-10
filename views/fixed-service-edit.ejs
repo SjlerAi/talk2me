@@ -1,3 +1,10 @@
+<% if(typeof maintenance!=='undefined'&&maintenance){ %>
+<section class="page-head"><div><a href="<%= basePath %>/fixed-centre?view=maintenance&q=<%= encodeURIComponent(account.account_number) %>">Back to fixed maintenance</a><h1>Maintain Fixed Service Details</h1><p><strong><%= account.display_name %> · <%= account.account_number %></strong> · <%= service.solution_id||service.order_number||('Service #'+service.id) %></p><p>Technical details only. Service identifiers, activation/cancellation dates, status and account links are unchanged.</p></div></section>
+<form class="panel form-grid" method="post" action="<%= basePath %>/fixed/services/<%= service.id %>">
+<input type="hidden" name="fixed_csrf" value="<%= maintenance.csrf %>"><input type="hidden" name="fixed_revision" value="<%= maintenance.revision %>">
+<label>Branch / site<input name="branch_name" maxlength="180" required value="<%= service.branch_name||'' %>"></label><label>Router model<input name="router_model" maxlength="120" value="<%= service.router_model||'' %>"></label><label>Package<input name="package_name" maxlength="180" value="<%= service.package_name||'' %>"></label><label class="full">Installation address<input name="installation_address" maxlength="255" value="<%= service.installation_address||'' %>"></label><label class="full">Technical notes<textarea name="technical_notes" maxlength="2000"><%= service.technical_notes||'' %></textarea></label><label class="full">Verification evidence<textarea name="fixed_reason" minlength="12" maxlength="400" required></textarea></label><button type="submit" class="btn primary">Save verified technical details</button>
+</form>
+<% }else{ %>
 <section class="page-head"><div><div class="eyebrow">Unique account <%= account.account_number %></div><h1><%= isEdit?'Edit Fixed Service':'Add Fixed Service' %></h1><p><%= isEdit?'Update this specific installation or branch. Existing records are retained and cannot be deleted.':'Add a new installation or branch beneath '+(account.display_name||account.account_number)+'.' %></p></div></section>
 <% const action=isEdit?(isRequest?'/fixed/services/'+service.id+'/request-change':'/fixed/services/'+service.id):(isRequest?'/fixed/services/request':'/fixed/services'); %>
 <% const dateValue=v=>v?new Date(v).toISOString().slice(0,10):''; %>
@@ -18,3 +25,5 @@
   <div class="full"><label>Technical notes</label><textarea name="technical_notes" rows="4"><%= service?.technical_notes||'' %></textarea></div>
   <div class="full"><button class="btn primary" type="submit"><%= isRequest?(isEdit?'Send Change for Approval':'Send Fixed Service for Approval'):(isEdit?'Save Fixed Service':'Add Fixed Service') %></button></div>
 </form>
+
+<% } %>

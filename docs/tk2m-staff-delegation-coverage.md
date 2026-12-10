@@ -100,3 +100,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Account Intelligence responsibilities
 
 Independent `billing.report` (internal report and original PDFs), `billing.upload` (original supplier evidence only; no customer or account write), `billing.investigate` (internal investigation of independently uploaded source evidence for both months, current locked evidence and actual actor audit). Same canonical Account Intelligence screen. Upload-only staff cannot browse the document register. Billing investigation cannot create a verified customer explanation, overwrite another reviewer's decision, self-review, change identity, or approve an external communication. Existing owner/manager paths retained.
+
+## Fixed account and service maintenance
+
+`fixed.contact_details` and `fixed.service_details` independently expose a bounded search within the existing Fixed Services Centre and its canonical account/service edit forms. Exact server allowlists, fresh locked permissions, complete original-row revision, verification reason and transactional audit. Fixed customer identity, account link, authority, assigned staff, service identifiers, contract dates and status cannot change through these responsibilities. No creation or cancellation. Existing management and ordinary staff change-request workflow retained.
