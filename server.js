@@ -409,6 +409,12 @@ const legacyClientClaimDecisions = require('./src/routes/legacy-client-claim-dec
 app.use('/', legacyClientClaimDecisions);
 if (BASE_PATH) app.use(BASE_PATH, legacyClientClaimDecisions);
 
+// One-off owner-only redistribution. No navigation or public data endpoint.
+if (CRM_LIVE_MODE) {
+  const temporaryJohnnyReassignment = require('./src/routes/temporary-johnny-reassignment');
+  app.use('/', temporaryJohnnyReassignment.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
+}
+
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');
 app.use('/', clientAssignmentCentre);
 if (BASE_PATH) app.use(BASE_PATH, clientAssignmentCentre);
