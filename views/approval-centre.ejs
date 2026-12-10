@@ -40,19 +40,19 @@
 
   <% const ownershipBatch = typeof ownershipReview !== 'undefined' && ownershipReview && items.some(item=>item.canResolveOwnership); %>
   <% if(ownershipBatch){ %>
-  <section class="panel approval-centre-filter">
+  <section class="panel ownership-resolution-panel">
     <form id="resolve-ownership" method="post" action="<%= basePath %>/approvals/client-claims/resolve" data-approval-action data-return-tab="client_claims">
       <input type="hidden" name="claim_resolution_token" value="<%= claimResolutionToken %>">
       <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
-      <div><h2>Resolve ownership conflicts</h2><p>Tick one or more accounts below, choose the staff member who will look after them, and confirm. All open competing claims for each selected account will be closed together. Linked lines, contracts and history stay intact.</p></div>
-      <label>Assign selected accounts to
+      <div class="ownership-resolution-intro"><h2>Resolve ownership conflicts</h2><p>Tick one or more accounts below, choose the staff member who will look after them, and confirm. All open competing claims for each selected account will be closed together. Linked lines, contracts and history stay intact.</p></div>
+      <label class="ownership-resolution-field">Assign selected accounts to
         <select name="staff_id" required><option value="">Select staff member</option>
           <% batchConflictStaff.forEach(person=>{ %><option value="<%= person.id %>"><%= person.full_name %></option><% }) %>
         </select>
       </label>
-      <label>Reason for the decision<textarea name="reason" required maxlength="1000" rows="2" placeholder="Confirmed current account consultant"></textarea></label>
-      <label><input type="checkbox" name="confirm_resolution" value="yes" required> Confirm reassignment and closure of all existing competing claims on the selected accounts.</label>
-      <button type="submit" class="btn primary">Assign selected accounts &amp; resolve conflicts</button>
+      <label class="ownership-resolution-field">Reason for the decision<textarea name="reason" required maxlength="1000" rows="3" placeholder="Confirmed current account consultant"></textarea></label>
+      <label class="ownership-resolution-confirm"><input type="checkbox" name="confirm_resolution" value="yes" required><span>Confirm reassignment and closure of all existing competing claims on the selected accounts.</span></label>
+      <div class="ownership-resolution-actions"><button type="submit" class="btn primary">Assign selected accounts &amp; resolve conflicts</button></div>
     </form>
   </section>
   <% } %>
@@ -63,7 +63,7 @@
           <div>
             <span class="approval-type"><%= item.typeLabel %></span>
             <h2><%= item.title %></h2>
-            <% if(ownershipBatch && item.canResolveOwnership){ %><label><input type="checkbox" form="resolve-ownership" name="request_ids[]" value="<%= item.id %>"> Select this account for resolution</label><% } %>
+            <% if(ownershipBatch && item.canResolveOwnership){ %><label class="ownership-resolution-choice"><input type="checkbox" form="resolve-ownership" name="request_ids[]" value="<%= item.id %>"> Select this account for resolution</label><% } %>
             <p><%= [item.customerName,item.cellphone,item.accountNumber,item.town].filter(Boolean).join(' · ') || 'No linked customer details' %></p>
           </div>
           <% if(item.kind==='history'){ %>
