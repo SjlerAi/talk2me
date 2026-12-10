@@ -27,6 +27,11 @@
   });
   choices.forEach(choice => choice.addEventListener('change', update));
 
+  // Searching the same view reloads the list; do not lose unsubmitted choices.
+  document.querySelector('.assignment-centre-filter form')?.addEventListener('submit', event => {
+    if (selectedChoices().length && !window.confirm('Search this account list and clear the current unsubmitted selection?')) event.preventDefault();
+  });
+
   form.addEventListener('submit', event => {
     const selected = selectedChoices().length;
     if (!selected) {

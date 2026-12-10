@@ -69,7 +69,15 @@ assert.equal(canonical('/backoffice/clients').id, canonical(origin+'/backoffice/
 assert.equal(canonical('/backoffice/clients').title,'Customers');
 assert.equal(canonical('/data-review').title,'Data Review');
 assert.notEqual(canonical('/backoffice/clients?view=unassigned').id,canonical('/backoffice/clients').id);
-assert.equal(canonical('/customers/123/360'),null);
+assert.equal(canonical('/customers/123/360').id,'customer:123');
+assert.equal(canonical('/customers/123/360?panel=1').id,'customer:123');
+assert.equal(canonical('/customers/123/360?details_saved=1').id,'customer:123');
+assert.notEqual(canonical('/customers/123/360').id,canonical('/customers/124/360').id);
+assert.equal(canonical('/fixed/accounts/123').id,'fixed:123');
+assert.equal(canonical('/mobile-base/123').id,'mobile-source:123');
+assert.equal(canonical('/customers/123/details'),null);
+assert.equal(canonical('/fixed/accounts/123/edit'),null);
+assert.equal(canonical('/customers/0/360'),null);
 assert.equal(canonical('/approvals/edit'),null);
 assert.equal(canonical('https://example.invalid/approvals'),null);
 assert.equal(routeFixture(false)('/approvals'),null);
@@ -117,11 +125,17 @@ for (const [file,section] of [['clients-admin','records'],['client-assignment-ce
  assert.ok(read('views/'+file+'.ejs').includes("include('partials/tk2m-customer-navigation',{customerSection:'"+section+"'})"),file);
 }
 assert.equal(canonical('/clients/assignment-centre?view=unassigned&panel=1').id,canonical('/clients/assignment-centre').id);
-assert.notEqual(canonical('/clients/assignment-centre?view=mine').id,canonical('/clients/assignment-centre').id);
+for (const view of ['mine','requests','all','unassigned']) {
+ assert.equal(canonical('/clients/assignment-centre?view='+view).id,canonical('/clients/assignment-centre').id);
+ assert.equal(new URL(canonical('/clients/assignment-centre?view='+view+'&q=QA').url).searchParams.get('view'),view);
+ assert.equal(new URL(canonical('/clients/assignment-centre?view='+view+'&q=QA').url).searchParams.get('q'),'QA');
+}
 assert.equal(canonical('/clients/assignment-centre').title,'Account Assignments');
 assert.equal(canonical('/master-register').title,'Master Register');
-assert.equal(canonical('/master-register/customer/qa:1'),null);
-assert.equal(canonical('/master-register/service/qa:1'),null);
+assert.equal(canonical('/master-register/customer/qa:1').id,'master-account:qa:1');
+assert.equal(canonical('/master-register/service/qa%3A1').id,'master-service:qa:1');
+assert.notEqual(canonical('/master-register/customer/qa%3A1').id,canonical('/master-register/service/qa:1').id);
+assert.equal(canonical('/master-register/customer/qa%2F1'),null);
 assert.equal(canonical('/backoffice/monthly-import-management').title,'Monthly Import Management');
 assert.equal(canonical('/backoffice/legacy-client-claim-reconciliation').title,'Historical Claim Review');
 assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',requireOwner/);
@@ -143,3 +157,36 @@ for(const role of ['owner','manager','staff']){
 assert.match(read('src/routes/customer-360-safe.js'),/res\.render\('customer-360',\s*\{[\s\S]*?customerRecord: client,/);
 assert.match(read('src/routes/index.js'),/res\.render\('customer-360',\{title:[^\n]*customerRecord:client,/);
 console.log('TK2M_CUSTOMER360_EJS_RENDER_REGRESSION_PASS');
+
+assert.match(client,/canonical\?\.canonicalRecord/,'Search must use the same canonical record identity as route links');
+const oldBackoffice=read('src/routes/index.js').split("router.get('/backoffice-old',")[1].split("router.get('/backoffice/inquiries/:id'")[0];
+assert.match(oldBackoffice,/requireAuth, requireOwnerRole/);
+assert.match(oldBackoffice,/res\.redirect\(302,/);
+assert.doesNotMatch(oldBackoffice,/res\.render\('backoffice'/);
+console.log('TK2M_CUSTOMER_WINDOWS_AND_RETIRED_BOOKMARK_PASS');
+
+const {entryTarget,tk2mOsEntry}=require('../src/middleware/tk2m-os-entry');
+assert.equal(entryTarget('/customers/123/360?panel=1'),'/customers/123/360');
+assert.equal(entryTarget('/clients/assignment-centre?view=mine&q=QA&panel=1'),'/clients/assignment-centre?view=mine&q=QA');
+assert.equal(entryTarget('/master-register/service/qa%3A1'),'/master-register/service/qa%3A1');
+assert.equal(entryTarget('/talk2me/customers/123/360','/talk2me'),'/talk2me/customers/123/360');
+for(const target of ['//evil.invalid/customers/123/360','https://evil.invalid/approvals','/workspace','/customers/123/details','/api/health','/master-register/service/qa%2F1','/customers/123/360/extra','/backoffice-old','/public/js/os-v6.js']){
+ assert.equal(entryTarget(target),null,target);
+}
+function entryFixture({method='GET',dest='document',isLive=true,user={role:'owner'},url='/customers/123/360',panel,accept='text/html'}={}){
+ let next=0,redirect;
+ const req={method,originalUrl:url,query:{panel},session:{user},get:key=>key==='sec-fetch-dest'?dest:accept};
+ const res={locals:{isLive,basePath:''},set(){},redirect(status,location){redirect={status,location};}};
+ tk2mOsEntry(req,res,()=>next++);
+ return {next,redirect};
+}
+assert.equal(entryFixture().redirect.location,'/workspace?open=%2Fcustomers%2F123%2F360');
+assert.equal(entryFixture({dest:'iframe'}).redirect.location,'/customers/123/360?panel=1');
+assert.equal(entryFixture({dest:'iframe',panel:'1',url:'/customers/123/360?panel=1'}).next,1);
+assert.equal(entryFixture({panel:'1',url:'/customers/123/360?panel=1'}).redirect.location,'/workspace?open=%2Fcustomers%2F123%2F360');
+for(const fixture of [{method:'POST'},{dest:'empty'},{isLive:false},{user:null},{accept:'application/json'},{url:'/api/health'},{url:'/customers/123/details'}])assert.equal(entryFixture(fixture).next,1);
+assert.match(read('server.js'),/if \(CRM_LIVE_MODE\) app\.use\(require\('\.\/src\/middleware\/tk2m-os-entry'\)\.tk2mOsEntry\)/);
+assert.match(client,/location\.pathname === basePath \+ '\/workspace'/);
+console.log('TK2M_SCOPED_OS_ENTRY_PASS');
+
+require('./validate-tk2m-screen-source-audit');

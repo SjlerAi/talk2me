@@ -214,7 +214,26 @@
             if (actual.origin === location.origin) currentUrl = actual.href;
           } catch (_) { /* Pending or cross-origin frame: retain the assigned URL. */ }
         }
-        const urlChanged = !existingFrame || (options.canonicalRoute ? currentUrl !== resolvedUrl : existingFrame.src !== resolvedUrl);
+        let urlChanged = !existingFrame || (options.canonicalRoute ? currentUrl !== resolvedUrl : existingFrame.src !== resolvedUrl);
+        // A plain return to the currently displayed record must retain its
+        // existing document, scroll position and record-specific title.
+        if (options.canonicalRecord && existingFrame && resolvedUrl && currentUrl) {
+          try {
+            const actual = new URL(currentUrl), requested = new URL(resolvedUrl);
+            const requestedKeys = [...requested.searchParams.keys()].filter(key => key !== 'panel');
+            if (actual.origin === requested.origin && actual.pathname === requested.pathname && !requestedKeys.length && !requested.hash) urlChanged = false;
+          } catch (_) {}
+        }
+        // Tabs share a window, but do not silently lose unsubmitted account selections.
+        if (urlChanged && existingFrame && options.id === `route:${basePath}/clients/assignment-centre`) {
+          try {
+            if (existingFrame.contentDocument?.querySelector('[data-bulk-claim-checkbox]:checked') &&
+                !window.confirm('Change the account view and clear the current unsubmitted selection?')) {
+              this.restore(options.id);
+              return existing;
+            }
+          } catch (_) {}
+        }
         if (resolvedUrl && urlChanged) {
           existing.options = { ...existing.options, ...options };
           existing.node.setAttribute('aria-label', options.title);
@@ -292,6 +311,24 @@
           // Run on every navigation, not only the first load: an old Customer
           // 360 or another work screen can navigate inside this same iframe.
           removeLegacyUatBannerFromFrame(frame);
+          if (record.options.canonicalRecord) {
+            try {
+              const doc = frame.contentDocument;
+              const actual = new URL(frame.contentWindow.location.href);
+              if (actual.origin !== location.origin || actual.pathname.replace(/\/$/, '') !== record.options.recordPath) return;
+              // The authenticated record page is the authority for its name.
+              // Do not turn generic link text or an error page into its title.
+              const heading = doc?.querySelector('.customer-head h1');
+              const name = heading?.textContent.trim().replace(/\s+/g, ' ').slice(0, 140);
+              if (name) {
+                record.options.title = name;
+                record.node.setAttribute('aria-label', name);
+                record.node.querySelector('.t2m-os-window-title strong').textContent = name;
+                frame.title = name;
+                this.renderTaskbar(record.node.classList.contains('is-focused') ? record.options.id : undefined);
+              }
+            } catch (_) {}
+          }
         });
         body.appendChild(frame);
         const earlyReadyStarted = Date.now();
@@ -456,7 +493,7 @@
 
     renderTaskbar(activeId) {
       if (!taskbarItems) return;
-      taskbarItems.innerHTML = [...this.windows.entries()].map(([id, record]) => `<button type="button" class="t2m-os-taskbar-item ${record.minimized ? 'is-minimized' : ''} ${activeId === id ? 'is-active' : ''}" data-taskbar-window="${esc(id)}"><b>${esc(record.options.icon || '▣')}</b><span>${esc(record.options.title)}</span></button>`).join('');
+      taskbarItems.innerHTML = [...this.windows.entries()].map(([id, record]) => `<button type="button" class="t2m-os-taskbar-item ${record.minimized ? 'is-minimized' : ''} ${activeId === id ? 'is-active' : ''}" data-taskbar-window="${esc(id)}" title="${esc(record.options.title)}"><b>${esc(record.options.icon || '▣')}</b><span>${esc(record.options.title)}</span></button>`).join('');
     }
   }
 
@@ -532,16 +569,35 @@
       '/backoffice': ['Administration', '⚙'],
       '/library': ['Library', 'L']
     };
+    if (basePath && !path.startsWith(basePath + '/')) return null;
     const relative = path.slice(basePath.length);
-    if (path !== basePath + relative || !Object.prototype.hasOwnProperty.call(routes, relative)) return null;
-    const [title, icon] = routes[relative];
     destination.searchParams.delete('panel');
     destination.pathname = path;
-    // Explicit and implicit default assignment views are identical. Keep
-    // distinct filtered lists and individual record/edit windows independent.
-    const keyDestination = new URL(destination.href);
-    if (relative === '/clients/assignment-centre' && keyDestination.searchParams.get('view') === 'unassigned') keyDestination.searchParams.delete('view');
-    const key = relative === '/approvals' ? path : path + keyDestination.search + destination.hash;
+    // Use the same identity for a record opened by search, an account list,
+    // a linked line or a return link. Separate record TYPES never collide.
+    const recordRoutes = [
+      [/^\/customers\/([1-9]\d*)\/360$/, 'customer', 'Customer 360', 'C'],
+      [/^\/fixed\/accounts\/([1-9]\d*)$/, 'fixed', 'Fixed Customer 360', 'T'],
+      [/^\/mobile-base\/([1-9]\d*)$/, 'mobile-source', 'Mobile Source Record', 'C'],
+      [/^\/master-register\/customer\/([^/]+)$/, 'master-account', 'Master Account', 'C'],
+      [/^\/master-register\/service\/([^/]+)$/, 'master-service', 'Master Service', 'C']
+    ];
+    for (const [pattern, kind, label, icon] of recordRoutes) {
+      const match = relative.match(pattern);
+      if (!match) continue;
+      let recordKey;
+      try { recordKey = decodeURIComponent(match[1]); } catch (_) { return null; }
+      if (!recordKey || recordKey.length > 180 || /[\/\\\u0000-\u001f]/.test(recordKey)) return null;
+      return { id: kind + ':' + recordKey, appKey: 'customer', title: label + ' · ' + recordKey,
+        icon, subtitle: label, url: destination.href, width: 1120, height: 700,
+        canonicalRoute: true, canonicalRecord: true, recordPath: path };
+    }
+    if (!Object.prototype.hasOwnProperty.call(routes, relative)) return null;
+    const [title, icon] = routes[relative];
+    // Assignment and approval views are tabs within the same business function.
+    // Preserve the actual query for navigation, but never duplicate their window.
+    const singleWindow = ['/approvals','/clients/assignment-centre'].includes(relative);
+    const key = singleWindow ? path : path + destination.search + destination.hash;
     return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };
   }
@@ -557,6 +613,30 @@
       if (!record.minimized) windows.minimize(id);
     }
     document.querySelector('.t2m-simple-nav [data-home-today]')?.focus();
+    return true;
+  }
+
+  // Only the verified, successfully saved Details form may retire its own
+  // completed edit window. Other open edits, records and drafts are untouched.
+  function completeCustomerDetails(source) {
+    if (!config.isLive && !config.isStaging) return false;
+    const completed = [...windows.windows.values()].find(record => record.node.querySelector('iframe')?.contentWindow === source);
+    if (!completed?.options.url) return false;
+    let original, actual;
+    try {
+      original = new URL(panelUrl(completed.options.url));
+      actual = new URL(source.location.href);
+    } catch (_) { return false; }
+    if (original.origin !== location.origin || actual.origin !== location.origin) return false;
+    const match = original.pathname.match(/\/customers\/([1-9]\d*)\/details\/?$/);
+    if (!match || original.pathname !== basePath + '/customers/' + match[1] + '/details' ||
+        actual.pathname.replace(/\/$/, '') !== basePath + '/customers/' + match[1] + '/360' ||
+        actual.searchParams.get('details_saved') !== '1') return false;
+    const options = canonicalRouteOptions(actual.href);
+    if (!options?.canonicalRecord) return false;
+    const target = windows.open(options);
+    if (!target || target === completed) return false;
+    windows.close(completed.options.id);
     return true;
   }
 
@@ -620,7 +700,12 @@
     } catch (_) {
       return toast('Customer link unavailable', 'This customer must open on crm.tk2m.co.za. Refresh the page and search again.');
     }
-    windows.open({ id: `${fixed ? 'fixed' : 'customer'}:${row.id}`, appKey: 'customer', title: row.client_name || 'Customer', icon: fixed ? 'T' : 'C', subtitle: [row.account_number, row.cell_number].filter(Boolean).join(' · ') || 'Customer record', url: destination, width: 1120, height: 700 });
+    const canonical = canonicalRouteOptions(destination);
+    const title = row.client_name || canonical?.title || 'Customer';
+    const subtitle = [row.account_number, row.cell_number].filter(Boolean).join(' · ') || canonical?.subtitle || 'Customer record';
+    windows.open(canonical?.canonicalRecord
+      ? { ...canonical, title, subtitle }
+      : { id: `${fixed ? 'fixed' : 'customer'}:${row.id}`, appKey: 'customer', title, icon: fixed ? 'T' : 'C', subtitle, url: destination, width: 1120, height: 700 });
     searchInput.value = ''; closeSearch();
   }
   async function search(query) {
@@ -649,7 +734,19 @@
   }
   setInterval(refresh, 15000);
   window.Talk2MeOS = {
-    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, refresh, sidebarState,
+    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, completeCustomerDetails, refresh, sidebarState,
     setExternalWindowCount(count) { sidebarState.updateWindowCounts({ external: count }); }
   };
+  // Approved old bookmarks and new-tab links return to the official OS,
+  // not to a second standalone CRM layout. Only audited destinations open.
+  if (config.isLive && location.pathname === basePath + '/workspace') {
+    const entry = new URL(location.href);
+    const target = entry.searchParams.get('open');
+    if (target) {
+      entry.searchParams.delete('open');
+      history.replaceState(history.state, '', entry.pathname + entry.search + entry.hash);
+      const options = canonicalRouteOptions(target);
+      if (options) windows.open(options);
+    }
+  }
 })();
