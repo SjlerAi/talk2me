@@ -358,8 +358,8 @@ async function run(){
     assert.match((await invoke(reassign,{id:40,user:reviewer,body:assignmentBody})).redirect,/assignment_error=/);
     await fixture.execute("UPDATE tk2m_upgrade_worklist_items SET status='declined' WHERE id=90");
     const originalLines=(await fixture.query('SELECT * FROM clients WHERE id IN (40,41) ORDER BY id'))[0];
-    const changed=await invoke(reassign,{id:40,user:reviewer,body:assignmentBody});
-    assert.match(changed.redirect,/reassigned=1/);
+    const reassignment=await invoke(reassign,{id:40,user:reviewer,body:assignmentBody});
+    assert.match(reassignment.redirect,/reassigned=1/);
     assert.deepEqual((await fixture.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN (40,41) ORDER BY client_id'))[0].map(r=>[Number(r.client_id),Number(r.assigned_staff_id)]),[[40,3],[41,3]]);
     assert.deepEqual((await fixture.query('SELECT * FROM clients WHERE id IN (40,41) ORDER BY id'))[0],originalLines);
     assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=40'))[0][0].assigned_staff_id),3);
