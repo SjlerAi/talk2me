@@ -31,19 +31,35 @@ function exercise(options,body){
  const receipt=()=>read(ops+'/last-verified-release').trim();
  const meta=()=>JSON.parse(read(app+'/.talk2me-release.json'));
  const modes=()=>[fs.statSync(app+'/server.js').mode&511,fs.statSync(app+'/node_modules').mode&511];
+ const firstFile='041_fixture_additive.sql',firstSql='CREATE TABLE fixture_new (id INT PRIMARY KEY);\n';
+ const secondFile='042_fixture_next.sql',secondSql='ALTER TABLE fixture_new ADD COLUMN revision INT NOT NULL DEFAULT 0;\n';
+ const descriptor=(file,sql)=>({id:file.slice(0,-4),file:'migrations/'+file,sha256:sha256(sql),
+  before:[{sql:'SELECT 1;',sha256:sha256('1\n')}],after:[{sql:'SELECT 1;',sha256:sha256('1\n')}],
+  preserve:['SELECT id FROM fixture_new ORDER BY id;'],triggers:[]});
+ const initialPlan={version:1,engine:'MariaDB',baseline:[
+  {file:'039_account_intelligence.sql',sha256:'bdc61b1de332999927e60f34d9f3da8b538be0e947f0a088567c7e6b1e35e779'},
+  {file:'040_account_intelligence_identity_decisions.sql',sha256:'5e09f62e8026f03301bb6efcfe4a5cf54152ea9a8798457699a6177520d860f6'}],
+  migrations:[descriptor(firstFile,firstSql)]};
+ const file=options.priorPlan?secondFile:firstFile,contents=options.priorPlan?secondSql:firstSql;
+ const candidatePlan=JSON.parse(JSON.stringify(initialPlan));
+ if(options.priorPlan)candidatePlan.migrations.push(descriptor(file,contents));
+ if(options.changedHistory)candidatePlan.migrations[0].preserve=['SELECT 2;'];
+ const planBytes=JSON.stringify(candidatePlan);
  git('init','-b',oldBranch);git('config','user.name','TK2M QA');git('config','user.email','qa@invalid.example');
  write(src+'/.gitignore','node_modules/\ntmp/\n');
  write(src+'/server.js','// baseline\n');
  write(src+'/package.json',JSON.stringify({name:'tk2m-fixture',version:'1.0.0'}));
  write(src+'/package-lock.json',JSON.stringify({name:'tk2m-fixture',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'tk2m-fixture',version:'1.0.0'}}}));
  for(const name of ['039_account_intelligence.sql','040_account_intelligence_identity_decisions.sql'])write(src+'/migrations/'+name,fs.readFileSync(path.join(__dirname,'..','migrations',name)));
+ if(options.priorPlan){write(src+'/migrations/'+firstFile,firstSql);write(src+'/migrations/plan.json',JSON.stringify(initialPlan));}
  write(src+'/scripts/migrate.js',[
   "const fs=require('node:fs'),p=process.env.QA_STATE;",
   "const s=JSON.parse(fs.readFileSync(p,'utf8'));",
   "s.migrationCalls=(s.migrationCalls||0)+1;fs.writeFileSync(p,JSON.stringify(s));",
   "if(s.failMigration)process.exit(1);",
-  "const a=process.argv.slice(2);if(a.length!==2||!a[0].startsWith('--only=041_')||!/^--sha256=[a-f0-9]{64}$/.test(a[1]))process.exit(2);",
-  "console.log('TK2M_EXACT_MIGRATION '+JSON.stringify({status:'applied',migration:a[0].slice(7),checksum:a[1].slice(9)}));"
+  "const a=process.argv.slice(2);if(a.length!==6||!/^--only=04[12]_/.test(a[0])||!/^--sha256=[a-f0-9]{64}$/.test(a[1])||!/^--plan-sha256=[a-f0-9]{64}$/.test(a[2]))process.exit(2);",
+  "const j=JSON.parse(fs.readFileSync(process.cwd()+'/../journal.json','utf8')),m=j.plan.migration;if(a[3]!=='--request='+j.request||a[4]!=='--control-commit='+j.plan.controlCommit||a[5]!=='--release-sha='+j.sha||a[2]!=='--plan-sha256='+m.plan_sha256||j.recovery.migration.descriptorSha256!==m.descriptorSha256)process.exit(2);",
+  "console.log('TK2M_EXACT_MIGRATION '+JSON.stringify({status:'applied',migration:a[0].slice(7),checksum:a[1].slice(9),planSha256:a[2].slice(14),descriptorSha256:m.descriptorSha256}));"
  ].join('\n'));
  // This module is a fake read-only DB adapter for testing the exact adoption
  // query flow. Existing CI separately tests actual MariaDB migration/recovery.
@@ -61,8 +77,7 @@ function exercise(options,body){
  write(src+'/server.js','// candidate\n');
  write(src+'/new-feature.js','// new feature\n');
  if(options.dependencies)write(src+'/package-lock.json',JSON.stringify({name:'tk2m-fixture',version:'1.0.1',lockfileVersion:3,packages:{'':{name:'tk2m-fixture',version:'1.0.1'}}}));
- const file='041_fixture_additive.sql',contents='CREATE TABLE fixture_new (id INT PRIMARY KEY);\n';
- if(options.migration)write(src+'/migrations/'+file,contents);
+ if(options.migration){write(src+'/migrations/'+file,contents);write(src+'/migrations/plan.json',planBytes);}
  if(options.historical)write(src+'/migrations/039_account_intelligence.sql','-- historical alteration must be refused\n');
  git('add','.');git('commit','-m','candidate');const next=git('rev-parse','HEAD');
  const reportedOldBranch=options.integrationAdopt?'prep/crm-tk2m-subdomain-20261027':oldBranch;
@@ -100,7 +115,7 @@ function exercise(options,body){
  const man={schema:2,route:options.adopt?'none':options.manual?'manual':'automatic',environment:'tk2m-production',production_cutover:true,action:options.adopt?'hold':'deploy',owner_approved:options.adopt?false:!options.unapproved,
   request_id:request,release_sha:options.adopt?old:next,release_branch:options.adopt?reportedOldBranch:newBranch,expected_previous_sha:old};
  if(options.adopt)man.adoption={kind:'verified-manual-release',owner_approved:true,previous_receipt_sha:'a'.repeat(40)};
- if(options.migration&&!options.noMigrationApproval)man.migration={file,sha256:options.wrongMigrationSha?'b'.repeat(64):sha256(contents),owner_approved:true};
+ if(options.migration&&!options.noMigrationApproval)man.migration={file,sha256:options.wrongMigrationSha?'b'.repeat(64):sha256(contents),owner_approved:true,...(options.missingPlanSha?{}:{plan_sha256:options.wrongPlanSha?'c'.repeat(64):sha256(planBytes)})};
  git('checkout','-b',controlBranch,old);
  write(src+'/deploy/tk2m-crm-live-control.json',JSON.stringify(man));git('add','.');git('commit','-m','control');
  exec('git',['clone','--no-local','--branch',controlBranch,src,control]);
@@ -123,19 +138,29 @@ function exercise(options,body){
  // The driver integration test substitutes a synthetic recovery adapter. The
  // actual pinned helper is independently exercised against the CI MariaDB.
  const recoveryHelper=ops+'/tk2m-recovery-rehearsal-v2.py';
+ const planHelper=ops+'/tk2m_migration_plan.py';
+ write(planHelper,fs.readFileSync(path.join(__dirname,'tk2m_migration_plan.py')),0o700);
+ if(options.changedPlanHelper)fs.appendFileSync(planHelper,'\n# unreviewed change\n');
  write(ops+'/recovery-db.cnf','# synthetic only\n');
  write(recoveryHelper,[
   'import argparse,json,os,sys,hashlib',
   'p=argparse.ArgumentParser()',
-  'for n in ("request","release","backup","backup-sha256","size","migration-file","migration-sha"): p.add_argument("--"+n)',
+  'for n in ("request","release","backup","backup-sha256","size","migration-file","migration-sha","prior-plan-sha","plan-sha"): p.add_argument("--"+n)',
   'a=p.parse_args(); s=json.load(open(os.environ["QA_STATE"]))',
   'if s.get("recoveryFails"): sys.exit(1)',
-  'm=None if not a.migration_file else {"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied"}',
-  'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery_261209","tableCount":5,"viewCount":8,"viewsVerified":True,"rowCountsVerified":True,"cleaned":True,"migration":m}',
+  'm=None',
+  'if a.migration_file:',
+  ' j=json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(a.migration_file))),"journal.json")))',
+  ' p=j["plan"]["migration"]',
+  ' m={"file":os.path.basename(a.migration_file),"sha256":a.migration_sha,"status":"applied","planSha256":a.plan_sha,"descriptorSha256":p["descriptorSha256"],"preservationSha256":["a"*64],"beforeSchemaSha256":{},"afterSchemaSha256":{"fixture_new":"b"*64},"newTables":["fixture_new"]}',
+  'v={"request":a.request,"release":a.release,"backup":a.backup,"sha256":a.backup_sha256,"size":int(a.size),"source":"talk_crm_stage","recovery":"talk_crm_recovery_261209","tableCount":5,"viewCount":8,"viewsVerified":True,"rowCountsVerified":True,"cleaned":True,"triggersVerified":True,"triggerCount":0,"priorPlanSha256":a.prior_plan_sha,"migration":m}',
   'fault=s.get("recoveryFault")',
   'if fault=="digest": v["sha256"]="f"*64',
   'if fault=="unclean": v["cleaned"]=False',
   'if fault=="migration": v["migration"]=None',
+  'if fault=="plan": v["migration"]["planSha256"]="f"*64',
+  'if fault=="trigger": v["triggersVerified"]=False',
+  'if fault=="prior-plan": v["priorPlanSha256"]="f"*64',
   'if fault=="target": v["recovery"]="talk_crm_stage"',
   'if fault=="changed-backup": open(os.path.join(os.environ["QA_ROOT"],"crm-live","backups",a.backup),"ab").write(b"synthetic")',
   'print("TK2M_RECOVERY_REHEARSAL_PASS "+json.dumps(v))'
@@ -228,6 +253,9 @@ try{
   ['historical migration change refused',{historical:true}],
   ['missing migration approval refused',{migration:true,noMigrationApproval:true}],
   ['wrong migration digest refused',{migration:true,wrongMigrationSha:true}],
+  ['missing reviewed plan digest refused',{migration:true,missingPlanSha:true}],
+  ['wrong reviewed plan digest refused',{migration:true,wrongPlanSha:true}],
+  ['changed historical descriptor refused',{migration:true,priorPlan:true,changedHistory:true}],
   ['unapproved release refused',{unapproved:true}]
  ])scenario(label,opts,f=>{f.no('dry-run');assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt)});
  for(const opts of [{failBackup:true},{corruptBackup:true}])scenario('backup failure prevents source activation',opts,f=>{
@@ -259,6 +287,15 @@ try{
   assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.head(),f.old);
  });
  scenario('adoption schema proof missing, no receipt write',{adopt:true,badSchema:true},f=>{f.no('adopt');assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW')});
+ scenario('existing reviewed plan and later migration through actual paired automatic route',{migration:true,priorPlan:true},f=>{
+  const r=f.runPoller();assert.equal(r.status,0,r.output);assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');
+  assert.equal(f.getState().migrationCalls,1);assert.equal(f.journal().migrationReceipt.migration,'042_fixture_next.sql');
+  assert.equal(f.journal().recovery.priorPlanSha256.length,64);
+ });
+ scenario('code-only release preserves and verifies previously applied plan',{priorPlan:true},f=>{
+  const r=f.runPoller();assert.equal(r.status,0,r.output);assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');
+  assert.equal(f.getState().migrationCalls,0);assert.equal(f.journal().recovery.priorPlanSha256.length,64);
+ });
  scenario('actual poller and paired driver full release, restart, finalize and replay',{dependencies:true,migration:true},f=>{
   const r=f.runPoller();assert.equal(r.status,0,r.output);assert.match(r.output,/TK2M_PRODUCTION_DEPLOY_PROVEN/);
   assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.head(),f.next);assert.equal(f.getState().worker,f.next);
@@ -292,10 +329,10 @@ try{
   assert.equal(f.receipt(),f.priorReceipt);assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');
   const again=f.runPoller();assert.equal(again.status,0,again.output);assert.match(again.output,/HOLD_ACK/);
  });
- for(const opts of [{noRecoveryHelper:true},{changedRecoveryHelper:true}])scenario('missing or changed recovery capability refuses before attempt',opts,f=>{
+ for(const opts of [{noRecoveryHelper:true},{changedRecoveryHelper:true},{changedPlanHelper:true}])scenario('missing or changed recovery capability refuses before attempt',opts,f=>{
   f.no('dry-run');assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.getState().migrationCalls,0);
  });
- for(const recoveryFault of ['digest','unclean','target','migration','changed-backup'])scenario('invalid isolated recovery receipt prevents mutation: '+recoveryFault,{migration:true},f=>{
+ for(const recoveryFault of ['digest','unclean','target','migration','plan','trigger','prior-plan','changed-backup'])scenario('invalid isolated recovery receipt prevents mutation: '+recoveryFault,{migration:true},f=>{
   f.setState({...f.getState(),recoveryFault});f.ok('dry-run');f.no('run');
   assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt);
   assert.equal(f.journal().sourceStarted,undefined);assert.match(f.no('rollback'),/recovery attempt unresolved/);f.no('run');
