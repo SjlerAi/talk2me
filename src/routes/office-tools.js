@@ -1,16 +1,21 @@
 'use strict';
 const express=require('express'),crypto=require('node:crypto');
-const router=express.Router();
-const files=require('../services/office-artifacts'),mail=require('../services/office-mail'),inbox=require('../services/office-inbox');
+const officeFiles=require('../services/office-artifacts'),mail=require('../services/office-mail'),inbox=require('../services/office-inbox');
+const delegation=require('../middleware/tk2m-staff-delegation');
 const location='/backoffice/office-tools';
 const live=()=>process.env.CRM_LIVE_MODE==='true'&&process.env.APP_URL==='https://crm.tk2m.co.za';
+function createRouter({isLive=live,files=officeFiles}={}){
+const router=express.Router();
 function manager(req,res,next){
- if(!live())return res.status(404).end();
+ if(!isLive())return res.status(404).end();
  const user=req.session?.user;
  if(!user)return res.redirect('/login');
  if(!['owner','manager'].includes(String(user.role||'')))return res.status(403).type('text/plain').send('Management permission required');
  next();
 }
+const inherited=req=>['owner','manager'].includes(String(req.session?.user?.role||''));
+const grant=delegation.guard('office.documents',['owner','manager'],manager);
+function documentsAccess(req,res,next){if(!isLive())return res.status(404).end();return grant(req,res,next);}
 function token(req){
  if(!req.session.tk2mOfficeCsrf)req.session.tk2mOfficeCsrf=crypto.randomBytes(32).toString('hex');
  return req.session.tk2mOfficeCsrf;
@@ -25,18 +30,18 @@ function checkForm(req,res,next){
 const ownerMail=(user)=>mail.allowed(user);
 const b4sOwner=(user)=>ownerMail(user)?.id===9;
 const notice=(req,text)=>{req.session.tk2mOfficeNotice=String(text||'').slice(0,280)};
-router.get(location,manager,async(req,res,next)=>{
+router.get(location,documentsAccess,async(req,res,next)=>{
  try{
   const user=req.session.user;
-  const sender=ownerMail(user);
+  const sender=inherited(req)?ownerMail(user):null;
   const [documents,emails,smtp,inboxStatus]=await Promise.all([
    files.list(user.id),
    sender?mail.recent(user):Promise.resolve([]),
    sender?mail.verify(user):Promise.resolve({ready:false,reason:'Email is restricted to approved CRM owners'}),
-   b4sOwner(user)?inbox.status(user):Promise.resolve(null)
+   inherited(req)&&b4sOwner(user)?inbox.status(user):Promise.resolve(null)
   ]);
   let inboxList=null;
-  if(b4sOwner(user)&&inboxStatus?.connected&&req.query.inbox==='1'){
+  if(inherited(req)&&b4sOwner(user)&&inboxStatus?.connected&&req.query.inbox==='1'){
     try{inboxList=await inbox.list(user);}catch(e){inboxList={error:'Inbox temporarily unavailable. Try again.'};}
   }
   const pending=req.session.officePendingEmail&&Number(req.session.officePendingEmail.expires)>Date.now()
@@ -46,10 +51,10 @@ router.get(location,manager,async(req,res,next)=>{
   delete req.session.tk2mOfficeNotice;
   res.set('Cache-Control','private, no-store');
   res.render('office-tools',{title:'Office Email & Documents',officeCsrf:token(req),documents,emails,smtp,
-   emailAllowed:Boolean(sender),senderIdentity:sender,inboxStatus,inboxList,pending,message});
+   documentsOnly:!inherited(req),emailAllowed:Boolean(sender),senderIdentity:sender,inboxStatus,inboxList,pending:sender?pending:null,message});
  }catch(e){next(e)}
 });
-router.post(location+'/document',manager,checkForm,express.urlencoded({extended:false}),async(req,res,next)=>{
+router.post(location+'/document',documentsAccess,checkForm,express.urlencoded({extended:false}),async(req,res,next)=>{
  try{
   const format=String(req.body?.format||'');
   const title=String(req.body?.title||'');
@@ -57,10 +62,11 @@ router.post(location+'/document',manager,checkForm,express.urlencoded({extended:
   const rows=format==='xlsx'
    ?body.replace(/\r/g,'').split('\n').filter(x=>x.trim()).slice(0,250).map(x=>x.split('\t').slice(0,15))
    :[];
-  const doc=await files.create({staffId:req.session.user.id,source:'backoffice',format,title,body,rows});
+  const authorize=inherited(req)?null:conn=>delegation.inTransaction(req,res,conn,'office.documents');
+  const doc=await files.create({staffId:req.session.user.id,source:'backoffice',format,title,body,rows,authorize});
   notice(req,'Created '+doc.filename+'. Select Download in your document list.');
   res.redirect(303,location);
- }catch(e){notice(req,'Document not created: '+String(e.message||'Error').slice(0,150));res.redirect(303,location)}
+ }catch(e){if(e.status===403)return res.status(403).type('text/plain').send('Document responsibility was withdrawn.');notice(req,'Document not created: '+String(e.message||'Error').slice(0,150));res.redirect(303,location)}
 });
 router.post(location+'/email/prepare',manager,checkForm,async(req,res,next)=>{
  try{
@@ -98,7 +104,7 @@ router.post(location+'/email/confirm',manager,checkForm,async(req,res,next)=>{
   res.redirect(303,location);
  }catch(e){notice(req,'Sending stopped: '+String(e.message||'Unknown').slice(0,145));res.redirect(303,location)}
 });
-router.get('/api/office-files/:id',manager,async(req,res,next)=>{
+router.get('/api/office-files/:id',documentsAccess,async(req,res,next)=>{
  try{
   const doc=await files.find(req.session.user.id,req.params.id);
   if(!doc)return res.status(404).type('text/plain').send('Document not found');
@@ -150,4 +156,6 @@ router.post(location+'/inbox/:uid/mark-read',manager,checkForm,async(req,res)=>{
  }catch(e){notice(req,'Could not change mailbox status');}
  res.redirect(303,location+'?inbox=1');
 });
-module.exports=router;
+return router;
+}
+module.exports=createRouter();module.exports.createRouter=createRouter;

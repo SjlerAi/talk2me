@@ -81,3 +81,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Team task coordination
 
 `tasks.coordinate` is independent of task completion review and private communications. It provides a focused view of ordinary active team tasks, with explicit reason for priority/deadline changes or cancellation. No reassignment, staff impersonation, false read/progress/completion, attachments, ownership claim decisions or upgrade worklist changes. Fresh locked exact grant, original-row revision and CSRF protect transactional task, notification, comment and actual-actor audit writes. Owner/Manager/Admin inherit the new narrowly scoped coordination screen; previous management actions remain unchanged.
+
+## Office documents
+
+`office.documents` grants only private Word/Excel generation, listing and own-file download through the established Office screen. The exact live-environment guard remains; owner mailbox, email and inbox routes retain their previous management and identity restrictions. The private artifact store rechecks the grant inside the file-metadata/audit transaction, cleans failed writes, records actual staff ID and document hash, and preserves ownership. Actual browser tests use the same store in a private synthetic directory and isolated MariaDB (not the production root or mailbox).

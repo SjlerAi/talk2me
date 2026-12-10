@@ -5,7 +5,7 @@ const load=p=>fs.readFileSync(path.join(root,p),'utf8');
 const route=load('src/routes/office-tools.js'),bridge=load('src/routes/zippy-integration.js'),server=load('server.js');
 const gate=load('src/middleware/tk2m-staging-login.js'),menu=load('views/backoffice-home.ejs');
 assert.match(server,/require\('\.\/src\/routes\/office-tools'\)/);
-assert.match(route,/router\.get\(location,manager/);
+assert.match(route,/router\.get\(location,documentsAccess/);assert.match(route,/router\.post\(location\+'\/email\/confirm',manager/);assert.match(route,/router\.post\(location\+'\/inbox\/connect',manager/);assert.match(route,/delegation\.inTransaction\(req,res,conn,'office\.documents'\)/);
 assert.match(route,/checkForm/);assert.match(route,/officePendingEmail/);
 assert.match(route,/crypto\.timingSafeEqual/);
 assert.match(route,/mail\.send\(/);

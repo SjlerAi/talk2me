@@ -177,7 +177,7 @@ router.post('/tasks/notifications/read-all',requireAuth,async(req,res,next)=>{
 router.get('/tasks',requireAuth,async(req,res,next)=>{
   try {
     await ensureSchema();
-    const userId=Number(req.session.user.id),isManager=await canReviewTeam(req,res),canCoordinate=await delegation.has(req,res,coordinateCap,{log:false});
+    const userId=Number(req.session.user.id),isManager=await canReviewTeam(req,res),canCoordinate=delegation.enabled(res)&&await delegation.has(req,res,coordinateCap,{log:false});
     const allowed=['active','today','priority','progress','approval','sent','notifications','archive','all','coordinate'];
     let view=allowed.includes(String(req.query.view||''))?String(req.query.view):'active'; if(view==='all'&&!isManager)view='active';
     if(view==='coordinate'&&!canCoordinate)return res.sendStatus(403);
@@ -359,7 +359,7 @@ router.get('/tasks/:id/attachments/:fileId/download',requireAuth,async(req,res,n
 // Specific coordination action: never manufacture another employee's read,
  // start, completion or approval event, or touch worklist/ownership cases.
 router.post('/tasks/:id/coordinate',requireAuth,coordinateAccess,async(req,res,next)=>{
-  const taskId=idOf(req.params.id);if(!taskId)return res.sendStatus(404);
+  const taskId=idOf(req.params.id);if(!taskId||!delegation.enabled(res))return res.sendStatus(404);
   if(!coordSame(req.body?.task_coord_csrf,req.session.taskCoordCsrf))return res.sendStatus(403);
   const action=String(req.body?.coord_action||''),reason=text(req.body?.reason,2000),priority=String(req.body?.priority||'');
   if(!['reschedule','cancel'].includes(action)||!reason||action==='reschedule'&&!['normal','high','urgent'].includes(priority))return res.status(400).render('error',{title:'Task coordination',message:'Choose an action and enter the reason.'});
@@ -400,7 +400,7 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
     await ensureSchema();let task=await getTask(taskId);if(!task)return res.status(404).render('error',{title:'Not found',message:'Task or message could not be found.'});
     const userId=Number(req.session.user.id),isManager=management(req.session.user),assignee=same(task.assigned_to,userId),creator=same(task.created_by,userId);
     const teamReview=!isManager&&!assignee&&!creator&&task.type==='task'&&await canReviewTeam(req,res);
-    const canCoordinate=await delegation.has(req,res,coordinateCap,{log:false})&&await isOrdinaryCoordination(db,task,userId);
+    const canCoordinate=delegation.enabled(res)&&await delegation.has(req,res,coordinateCap,{log:false})&&await isOrdinaryCoordination(db,task,userId);
     const coordinationOnly=!isManager&&!assignee&&!creator&&canCoordinate&&!teamReview;
     if(!isManager&&!assignee&&!creator&&!teamReview&&!coordinationOnly)return res.status(403).render('error',{title:'Access denied',message:'This item was not sent by you or assigned to you.'});
     if(teamReview||coordinationOnly)res.set('Cache-Control','private, no-store');
