@@ -1,12 +1,18 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-hold-db-engine-20261210-01",
-  "release_branch": "release/tk2m-v41-db-engine-20261210",
-  "release_sha": "b1c285556ea95bd542d468c4be15ad0dc9fe966f",
+  "request_id": "tk2m-pr383-041-20261210-01",
+  "release_branch": "release/tk2m-pr383-041-20261210",
+  "release_sha": "abfa6a28f7177eefb57bf77b9cbf81f8a5d21a06",
   "expected_previous_sha": "b1c285556ea95bd542d468c4be15ad0dc9fe966f",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true,
+  "migration": {
+    "file": "041_staff_delegations.sql",
+    "sha256": "2233940c33486ad99842b473133e7b7ef1356d01fc8e36ad6f4d23589be0aab8",
+    "plan_sha256": "b2e6068420dd95f2fd355e4c6fc77e316b7e44062de40e38ed8b3135968b26b9",
+    "owner_approved": true
+  }
 }
