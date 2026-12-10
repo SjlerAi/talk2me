@@ -77,3 +77,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ### Grouped upgrade reporting and exception hardening
 
 `upgrades.grouped_report` provides the existing grouped-account report and review CSV without correction, account creation or master-register navigation. Owner/Manager baseline is unchanged. Delegated import correction and review revalidate unresolved evidence in the existing locked transaction; the queue suppresses a user's own corrected rows for independent review, and search follows the per-row review entitlement.
+
+## Team task coordination
+
+`tasks.coordinate` is independent of task completion review and private communications. It provides a focused view of ordinary active team tasks, with explicit reason for priority/deadline changes or cancellation. No reassignment, staff impersonation, false read/progress/completion, attachments, ownership claim decisions or upgrade worklist changes. Fresh locked exact grant, original-row revision and CSRF protect transactional task, notification, comment and actual-actor audit writes. Owner/Manager/Admin inherit the new narrowly scoped coordination screen; previous management actions remain unchanged.

@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'tasks.coordinate',label:'Team Task Coordination — adjust deadlines and priority, or cancel ordinary active staff tasks with a reason (no private messages, owner tasks or contract outcomes)',group:'Staff & team work',path:'/tasks?view=coordinate',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'upgrades.grouped_report',label:'Grouped Upgrade Accounts — view account groups, telephone lines and review CSV (no corrections or customer creation)',group:'Upgrades',path:'/grouped-upgrade-accounts',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.correct',label:'Monthly Import — correct and recheck unresolved staging rows (no approvals or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.review',label:'Monthly Import — resolve pending match conflicts or defer/reject other staff’s staging records (no fixed creation approval or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
@@ -38,7 +39,7 @@ const PROTECTED = Object.freeze([
 ]);
 const PENDING = Object.freeze([
   'Protected account identity corrections and additional customer workflows','Optional Excel delivery',
-  'Merge Planner proposal storage and independent approval','Monthly import protected fixed creation approval, legacy individual decisions, finalisation and retry','Other task administration',
+  'Merge Planner proposal storage and independent approval','Monthly import protected fixed creation approval, legacy individual decisions, finalisation and retry','Protected task/assignment workflows',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));

@@ -1,5 +1,5 @@
 <% const delegatedReviewer=typeof teamReview!=='undefined'&&teamReview; %>
-<% const managerView = canApprove ? 'approval' : (archived ? 'archive' : 'active'); const upgradeWork=typeof upgradeWorklistId!=='undefined'&&upgradeWorklistId; %>
+<% const managerView = typeof coordinateOnly!=='undefined'&&coordinateOnly?'coordinate':(canApprove ? 'approval' : (archived ? 'archive' : 'active')); const upgradeWork=typeof upgradeWorklistId!=='undefined'&&upgradeWorklistId; %>
 <% const managerUrl = `${basePath}/tasks?view=${managerView}${panelMode?'&panel=1':''}`; %>
 <section class="hero-row task-work-detail-hero">
   <div>
@@ -40,4 +40,14 @@
     <% } else { %><p>You can follow the progress and add an update below. The assigned staff member controls the work status.</p><a class="btn" href="<%= managerUrl %>">Back to Tasks & Messages</a><% } %>
   </div>
 </section>
+<% if(typeof canCoordinate!=='undefined'&&canCoordinate){ %>
+<section class="panel"><h2>Team Task Coordination</h2><p>Adjust this ordinary task without changing its recipient, read status or work completion. Cancellation preserves all history. Give a reason for either action.</p>
+<form method="post" action="<%= basePath %>/tasks/<%= task.id %>/coordinate<%= panelMode?'?panel=1':'' %>" class="form-grid">
+<input type="hidden" name="task_coord_csrf" value="<%= coordCsrf %>"><input type="hidden" name="task_coord_revision" value="<%= coordRevision %>">
+<% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
+<label>Priority<select name="priority"><% ['normal','high','urgent'].forEach(p=>{ %><option value="<%= p %>" <%= task.priority===p?'selected':'' %>><%= p %></option><% }) %></select></label>
+<label>Deadline (South African time)<input name="due_at" type="datetime-local" value="<%= coordDeadline %>"></label>
+<label>Reason<textarea name="reason" required maxlength="2000" rows="3"></textarea></label>
+<div><button class="btn primary" name="coord_action" value="reschedule">Save priority and deadline</button> <button class="btn danger" name="coord_action" value="cancel" type="submit" onclick="return confirm('Cancel this task and retain its history?')">Cancel task</button></div>
+</form></section><% } %>
 <section class="panel"><h2>History and Updates</h2><% if(!archived&&!delegatedReviewer){ %><form method="post" action="<%= basePath %>/tasks/<%= task.id %>/comments<%= panelMode?'?panel=1':'' %>" class="inline-comment"><input type="hidden" name="return_view" value="<%= managerView %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><textarea name="comment" rows="3" placeholder="Add a progress note or reply..."></textarea><button class="btn">Add Update & Return</button></form><% } %><div class="task-history"><% comments.forEach(c=>{ %><article class="comment"><strong><%= c.full_name %></strong><small><%= new Date(c.created_at).toLocaleString('en-ZA') %></small><p><%= c.comment %></p></article><% }) %><% if(!comments.length){ %><p class="muted">No updates recorded yet.</p><% } %></div></section>
