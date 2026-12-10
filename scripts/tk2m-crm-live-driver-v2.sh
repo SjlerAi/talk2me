@@ -379,7 +379,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='d7b7865e8859c6a45916507ec4b4958004fb6fe9';
+const RECOVERY_HELPER_BLOB='ae645237e89f5533e027422347e3f9fae0454ec9';
 const PLAN_HELPER_BLOB='3dff98a816e7290bfeb179fb116e9847a74f6a1a';
 function planCapability(){
  const helper=path.join(OPS,'tk2m_migration_plan.py'),s=regular(helper);
