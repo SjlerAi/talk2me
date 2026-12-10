@@ -2,7 +2,7 @@
 // Redirect only audited HTML read routes. APIs, downloads, POSTs, unauthenticated
 // requests and unrelated environments retain their existing behavior.
 // Authorization is still enforced by the original destination route.
-const EXACT = new Set(['/backoffice/clients','/clients/assignment-centre','/master-register','/approvals','/backoffice','/command-centre','/upgrade-centre','/library','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/backoffice/staff/new','/backoffice/contact-lists']);
+const EXACT = new Set(['/backoffice/clients','/clients/assignment-centre','/master-register','/approvals','/backoffice','/command-centre','/upgrade-centre','/library','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/backoffice/staff/new','/backoffice/contact-lists','/my-responsibilities','/upgrade-worklists']);
 const RECORD = /^\/(?:customers\/[1-9]\d*\/360|fixed\/accounts\/[1-9]\d*|mobile-base\/[1-9]\d*|master-register\/(?:customer|service)\/[^/]+|backoffice\/staff\/[1-9]\d*)$/;
 function entryTarget(originalUrl, basePath='') {
   if(typeof originalUrl!=='string' || !originalUrl.startsWith('/') || originalUrl.startsWith('//') || originalUrl.includes('\\')) return null;
