@@ -13,6 +13,7 @@ const owner={id:1,role:'owner',full_name:'Synthetic Owner'};
 const manager={id:2,role:'manager',full_name:'Synthetic Manager'};
 const staff={id:3,role:'staff',full_name:'Synthetic Staff'};
 const admin={id:6,role:'admin',full_name:'Synthetic Admin'};
+const reviewer={id:8,role:'staff',full_name:'Synthetic Delegated Reviewer'};
 const token='a'.repeat(64);
 const claimant={id:4,role:'staff',full_name:'Synthetic Claimant'};
 const old={id:5,role:'staff',full_name:'Synthetic Current Staff'};
@@ -26,7 +27,7 @@ function route(router,method,pattern){
 async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const reply={status:200};
   const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
-  const res={locals:{basePath:''},status(n){reply.status=n;return this;},
+  const res={locals:{basePath:'',isLive:true},set(){return this;},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
     redirect(url){reply.status=302;reply.redirect=url;return this;},
     sendStatus(n){reply.status=n;return this;},
@@ -80,6 +81,8 @@ async function run(){
       INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(1,'QA-ONE',5,1,1),(2,'QA-ONE',5,1,1),(3,'QA-TWO',5,1,1);
       INSERT INTO fixed_accounts(id,account_number,linked_mobile_account_number,assigned_staff_id) VALUES(1,'QA-ONE','QA-ONE',5),(2,'QA-TWO','QA-TWO',5);
     `);
+    await fixture.query("INSERT INTO staff_users VALUES(8,'Synthetic Delegated Reviewer','staff',1); ALTER TABLE staff_users ADD COLUMN deleted_at DATETIME NULL");
+    await fixture.query(sqlFile('migrations/041_staff_delegations.sql'));
     await fixture.query(sqlFile('migrations/014_staff_tasks_notifications.sql'));
     const audit=sqlFile('migrations/019_v3_approvals_permissions_audit.sql');
     await fixture.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
@@ -193,6 +196,45 @@ async function run(){
     const [[freshRow]]=await fixture.execute('SELECT proposed_data_json FROM data_change_requests WHERE id=?',[fresh.conflictId]);
     assert.equal(JSON.parse(freshRow.proposed_data_json).new_dispute_reason,'New verified information');
     console.log('TK2M_MANAGEMENT_OWNERSHIP_BATCH_REAL_MARIADB_PASS');
+    const delegation=require('../src/services/tk2m-staff-delegations');
+    const cap='ownership.resolve',setGrant=async (person,on)=>{
+      const p=await delegation.panel(db,owner,person.id);assert.equal(p.available,true);
+      await delegation.save(db,owner,person.id,{role:person.role,revision:p.revision,selected:on?[cap]:[]});
+    };
+    assert.equal((await invoke(get,{user:reviewer,query:{tab:'client_claims'}})).status,403);
+    assert.equal((await invoke(bulk,{user:reviewer,body:selection([fresh.conflictId],5)})).status,403);
+    await setGrant(reviewer,true);await setGrant(admin,true);await setGrant(staff,true);
+    const [[grant]]=await fixture.execute('SELECT granted_role,ends_on FROM tk2m_staff_delegations WHERE staff_id=? AND capability=?',[reviewer.id,cap]);
+    assert.equal(grant.granted_role,'staff');assert.equal(grant.ends_on,null);
+    for(const actor of [reviewer,admin]){
+      const scoped=await invoke(get,{user:actor,query:{tab:'client_claims'}});
+      assert.equal(scoped.locals.conflictsOnly,true);
+      assert.deepEqual(scoped.locals.tabs,[['client_claims','Manage Conflicts']]);
+      assert.ok(scoped.locals.items.every(i=>i.canResolveOwnership&&!i.canReview));
+      const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...scoped.locals,basePath:'',panelMode:false,currentUser:actor,appVersion:'synthetic-ci'});
+      assert.match(html,/Manage Conflicts/);assert.doesNotMatch(html,/Staff Requests|Task Approvals/);
+    }
+    assert.equal((await invoke(get,{user:reviewer,query:{tab:'all'}})).status,403);
+    assert.equal((await invoke(decide,{id:fresh.conflictId,user:reviewer,body:{decision:'approve'}})).status,403);
+    assert.equal((await invoke(bulk,{user:reviewer,body:selection([fresh.conflictId],reviewer.id)})).status,403);
+    assert.equal((await invoke(bulk,{user:staff,body:selection([fresh.conflictId],5)})).status,403,'no review of own allocated account');
+    const beforeDelegated=await assignments();
+    failAudit=true;
+    await assert.rejects(()=>invoke(bulk,{user:reviewer,body:selection([fresh.conflictId],5)}),/synthetic audit failure/);
+    failAudit=false;assert.deepEqual(await assignments(),beforeDelegated);
+    await setGrant(reviewer,false);
+    assert.equal((await invoke(bulk,{user:reviewer,body:selection([fresh.conflictId],5)})).status,403);
+    assert.equal(await status(fresh.conflictId),'pending_owner');
+    await setGrant(reviewer,true);
+    const delegatedResult=await invoke(bulk,{user:reviewer,body:selection([fresh.conflictId],5)});
+    assert.equal(delegatedResult.status,200);assert.equal(delegatedResult.data.result.accounts,1);
+    assert.equal(await status(fresh.conflictId),'applied');
+    assert.deepEqual(await assignments(),[[1,5],[2,5],[3,3]]);
+    assert.equal((await fixture.query('SELECT role FROM staff_users WHERE id=8'))[0][0].role,'staff');
+    await setGrant(reviewer,false);await setGrant(admin,false);await setGrant(staff,false);
+    assert.equal((await invoke(get,{user:reviewer,query:{tab:'client_claims'}})).status,403);
+    assert.equal((await invoke(bulk,{user:admin,body:selection([fresh.conflictId],5)})).status,403);
+    console.log('TK2M_DELEGATED_CONFLICT_RESOLUTION_REAL_MARIADB_PASS: owner indefinite grants, scoped Staff/Admin reads, separate protected approvals, own conflict refusal, transaction rollback, revocation, actual resolution and unchanged role');
     // Real stored report-review decisions: prior version, exact evidence, audit,
     // changed identity and report version all exercise the production service.
     await fixture.query('CREATE TABLE viralco_import_versions(id BIGINT PRIMARY KEY,account_id BIGINT,version_no INT,is_current TINYINT) ENGINE=InnoDB');
