@@ -3,6 +3,12 @@ const crypto = require('node:crypto');
 const { resolveOwnershipConflicts } = require('../services/legacy-client-claim-decision');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const delegation=require('../middleware/tk2m-staff-delegation');
+async function conflictGrant(req,res){
+  if(!delegation.enabled(res)||!['staff','admin'].includes(req.session.user?.role))return false;
+  try{return await require('../services/tk2m-staff-delegations').allowed(db,req.session.user,'ownership.resolve');}
+  catch(e){if(e.code==='ER_NO_SUCH_TABLE')return false;throw e;}
+}
 const { taskWorklistId } = require('../services/tk2m-upgrade-worklists');
 const {decodeProposal,ownershipConflict,requiresOwner,isClientClaim}=require('../services/approval-proposal');
 const {
@@ -86,7 +92,7 @@ async function loadPendingCount(user) {
   return Number(changes || 0) + tasks;
 }
 
-async function loadPendingChanges(basePath, user) {
+async function loadPendingChanges(basePath, user, conflictsOnly=false) {
   const [rows] = await db.query(`SELECT r.id,r.request_type,r.entity_type,r.record_id,r.client_id,r.account_number,
       r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,
       requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
@@ -124,7 +130,7 @@ async function loadPendingChanges(basePath, user) {
       createdAt: row.created_at,
       reason: row.reason || null,
       requiredRole: ownerOnly ? 'owner' : (row.required_approval_role || 'manager'),
-      canReview: decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner'),
+      canReview: !conflictsOnly && decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner'),
       invalidProposal: decodeProposal(row.proposed_data_json)===null,
       details: flattenDetails(proposed).slice(0, 16),
       affectedCount,
@@ -136,11 +142,11 @@ async function loadPendingChanges(basePath, user) {
       ownershipConflict: conflict,
       ownershipGroup: String(row.display_account_number || proposed.account_number || '').replace(/\s+/g,'').toUpperCase() || ('id:'+(row.client_account_id || (row.request_type==='claim_account'?row.record_id:'client-'+row.client_id))),
       currentAssigneeName: conflict ? (proposed.current_assignee_name || proposed.previous_assignee_name || 'See current account') : null,
-      canResolveOwnership: conflict && ['claim_client','claim_account'].includes(row.request_type) && decodeProposal(row.proposed_data_json)!==null && ['owner','manager'].includes(String(user?.role||'').toLowerCase()),
+      canResolveOwnership: conflict && ['claim_client','claim_account'].includes(row.request_type) && decodeProposal(row.proposed_data_json)!==null && (conflictsOnly||['owner','manager'].includes(String(user?.role||'').toLowerCase())),
       needsAccountNumber: row.request_type === 'assign_account_number',
       provisionalAccountApproval
     };
-  }).filter(item => canAccessGeneralApprovals(user) || item.provisionalAccountApproval);
+  }).filter(item => conflictsOnly ? item.canResolveOwnership : canAccessGeneralApprovals(user) || item.provisionalAccountApproval);
 }
 
 async function loadTaskApprovals(basePath, user) {
@@ -304,21 +310,20 @@ router.get('/api/approvals/status', requireAuth, async (req, res, next) => {
 });
 
 router.get('/approvals', requireAuth, async (req, res, next) => {
-  if (!isManagement(req.session.user)) {
-    return res.status(403).render('error', { title: 'Access denied', message: 'Only owners, managers and administrators can review approvals.' });
-  }
-
   try {
-    const generalApprover = canAccessGeneralApprovals(req.session.user);
-    const allowedTabs = new Set(generalApprover
+    const conflictsOnly=String(req.query.tab||'')==='client_claims' && await conflictGrant(req,res);
+    if(!isManagement(req.session.user)&&!conflictsOnly)return res.status(403).render('error',{title:'Access denied',message:'Only authorised responsibilities can review approvals.'});
+    if(conflictsOnly)res.set('Cache-Control','private, no-store');
+    const generalApprover = !conflictsOnly&&canAccessGeneralApprovals(req.session.user);
+    const allowedTabs = new Set(conflictsOnly?['client_claims']:generalApprover
       ? ['all','client_claims','account_changes','customer_changes','staff_requests','tasks','other_requests','history']
       : ['all','account_changes','history']);
     const tab = allowedTabs.has(String(req.query.tab || '')) ? String(req.query.tab) : 'all';
     const q = clean(req.query.q, 200).toLowerCase();
     const basePath = res.locals.basePath || '';
     const [changes, tasks] = await Promise.all([
-      loadPendingChanges(basePath, req.session.user),
-      loadTaskApprovals(basePath, req.session.user)
+      loadPendingChanges(basePath, req.session.user, conflictsOnly),
+      conflictsOnly?Promise.resolve([]):loadTaskApprovals(basePath, req.session.user)
     ]);
     const pending = [...changes, ...tasks].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 
@@ -340,7 +345,7 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     }
     if (q) items = items.filter(item => searchable(item).includes(q));
 
-    const ownershipReview = tab==='client_claims' && ['owner','manager'].includes(String(req.session.user.role||'').toLowerCase());
+    const ownershipReview = tab==='client_claims' && (conflictsOnly||['owner','manager'].includes(String(req.session.user.role||'').toLowerCase()));
     // One selectable account per canonical account number; retain individual requests in history.
     if(ownershipReview){
       const shown=new Map(), grouped=[];
@@ -361,14 +366,14 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     }
     res.render('approval-centre', {
       ownershipReview, batchConflictStaff, claimResolutionToken:req.session.claimResolutionToken||'',
-      title: 'Approval Centre',
+      title: conflictsOnly?'Manage Conflicts':'Approval Centre', conflictsOnly,
       tab,
       q: clean(req.query.q, 200),
       items,
       counts,
       totalPending: counts.all,
       updated: clean(req.query.updated, 40),
-      tabs: generalApprover ? [
+      tabs: conflictsOnly?[['client_claims','Manage Conflicts']]:generalApprover ? [
         ['all','All Pending'],
         ['client_claims','Client Claims'],
         ['account_changes','Account Changes'],
@@ -390,8 +395,9 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
 
 // Scoped management authority: this route handles only actual client ownership conflicts.
 router.post('/approvals/client-claims/resolve', requireAuth, async (req,res,next)=>{
-  if(!['owner','manager'].includes(String(req.session.user?.role||'').toLowerCase()))
-    return res.status(403).render('error',{title:'Access denied',message:'Only an Owner or Manager can resolve ownership conflicts.'});
+  const baseline=['owner','manager'].includes(String(req.session.user?.role||'').toLowerCase());
+  const allowDelegated=!baseline&&delegation.enabled(res);
+  if(!baseline&&!allowDelegated)return res.status(403).render('error',{title:'Access denied',message:'An authorised conflict-management responsibility is required.'});
   const expected=String(req.session.claimResolutionToken||''), supplied=String(req.body.claim_resolution_token||'');
   if(!/^[a-f0-9]{64}$/.test(expected)||! /^[a-f0-9]{64}$/.test(supplied)||
       !crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)))
@@ -400,7 +406,7 @@ router.post('/approvals/client-claims/resolve', requireAuth, async (req,res,next
     return res.status(400).render('error',{title:'Confirmation required',message:'Confirm the account reassignment and closure of competing claims.'});
   try{
     const result=await resolveOwnershipConflicts(req.body.request_ids,req.body.staff_id,{
-      user:req.session.user,reason:req.body.reason,ipAddress:req.ip,userAgent:req.headers['user-agent']
+      user:req.session.user,allowDelegated,reason:req.body.reason,ipAddress:req.ip,userAgent:req.headers['user-agent']
     });
     if(req.xhr)return res.json({ok:true,result});
     return res.redirect((res.locals.basePath||'')+'/approvals?tab=client_claims&updated=1'+(req.body.panel==='1'?'&panel=1':''));
