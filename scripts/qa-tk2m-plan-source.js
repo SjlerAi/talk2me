@@ -4,8 +4,11 @@ const assert=require('node:assert/strict');
 const mysql=require('mysql2/promise');
 const {spawnSync}=require('node:child_process');
 const {applyReviewedPlan}=require('./tk2m-plan-source');
+const crypto=require('node:crypto');
+const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const schema='tk2m_plan_node_qa',user='tk2m_plan_node_src',password='synthetic-node-plan-fixture-only';
-const port=Number(process.env.QA_DB_PORT);
+const port=Number(process.env.QA_DB_PORT),CID=process.env.QA_DB_CONTAINER;
+assert.match(CID||'',/^[a-f0-9]{12,64}$/);
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.equal(process.env.QA_DB_PASSWORD,'synthetic-ci-only-not-a-production-secret');
 assert.ok(Number.isInteger(port)&&port>0&&port<65536);
@@ -17,8 +20,31 @@ const r=spawnSync('python3',['-c',python],{cwd:__dirname,encoding:'utf8',timeout
 assert.equal(r.status,0,r.stderr);
 const [first,second]=JSON.parse(r.stdout);
 const tick=String.fromCharCode(96);
+const mirror='tk2m_plan_node_recovery_qa';
+function cli(sql){
+  const x=spawnSync('docker',['exec','-i','-e','MYSQL_PWD='+process.env.QA_DB_PASSWORD,CID,
+    'mariadb','-uroot','--batch','--skip-column-names','--raw','--binary-mode','--local-infile=0','--skip-reconnect',mirror],
+    {input:sql,timeout:30000,maxBuffer:2*1024*1024});
+  assert.equal(x.status,0,x.stderr.toString());return x.stdout;
+}
+function shape(name){
+  const raw=cli('SHOW CREATE TABLE '+tick+name+tick+';').toString('utf8').replace(/ AUTO_INCREMENT=\d+(?= |[\r\n]|$)/g,'');
+  return sha(Buffer.from(raw,'utf8'));
+}
+function rehearse(plan,created,changed){
+  const m=plan.migrations.at(-1);
+  const beforeSchemaSha256=Object.fromEntries(changed.map(n=>[n,shape(n)]));
+  const preservationSha256=m.preserve.map(s=>sha(cli(s)));
+  for(const a of m.before)assert.equal(sha(cli(a.sql)),a.sha256);
+  for(const sql of m.sql)cli(sql);
+  for(const a of m.after)assert.equal(sha(cli(a.sql)),a.sha256);
+  assert.deepEqual(m.preserve.map(s=>sha(cli(s))),preservationSha256);
+  const afterSchemaSha256=Object.fromEntries([...changed,...created].map(n=>[n,shape(n)]));
+  return {descriptorSha256:m.descriptorSha256,preservationSha256,beforeSchemaSha256,afterSchemaSha256,newTables:created};
+}
 async function main(){
   await root.query('CREATE DATABASE '+tick+schema+tick+' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+  await root.query('CREATE DATABASE '+tick+mirror+tick+' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
   await root.query("CREATE USER '"+user+"'@'%' IDENTIFIED BY '"+password+"'");
   // Match existing TK2M's schema-local ALL PRIVILEGES; not global access.
   await root.query('GRANT ALL PRIVILEGES ON '+tick+schema.replaceAll('_','\\_')+tick+".* TO '"+user+"'@'%'");
@@ -28,32 +54,46 @@ async function main(){
   await pool.query("INSERT INTO fixture_customer VALUES(1,'synthetic-a'),(2,'synthetic-b')");
   await pool.query('CREATE TABLE schema_migrations(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,migration_name VARCHAR(255) NOT NULL UNIQUE,checksum CHAR(64) NOT NULL,application_version VARCHAR(50),applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB');
   for(const [name,checksum] of first.baseline)await pool.execute('INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES(?,?,?)',[name,checksum,'fixture']);
-  function opts(plan,events){
+  // Build a matching independent fixture baseline via real MariaDB CLI, not
+  // mysql2. This catches wire-output or canonical DDL hash differences.
+  cli("CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,role ENUM('owner','manager','staff') NOT NULL,is_active TINYINT NOT NULL,deleted_at DATETIME NULL) ENGINE=InnoDB;"
+      +"CREATE TABLE fixture_customer(id INT PRIMARY KEY,label VARCHAR(40)) ENGINE=InnoDB;"
+      +"INSERT INTO staff_users VALUES(1,'owner',1,NULL),(2,'staff',1,NULL);"
+      +"INSERT INTO fixture_customer VALUES(1,'synthetic-a'),(2,'synthetic-b');");
+  const receipt1=rehearse(first,['tk2m_staff_delegations'],[]);
+  function opts(plan,events,expectedRecovery){
     const m=plan.migrations.at(-1);
     return {expectedFile:m.file.split('/').at(-1),expectedSha:m.sha256,expectedPlanSha:plan.planSha256,
-      guard:async()=>assert.equal(process.env.GITHUB_ACTIONS,'true'),
+      expectedRecovery,guard:async()=>assert.equal(process.env.GITHUB_ACTIONS,'true'),
       record:async(stage,fields)=>events.push({stage,fields})};
   }
   let events=[];
   await assert.rejects(applyReviewedPlan(pool,first,{...identity,allowExistingScopedAll:false},opts(first,events)),/preflight refused/);
   assert.deepEqual(events,[]);
-  const result=await applyReviewedPlan(pool,first,identity,opts(first,events));
+  await assert.rejects(applyReviewedPlan(pool,first,identity,opts(first,events,{...receipt1,preservationSha256:['0'.repeat(64)]})),/preflight refused/);
+  assert.deepEqual(events,[]);
+  const result=await applyReviewedPlan(pool,first,identity,opts(first,events,receipt1));
   assert.equal(result.status,'applied');
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
   await pool.query("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'fixture-report','staff','2026-12-10',1)");
+  cli("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'fixture-report','staff','2026-12-10',1);");
+  const receipt2=rehearse(second,[],['tk2m_staff_delegations']);
   events=[];
-  await applyReviewedPlan(pool,second,identity,opts(second,events));
+  await assert.rejects(applyReviewedPlan(pool,second,identity,opts(second,events,{...receipt2,beforeSchemaSha256:{tk2m_staff_delegations:'0'.repeat(64)}})),/preflight refused/);
+  assert.deepEqual(events,[]);
+  await applyReviewedPlan(pool,second,identity,opts(second,events,receipt2));
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
   const [grant]=await pool.query('SELECT staff_id,capability,qa_revision,invalidated_at FROM tk2m_staff_delegations');
   assert.equal(grant.length,1);assert.equal(Number(grant[0].staff_id),2);assert.equal(grant[0].capability,'fixture-report');
   assert.equal(grant[0].qa_revision,0);assert.equal(grant[0].invalidated_at,null);
   events=[];
-  await assert.rejects(applyReviewedPlan(pool,second,identity,opts(second,events)),/preflight refused/);
+  await assert.rejects(applyReviewedPlan(pool,second,identity,opts(second,events,receipt2)),/preflight refused/);
   assert.deepEqual(events,[]);
   await pool.query("UPDATE staff_users SET role='manager' WHERE id=2");
   await pool.query("UPDATE staff_users SET role='staff' WHERE id=2");
   const [[row]]=await pool.query('SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE invalidated_at IS NOT NULL');
   assert.equal(Number(row.n),1);
   console.log('TK2M_REUSABLE_NODE_SOURCE_ADAPTER_TWO_RELEASES_PASS');
+  console.log('TK2M_REAL_CLI_REHEARSAL_TO_NODE_SCHEMA_AND_DATA_BINDING_PASS');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end();await root.end()});
