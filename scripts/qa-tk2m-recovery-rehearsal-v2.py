@@ -318,6 +318,14 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     first_doc["migrations"][0]["after"] = [check(table_check,b"1\n"),
         check("SELECT COUNT(*) FROM tk2m_staff_delegations;",b"0\n")]
     first_doc["migrations"][0]["preserve"] = preserve
+    actual_plan = ROOT / "migrations" / "plan.json"
+    if actual_plan.exists():
+        # Rehearse the committed release plan, not a similar synthetic contract.
+        first_doc = json.loads(actual_plan.read_bytes())
+        preserve = first_doc["migrations"][0]["preserve"]
+        assert (ROOT / "migrations" / first_file).read_bytes() == fixtures.FIRST
+        assert json.dumps(first_doc, sort_keys=True).encode() == actual_plan.read_bytes()
+        print("TK2M_EXACT_COMMITTED_041_PLAN_REHEARSAL", flush=True)
     first_raw = json.dumps(first_doc, sort_keys=True).encode()
     first_sha = plan.digest(first_raw)
     first_files = {first_file: fixtures.FIRST}

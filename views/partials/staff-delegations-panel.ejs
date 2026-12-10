@@ -1,0 +1,37 @@
+<section class="card form-card" id="staff-responsibilities" aria-labelledby="staff-responsibilities-title" style="margin-top:16px">
+  <h2 id="staff-responsibilities-title">Permissions &amp; Responsibilities — <%= staff.full_name %></h2>
+  <p>Existing role permissions remain unchanged. Select only additional responsibilities for this individual.</p>
+  <% if (!delegationPanel.available) { %>
+    <p role="status"><%= delegationPanel.reason %></p>
+  <% } else { %>
+    <% if (delegationsSaved) { %><p class="success-banner" role="status">Additional responsibilities saved.</p><% } %>
+    <form method="post" action="<%= basePath %>/backoffice/staff/<%= staff.id %>/delegations<%= panelMode?'?panel=1':'' %>">
+      <input type="hidden" name="csrf" value="<%= delegationPanel.csrf %>">
+      <input type="hidden" name="revision" value="<%= delegationPanel.revision %>">
+      <input type="hidden" name="role" value="<%= delegationPanel.role %>">
+      <input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
+      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked additional permission is withdrawn on save.</p>
+      <% [...new Set(delegationPanel.rows.map(row=>row.group))].forEach(group=>{ %>
+      <h3 style="margin:14px 0 5px"><%= group %></h3>
+      <% delegationPanel.rows.filter(row=>row.group===group).forEach(row=>{ %>
+        <fieldset style="border:1px solid #ccd8e5;border-radius:8px;padding:10px;margin:8px 0">
+          <legend style="font-weight:600"><%= row.label %></legend>
+          <% if(row.inherited){ %>
+            <p>Included in the existing role — no additional grant is needed.</p>
+          <% } else { %>
+            <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Grant this responsibility</label>
+            <p><strong>Status:</strong> <%= row.status %></p>
+            <div class="form-grid">
+              <label>Start date (SAST)<input type="date" name="starts[<%= row.key %>]" value="<%= row.starts_on %>"></label>
+              <label>Last authorised day (blank = until withdrawn)<input type="date" name="ends[<%= row.key %>]" value="<%= row.ends_on %>"></label>
+            </div>
+          <% } %>
+        </fieldset>
+      <% }) %><% }) %>
+      <p>Dates use South African business days. Expired or withdrawn grants cannot authorise a new request.</p>
+      <button class="btn primary" type="submit">Save responsibilities</button>
+    </form>
+    <details style="margin-top:12px"><summary>Protected Owner responsibilities — not grantable here</summary><ul><% delegationPanel.protected.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>
+    <details style="margin-top:12px"><summary>Remaining responsibilities — awaiting route and workflow validation</summary><ul><% delegationPanel.pending.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>
+  <% } %>
+</section>

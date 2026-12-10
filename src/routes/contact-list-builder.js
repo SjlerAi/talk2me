@@ -8,6 +8,8 @@ const { MAX_IMPORT_BYTES, parseImportedMessage, nodemailerAttachments } = requir
 
 const router = express.Router();
 const ownerOnly = requireRole('owner');
+const {guard}=require('../middleware/tk2m-staff-delegation');
+const listAccess=guard('contacts.prepare',['owner'],ownerOnly);
 const uploadImport = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_IMPORT_BYTES, files: 1 }
@@ -15,10 +17,10 @@ const uploadImport = multer({
 
 function filtersFrom(req) {
   return {
-    category: String(req.query.category || req.body.category || 'all'),
-    preset: String(req.query.preset || req.body.preset || '6m'),
-    from: String(req.query.from || req.body.from || ''),
-    to: String(req.query.to || req.body.to || '')
+    category: String(req.query.category || req.body?.category || 'all'),
+    preset: String(req.query.preset || req.body?.preset || '6m'),
+    from: String(req.query.from || req.body?.from || ''),
+    to: String(req.query.to || req.body?.to || '')
   };
 }
 
@@ -68,11 +70,12 @@ async function renderPage(req, res, options = {}) {
     message: options.message || null,
     error: options.error || null,
     campaign: options.campaign || null,
-    importedEmail: currentImported(req)
+    canSend: req.session.user.role==='owner',
+    importedEmail: req.session.user.role==='owner' ? currentImported(req) : null
   });
 }
 
-router.get('/backoffice/contact-lists', ownerOnly, async (req, res, next) => {
+router.get('/backoffice/contact-lists', listAccess, async (req, res, next) => {
   try {
     await renderPage(req, res, { message: req.query.message || null });
   } catch (error) {
@@ -80,7 +83,7 @@ router.get('/backoffice/contact-lists', ownerOnly, async (req, res, next) => {
   }
 });
 
-router.get('/backoffice/contact-lists/export.csv', ownerOnly, async (req, res, next) => {
+router.get('/backoffice/contact-lists/export.csv', listAccess, async (req, res, next) => {
   try {
     const audience = await loadAudience(filtersFrom(req));
     const stamp = new Date().toISOString().slice(0, 10);
@@ -91,7 +94,7 @@ router.get('/backoffice/contact-lists/export.csv', ownerOnly, async (req, res, n
     await audit(req, {
       actionType: 'contact_list_exported',
       entityType: 'contact_audience',
-      description: `Owner exported ${audience.counts.contacts} contacts from ${audience.categoryLabel}`,
+      description: `Staff ${req.session.user.id} exported ${audience.counts.contacts} contacts from ${audience.categoryLabel}`,
       after: { category: audience.category, range: audience.range, counts: audience.counts }
     });
   } catch (error) {

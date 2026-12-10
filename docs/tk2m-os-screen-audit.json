@@ -1037,6 +1037,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/partials/staff-delegations-panel.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": "Embedded in GET /backoffice/staff/:id; POST /backoffice/staff/:id/delegations",
+      "purpose": "Owner grants and withdraws explicitly named individual responsibilities with validity dates",
+      "scope": "Selected non-owner staff member and audited individual permission records",
+      "roles": "Owner only; server-checked active Owner and target role; no default extra permissions",
+      "disposition": "Support component of canonical staff profile; not a separate screen",
+      "evidence": "Candidate PR383; isolated browser proof for initial reports slice; latest expanded coverage and live release not yet accepted",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/partials/tk2m-customer-navigation.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",

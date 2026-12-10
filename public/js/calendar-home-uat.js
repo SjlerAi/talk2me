@@ -234,6 +234,18 @@
       <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
       <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
       <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>`;
+    // The simplified shell replaces the server-rendered sections. Recreate only
+    // the exact server-resolved additional capabilities; destination guards are
+    // authoritative even when an old workspace still contains an expired link.
+    const tools=Array.isArray(config.delegatedTools)?config.delegatedTools:[];
+    if(tools.length){
+      const heading=document.createElement('span');heading.className='t2m-os-sidebar-label';heading.textContent='Delegated responsibilities';section.appendChild(heading);
+      tools.forEach(tool=>{
+        if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||tool.path==='/upgrade-centre'))return;
+        const button=document.createElement('button');button.type='button';button.dataset.osRoute=basePath+tool.path;button.dataset.routeTitle=tool.label;button.dataset.routeIcon=tool.icon;button.dataset.delegatedCapability=tool.key;button.title=tool.label;button.setAttribute('aria-label',tool.label);
+        const icon=document.createElement('span');icon.textContent=tool.icon;const label=document.createElement('strong');label.textContent=tool.label;button.append(icon,label);section.appendChild(button);
+      });
+    }
     sidebar.appendChild(section);
 
     const launcherScroll = launcher?.querySelector('.t2m-os-launcher-scroll');

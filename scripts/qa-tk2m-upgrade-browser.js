@@ -53,6 +53,9 @@ async function run(){
    INSERT INTO crm_master_customers VALUES(1,'qa:1','Synthetic Account','QA-ACCOUNT','account_reference',1);
    ALTER TABLE crm_master_customers ADD service_count INT DEFAULT 0;
   `);
+  // Existing contact-audience query columns, synthetic database only.
+  await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20)');
+  await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
   await db.query(read('migrations/014_staff_tasks_notifications.sql'));
@@ -61,7 +64,7 @@ async function run(){
   // Only the disposable loopback database and a private synthetic upload folder.
   privateFixture=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'tk2m-qa-staff-'));
   process.env.PRIVATE_UPLOAD_DIR=privateFixture;
-  await db.query("ALTER TABLE staff_users ADD username VARCHAR(100), ADD job_title VARCHAR(100), ADD contact_number VARCHAR(40), ADD profile_photo_path VARCHAR(500), ADD last_login_at DATETIME, ADD first_name VARCHAR(100), ADD surname VARCHAR(100), ADD alternate_contact_number VARCHAR(40), ADD id_number VARCHAR(40), ADD date_of_birth DATE, ADD branch_name VARCHAR(100), ADD employment_start_date DATE, ADD internal_notes TEXT, ADD password_hash VARCHAR(255)");
+  await db.query("ALTER TABLE staff_users ADD username VARCHAR(100), ADD job_title VARCHAR(100), ADD contact_number VARCHAR(40), ADD profile_photo_path VARCHAR(500), ADD last_login_at DATETIME, ADD first_name VARCHAR(100), ADD surname VARCHAR(100), ADD alternate_contact_number VARCHAR(40), ADD id_number VARCHAR(40), ADD date_of_birth DATE, ADD branch_name VARCHAR(100), ADD employment_start_date DATE, ADD internal_notes TEXT, ADD password_hash VARCHAR(255), ADD deleted_at DATETIME NULL");
   await db.query("CREATE TABLE staff_documents(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED,document_type VARCHAR(40),original_filename VARCHAR(255),stored_filename VARCHAR(255),storage_path VARCHAR(500),mime_type VARCHAR(100),size_bytes BIGINT,uploaded_by BIGINT UNSIGNED,uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
   await db.query("CREATE TABLE os_external_launchers(slot_key VARCHAR(100),display_name VARCHAR(100))");
   const photo=path.join(privateFixture,'synthetic-avatar.png');
@@ -70,6 +73,7 @@ async function run(){
   await db.query('ALTER TABLE staff_tasks ADD related_fixed_account_id BIGINT UNSIGNED NULL, ADD related_fixed_service_id BIGINT UNSIGNED NULL');
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
   await db.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
+  await db.query(read('migrations/041_staff_delegations.sql'));
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
   const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
   for(const n of [101,102])await addLine(n);
@@ -83,7 +87,7 @@ async function run(){
   inject('../src/services/work-dispatch',{taskAttachments:async()=>[],getTaskAttachmentDownload:async()=>{throw Error('No fixture attachments');},storeUploadedFile:async()=>{throw Error('No external or Excel dispatch');},createWorkDispatch:async()=>{throw Error('No external or Excel dispatch');}});
   const {businessDate}=require('../src/middleware/auth');
   const app=express();app.set('views',path.join(ROOT,'views'));app.set('view engine','ejs');
-  app.use(express.urlencoded({extended:false}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
+  app.use(express.urlencoded({extended:true}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
   app.use('/public',express.static(path.join(ROOT,'public')));
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
    const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
@@ -107,7 +111,7 @@ async function run(){
   // The actual My Day component mounts in this minimal shell, without the
   // unrelated OS window manager. Calendar and communication services are
   // real queries against the synthetic database; no live endpoints are used.
-  app.get('/workspace',require('../src/middleware/auth').requireAuth,(req,res)=>{
+  app.get('/workspace',require('../src/middleware/auth').requireAuth,async(req,res)=>{
    if(req.query.open)return renderOsNavigation(req,res);
    const u=req.session.user,config={basePath:'',isStaging:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
    res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -116,9 +120,9 @@ async function run(){
   });
   // Actual OS window manager, sidebar builder and iframe message handler on a
   // loopback-only minimal shell; approval content is the real CRM route.
-  function renderOsNavigation(req,res){
+  async function renderOsNavigation(req,res){
    const u=req.session.user, management=u.role!=='staff';
-   const config={basePath:'',isStaging:true,isLive:true,isManagement:management,user:{id:u.id,name:u.full_name,role:u.role},status:{},launchers:[]};
+   const config={basePath:'',isStaging:true,isLive:true,isManagement:management,user:{id:u.id,name:u.full_name,role:u.role},status:{},launchers:[],delegatedTools:await require('../src/middleware/tk2m-staff-delegation').toolsFor(req,res,db)};
    const styles=['os-v6.css','os-sidebar-collapse.css','os-window-geometry.css','calendar-home-uat.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'];
    const scripts=['os-sidebar-state.js','os-window-geometry.js','os-v6.js','os-launchers.js','calendar-home-uat.js'];
    res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+styles.map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
@@ -160,10 +164,11 @@ async function run(){
   });
   // Actual report routes and actual staff routes; don't mount unrelated
   // production routes from index.js. No real data or network services.
+  app.use(require('../src/routes/contact-list-builder'));
   app.use(require('../src/routes/staff-usage-daily'));
   app.use(require('../src/routes/staff-usage-weekly').router);
   const staffRoutes=require('../src/routes/index');
-  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/photo)?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/customer-360-safe'));
@@ -190,6 +195,144 @@ async function run(){
   const wait=async(p,part)=>p.waitForURL(url=>url.pathname===part);
   async function has(p,s){await p.getByText(s,{exact:false}).first().waitFor({state:'visible'});}
   const count=async(sql,params=[])=>Number((await db.execute(sql,params))[0][0].n);
+  // Real staff profile, real POST router, actual report HTML/CSV guards,
+  // synthetic users and database. No business record is changed.
+  const cap='staff.usage.daily', weeklyCap='staff.usage.weekly';
+  const profile='/backoffice/staff/10';
+  const grantEndpoint=base+profile+'/delegations';
+  const today=require('../src/middleware/auth').businessDate();
+  const dayAfter=day=>new Date(new Date(day+'T12:00:00Z').getTime()+86400000).toISOString().slice(0,10);
+  const dayBefore=day=>new Date(new Date(day+'T12:00:00Z').getTime()-86400000).toISOString().slice(0,10);
+  const report=base+'/backoffice/staff-usage/daily';
+  const reportCsv=report+'.csv', week=base+'/backoffice/staff-usage';
+  const openGrant=async()=>{
+    await goto(owner.p,profile);
+    const details=owner.p.locator('#staff-profile-details');
+    await details.waitFor({state:'visible'});
+    await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+    const form=owner.p.locator('#staff-responsibilities form');
+    await form.waitFor();
+    return {form,csrf:await form.locator('[name=csrf]').inputValue(),revision:await form.locator('[name=revision]').inputValue(),role:await form.locator('[name=role]').inputValue()};
+  };
+  const code=async(context,url)=>{const r=await context.request.get(url,{maxRedirects:0});return r.status();};
+  const postGrant=async(context,fields)=>context.request.post(grantEndpoint,{form:fields,maxRedirects:0});
+  // The new profile section is visible at the top and does not discard
+  // identity-form drafts while switching within the same canonical screen.
+  await goto(owner.p,profile);
+  const draftField=owner.p.locator('#staff-profile-details input[name=job_title]');
+  const originalTitle=await draftField.inputValue();
+  await draftField.fill('Synthetic unsaved section switch');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  await owner.p.locator('#staff-responsibilities form').waitFor({state:'visible'});
+  assert.equal(await owner.p.locator('#staff-profile-details').isVisible(),false);
+  await owner.p.getByRole('button',{name:'Staff Details & Documents',exact:true}).click();
+  assert.equal(await draftField.inputValue(),'Synthetic unsaved section switch');
+  await draftField.fill(originalTitle);
+  await goto(manager.p,profile);
+  assert.equal(await manager.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).count(),0);
+  const stale=await openGrant();
+  assert.equal(await stale.form.locator('input[name=selected]').count(),4);
+  assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
+  assert.equal(await code(manager.c,report),200);
+  let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(forged.status(),403);
+  forged=await postGrant(owner.c,{csrf:'bad',revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(forged.status(),403);
+  forged=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:'staff.role.owner',['starts[staff.role.owner]']:today});
+  assert.equal(forged.status(),400);
+  await stale.form.locator('input[value="'+cap+'"]').check();
+  await stale.form.locator('[name="starts['+cap+']"]').fill(today);
+  await stale.form.locator('[name="ends['+cap+']"]').fill(today);
+  await stale.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await shot(owner.p,'staff-delegations-owner');
+  assert.equal(await code(staff.c,report),200);assert.equal(await code(staff.c,reportCsv),200);
+  assert.equal(await code(staff.c,week),403);assert.equal(await code(other.c,report),403);
+  await goto(staff.p,'/__qa/os-navigation');
+  await staff.p.locator('.t2m-simple-nav [data-delegated-capability="staff.usage.daily"]').waitFor({state:'visible'});
+  assert.equal(await staff.p.locator('.t2m-simple-nav [data-delegated-capability="staff.usage.weekly"]').count(),0);
+  await staff.p.locator('.t2m-simple-nav [data-delegated-capability="staff.usage.daily"]').click();
+  await staff.p.frameLocator('[data-window-id="route:/backoffice/staff-usage/daily"] iframe').locator('body').getByText('Daily Screen Usage',{exact:false}).first().waitFor({state:'visible'});
+  await goto(other.p,'/__qa/os-navigation');
+  assert.equal(await other.p.locator('.t2m-simple-nav [data-delegated-capability]').count(),0);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE staff_id=10 AND capability=?",[cap]),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_granted' AND entity_id=10"),1);
+  assert.ok(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_permission_authorised' AND staff_id=10")>=2);
+  let replay=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
+  assert.equal(replay.status(),409);
+  // An actual account lifecycle change invalidates an existing grant, even if
+  // the same old session and role later return. No resurrection.
+  await db.execute('UPDATE staff_users SET is_active=0 WHERE id=10');
+  assert.equal(await code(staff.c,report),403);
+  await db.execute('UPDATE staff_users SET is_active=1 WHERE id=10');
+  assert.equal(await code(staff.c,report),403);
+  let f=await openGrant();assert.equal(await f.form.locator('input[value="'+cap+'"]').isChecked(),false);
+  await f.form.locator('input[value="'+cap+'"]').check();
+  await f.form.locator('[name="starts['+cap+']"]').fill(dayAfter(today));
+  await f.form.locator('[name="ends['+cap+']"]').fill('');
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403,'future grant is not effective');
+  f=await openGrant();
+  await f.form.locator('[name="starts['+cap+']"]').fill(dayBefore(today));
+  await f.form.locator('[name="ends['+cap+']"]').fill(dayBefore(today));
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403,'expired grant is not effective');
+  f=await openGrant();
+  await f.form.locator('input[value="'+cap+'"]').uncheck();
+  await f.form.locator('input[value="'+weeklyCap+'"]').check();
+  await f.form.locator('[name="starts['+weeklyCap+']"]').fill(today);
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,report),403);assert.equal(await code(staff.c,week),200);
+  f=await openGrant();await f.form.locator('input[value="'+weeklyCap+'"]').uncheck();
+  await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(staff.c,week),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE staff_id=10"),0);
+  assert.ok(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_revoked' AND entity_id=10")>=2);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
+  // Additional Owner-only function for a Manager: actual contact list and CSV
+  // using synthetic customer records. Never invoke the mail service.
+  const contactPath='/backoffice/contact-lists';
+  const contact=base+contactPath+'?category=mobile&preset=all';
+  const contactCsv=base+contactPath+'/export.csv?category=mobile&preset=all';
+  assert.equal(await code(manager.c,contact),403);
+  assert.equal(await code(owner.c,contact),200);
+  await goto(owner.p,'/backoffice/staff/2');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  const mf=owner.p.locator('#staff-responsibilities form');
+  assert.equal(await mf.locator('input[name=selected]').count(),1);
+  await mf.locator('input[value="contacts.prepare"]').check();
+  await mf.locator('[name="starts[contacts.prepare]"]').fill(today);
+  await mf.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await goto(manager.p,contactPath+'?category=mobile&preset=all');
+  await manager.p.getByText('Delegated preparation only',{exact:true}).waitFor();
+  assert.equal(await manager.p.locator('#campaign-form').count(),0);
+  assert.equal(await manager.p.locator('form[action$="/import-email"]').count(),0);
+  assert.equal(await code(manager.c,contactCsv),200);
+  assert.equal(await code(other.c,contact),403);
+  for(const action of ['import-email','clear-import','test-email','send-email']){
+    const denied=await manager.c.request.post(base+contactPath+'/'+action,{form:{subject:'synthetic-only'},maxRedirects:0});assert.equal(denied.status(),403);
+  }
+  await goto(manager.p,'/__qa/os-navigation');
+  await manager.p.locator('.t2m-simple-nav [data-delegated-capability="contacts.prepare"]').waitFor({state:'visible'});
+  await shot(manager.p,'delegated-manager-navigation');
+  await goto(owner.p,'/backoffice/staff/2');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  await owner.p.locator('#staff-responsibilities input[value="contacts.prepare"]').uncheck();
+  await owner.p.locator('#staff-responsibilities').getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  assert.equal(await code(manager.c,contact),403);assert.equal(await code(manager.c,contactCsv),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=2 AND role='manager'"),1);
+  await goto(manager.p,'/__qa/os-navigation');
+  await manager.p.locator('.t2m-simple-nav').waitFor();
+  assert.equal(await manager.p.locator('.t2m-simple-nav [data-delegated-capability="contacts.prepare"]').count(),0);
+  console.log('TK2M_MANAGER_CONTACT_DELEGATION_PASS: Owner-only preparation grant and revoke, unchanged Manager role, actual HTML and CSV, no mail endpoints or controls, navigation visible only when granted.');
+  console.log('TK2M_INDIVIDUAL_STAFF_DELEGATION_BROWSER_PASS: actual owner profile grant, role preserved, named report+CSV, other staff denied, protected/forged/stale requests rejected, lifecycle/future/expiry/revocation enforced.');
+
   const contract=async(n)=>(await db.execute("SELECT DATE_FORMAT(previous_upgrade_date,'%Y-%m-%d') old,DATE_FORMAT(next_upgrade_date,'%Y-%m-%d') next,contract_term_months term FROM clients WHERE id=?",[n]))[0][0];
   // Navigate through the actual OS rather than opening standalone CRM pages.
   for(const actor of [owner,manager]){
@@ -342,11 +485,11 @@ async function run(){
   await owner.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_OWNERSHIP_RESOLUTION_LAYOUT_PASS: 320/390/768/1280 CSS px, actual template, controls, nonoverlapping fields and batch form association.');
   await goto(owner.p,'/upgrade-centre?panel=1');
-  await owner.p.locator('#upgrade-window').selectOption('overdue');await owner.p.locator('#upgrade-staff').selectOption('10');
+  await owner.p.locator('#upgrade-periods input[value="overdue"]').check();await owner.p.locator('#upgrade-staff').selectOption('10');
   await owner.p.getByRole('button',{name:'Run report'}).click();await owner.p.waitForURL(u=>u.searchParams.get('staff_id')==='10');
   await has(owner.p,'2 upgrade lines in 1 account groups');
   await shot(owner.p,'01-owner-filtered-report');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   assert.equal(new URL(owner.p.url()).searchParams.get('panel'),'1');
   await has(owner.p,'Confirm staff upgrade worklist');await has(owner.p,'QA Staff A');await shot(owner.p,'02-owner-review');
   await owner.p.reload();await has(owner.p,'Confirm staff upgrade worklist');
@@ -364,7 +507,7 @@ async function run(){
   // worklist and deduplicating the original two opportunities.
   await addLine(103);
   await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'3 upgrade lines in 1 account groups');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
   await owner.p.waitForURL(u=>/^\/upgrade-worklists\/\d+$/.test(u.pathname)&&u.pathname!=='/upgrade-worklists/'+listId);
   const list2=Number(new URL(owner.p.url()).pathname.split('/').pop());
@@ -538,7 +681,7 @@ async function run(){
   // The declined contract is still contractually due, but its current
   // allocated opportunity is closed and must not be sent again.
   await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'1 upgrade lines in 1 account groups');
-  await owner.p.locator('form[action^="/upgrade-worklists/preview"]').getByRole('button').click();await wait(owner.p,'/upgrade-worklists/preview');
+  await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();await owner.p.waitForURL(u=>u.pathname==='/upgrade-worklists'&&u.searchParams.get('existing')==='1');
   assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),2);
   await staff.p.setViewportSize({width:390,height:844});await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');await shot(staff.p,'13-staff-mobile-completed');
@@ -798,6 +941,112 @@ async function run(){
   }
   assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE job_title='Synthetic unfinished staff draft'"),0,'Live-like navigation tests must not save staff drafts');
   console.log('TK2M_REPORT_STAFF_WINDOWS_BROWSER_PASS: actual daily/weekly reports, date/staff filters and CSV downloads, management roles, staff denial, named independent profile windows and unavailable-photo fallback.');
+  // Separate internal allocation delegation. Existing fixtures above are
+  // complete; add distinct synthetic lines only in the disposable database.
+  exerciseOsEntry=false;
+  const allocationCap='upgrades.allocate';
+  const setAllocation=async on=>{
+    const f=await openGrant();
+    await f.form.locator('input[value="'+allocationCap+'"]').setChecked(on);
+    if(on)await f.form.locator('[name="starts['+allocationCap+']"]').fill(today);
+    await f.form.getByRole('button',{name:'Save responsibilities'}).click();
+    await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  };
+  const addDelegatedLine=async n=>{
+    await addLine(n);
+    await db.execute('UPDATE client_assignments SET assigned_staff_id=20 WHERE client_id=?',[n]);
+    await db.execute("INSERT INTO crm_v_master_service_register(master_customer_key,link_state,service_key,phone,service_type,crm_client_id,display_name) SELECT 'qa:1','linked',CONCAT('qa:line:',id),cell_number,'mobile',id,client_name FROM clients WHERE id=?",[n]);
+  };
+  await addDelegatedLine(909);await addDelegatedLine(910);
+  const allocationReport=base+'/upgrade-centre?window=all&staff_id=20&q=0700000909';
+  assert.equal(await code(staff.c,allocationReport),403);
+  await setAllocation(true);
+  await goto(staff.p,'/__qa/os-navigation');
+  await staff.p.locator('.t2m-simple-nav [data-delegated-capability="upgrades.allocate"]').waitFor({state:'visible'});
+  await goto(staff.p,'/upgrade-centre?window=all&staff_id=20&q=0700000909');
+  assert.equal(await staff.p.locator('button[formaction*="/upgrade-centre/dispatch/"]').count(),0);
+  assert.equal(await staff.p.locator('form[action*="/upgrade-centre/reconcile"]').count(),0);
+  assert.equal(await code(other.c,allocationReport),403);
+  assert.equal(await code(staff.c,base+'/upgrade-centre.csv?window=all&staff_id=20&q=0700000909'),200);
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist'}).click();
+  await staff.p.getByRole('heading',{name:'Confirm staff upgrade worklist'}).waitFor();
+  await shot(staff.p,'delegated-allocation-confirmation');
+  const beforeAlloc=await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists");
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await staff.p.getByText('1 upgrade lines allocated successfully through the CRM.',{exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  const [[receipt]]=await db.query("SELECT w.id,w.created_by,w.recipient_staff_id,i.client_id FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id WHERE i.client_id=909");
+  assert.equal(Number(receipt.created_by),10);assert.equal(Number(receipt.recipient_staff_id),20);
+  assert.equal(await code(staff.c,base+'/upgrade-worklists/'+receipt.id),403,'No extra oversight access');
+  assert.equal(await code(other.c,base+'/upgrade-worklists/'+receipt.id),200,'Actual recipient can open the allocation');
+  for(const action of ['reconcile','dispatch/preview','dispatch/confirm']){
+    const response=await staff.c.request.post(base+'/upgrade-centre/'+action,{form:{},maxRedirects:0});assert.equal(response.status(),403);
+  }
+  await goto(staff.p,'/upgrade-centre?window=all&staff_id=20&q=0700000910');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist'}).click();
+  await staff.p.getByRole('heading',{name:'Confirm staff upgrade worklist'}).waitFor();
+  const pendingForm=staff.p.locator('form[action*="/upgrade-worklists/confirm"]');
+  const pendingFields={upgrade_csrf:await pendingForm.locator('[name=upgrade_csrf]').inputValue(),request_key:await pendingForm.locator('[name=request_key]').inputValue()};
+  await setAllocation(false);
+  const revoked=await staff.c.request.post(base+'/upgrade-worklists/confirm',{form:pendingFields,maxRedirects:0});
+  assert.equal(revoked.status(),403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  // The service itself refuses a revoked grant even if invoked after a
+  // previously authorised route request, and must not write a task.
+  const reportService=require('../src/services/tk2m-upgrade-report');
+  const pendingReport=reportService.buildReport(await reportService.snapshot(db),{window:'all',staff_id:'20',q:'0700000910'});
+  await assert.rejects(require('../src/services/tk2m-upgrade-worklists').createAllocation(db,{actor:users.staff,recipientId:20,report:pendingReport,requestKey:'a'.repeat(64),allowDelegated:true}),e=>e.status===403);
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
+  console.log('TK2M_DELEGATED_INTERNAL_ALLOCATION_PASS: granted Staff allocates actual synthetic CRM worklist to another Staff member; assignment, receipt, private recipient, role, revocation before confirmation and transaction guard verified; Excel dispatch and reconciliation denied.');
+  // Combined permission + multi-period allocation proof. Six separate lines
+  // on one synthetic account; overlapping week/future and today/week must
+  // not duplicate lines. Future includes day 90, excludes day 91.
+  await setAllocation(true);
+  const offset=(n)=>new Date(Date.parse(today+'T12:00:00Z')+86400000*n).toISOString().slice(0,10);
+  for(const [n,days] of [[911,-1],[912,0],[913,3],[914,90],[915,91],[916,120]]){
+    await addDelegatedLine(n);
+    await db.execute('UPDATE clients SET client_name=?,next_upgrade_date=?,upgrade_date=? WHERE id=?',['Synthetic Combined Period '+n,offset(days),offset(days),n]);
+  }
+  await staff.p.setViewportSize({width:1280,height:900});
+  await goto(staff.p,'/upgrade-centre?staff_id=20&q=Synthetic%20Combined%20Period&panel=1');
+  await staff.p.locator('#upgrade-periods input[value=overdue]').check();
+  await staff.p.locator('#upgrade-periods input[value=week]').check();
+  await staff.p.locator('#upgrade-periods input[value=future]').check();
+  assert.equal(await staff.p.locator('#upgrade-periods input[value=all]').isChecked(),false);
+  await staff.p.getByRole('button',{name:'Run report',exact:true}).click();
+  await has(staff.p,'4 upgrade lines in 1 account groups');
+  await shot(staff.p,'combined-upgrade-periods');
+  const combined=await staff.c.request.get(base+'/upgrade-centre.csv?window=multi:owf&staff_id=20&q=Synthetic%20Combined%20Period');
+  assert.equal(combined.status(),200);
+  const csv=await combined.text();
+  for(const n of [911,912,913,914])assert.ok(csv.includes('0700000'+n));
+  for(const n of [915,916])assert.ok(!csv.includes('0700000'+n));
+  const future=await staff.c.request.get(base+'/upgrade-centre.csv?window=future&staff_id=20&q=Synthetic%20Combined%20Period');
+  assert.equal(future.status(),200);const futureCsv=await future.text();
+  assert.ok(futureCsv.includes('0700000913')&&futureCsv.includes('0700000914'));
+  for(const n of [911,912,915,916])assert.ok(!futureCsv.includes('0700000'+n));
+  const combinedBefore=await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();
+  await has(staff.p,'Confirm staff upgrade worklist');
+  await has(staff.p,'Overdue + Next 7 days + Future');
+  await has(staff.p,'4 lines');
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await has(staff.p,'4 upgrade lines allocated successfully through the CRM.');
+  const [[combinedList]]=await db.query("SELECT id,window_filter,recipient_staff_id,created_by FROM tk2m_upgrade_worklists WHERE window_filter='multi:owf'");
+  assert.equal(Number(combinedList.recipient_staff_id),20);assert.equal(Number(combinedList.created_by),10);
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists'),combinedBefore+1);
+  const [combinedRows]=await db.execute('SELECT client_id FROM tk2m_upgrade_worklist_items WHERE worklist_id=? ORDER BY client_id',[combinedList.id]);
+  assert.deepEqual(combinedRows.map(x=>Number(x.client_id)),[911,912,913,914]);
+  await goto(staff.p,'/upgrade-centre?window=multi:owf&staff_id=20&q=Synthetic%20Combined%20Period');
+  await staff.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();
+  await has(staff.p,'Confirm staff upgrade worklist');
+  await staff.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();
+  await has(staff.p,'No new allocation was required. Existing worklists were preserved.');
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklists'),combinedBefore+1);
+  await setAllocation(false);
+  assert.equal(await code(staff.c,base+'/upgrade-centre?window=multi:owf'),403);
+  console.log('TK2M_COMBINED_PERIOD_DELEGATION_PASS: actual staff grant, three checked periods, four unique contract lines, day 90 included/day 91 excluded, CSV exact, one worklist, replay deduplication, revocation enforced.');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}

@@ -129,7 +129,8 @@ router.get('/workspace', requireAuth, async (req, res, next) => {
       layout: false,
       title: 'Talk2Me OS',
       status,
-      isManagement: isManagementRole(req.session.user)
+      isManagement: isManagementRole(req.session.user),
+      delegatedTools:await require('../middleware/tk2m-staff-delegation').toolsFor(req,res)
     });
   } catch (error) {
     next(error);

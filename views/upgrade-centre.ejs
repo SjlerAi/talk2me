@@ -1,4 +1,4 @@
-<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; %>
+<% const workPanelSuffix=typeof panelMode!=='undefined'&&panelMode?'?panel=1':''; const delegated=typeof delegatedAllocation!=='undefined'&&delegatedAllocation; %>
 <style>
   .upgrade-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:12px 0}
   .upgrade-kpis .panel{margin:0;min-width:0}
@@ -6,6 +6,12 @@
   .upgrade-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
   .upgrade-filters>div{flex:1 1 160px;min-width:0}
   .upgrade-filters>div.search{flex:2 1 240px}
+  .upgrade-filters .upgrade-periods{flex:1 0 100%;min-width:0;border:1px solid #cddbe7;border-radius:8px;padding:10px;margin:0}
+  .upgrade-period-options{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
+  .upgrade-period-options label{display:inline-flex;align-items:center;gap:7px;min-height:36px;line-height:1.3;cursor:pointer}
+  .upgrade-period-options input[type=checkbox]{width:auto;flex:0 0 auto;min-width:16px;min-height:16px;accent-color:#154b79}
+  .upgrade-periods legend{font-weight:700;padding:0 5px}
+  .upgrade-filters>.upgrade-actions{flex:1 0 100%}
   .upgrade-filters input,.upgrade-filters select{width:100%;min-width:0}
   .upgrade-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}
   .upgrade-account{margin:14px 0;min-width:0}
@@ -26,39 +32,45 @@
   <div><div class="eyebrow">Customer intelligence</div><h1>Upgrade Centre</h1><p>Live overdue, today and future upgrade opportunities, grouped by account holder. Conflicting or superseded service records remain in the existing review register.</p></div>
   <div class="upgrade-actions">
     <% if(currentUser.role==='owner'){ %><a class="btn" href="<%= basePath %>/master-register/upgrade-holds">Held upgrade records</a><% } %>
-    <a class="btn primary" href="<%= basePath %>/upgrade-worklists">Upgrade work management</a>
-    <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a>
+    <% if(!delegated){ %><a class="btn primary" href="<%= basePath %>/upgrade-worklists">Upgrade work management</a>
+    <a class="btn" href="<%= basePath %>/command-centre">Command Centre</a><% } else { %><a class="btn" href="<%= basePath %>/workspace">Back to My Day</a><% } %>
   </div>
 </section>
+<% if(delegated){ %><p class="muted">Delegated internal allocation only. Team worklist oversight, supplier reconciliation and Excel delivery remain restricted.</p><% if(allocationReceipt){ %><p class="success-banner" role="status"><% if(allocationReceipt.created>0){ %><%= allocationReceipt.created %> upgrade lines allocated successfully through the CRM.<% } else { %>No new allocation was required. Existing worklists were preserved.<% } %></p><% } %><% } %>
 <section class="upgrade-kpis" aria-label="Live upgrade totals">
   <div class="panel"><small>All actionable</small><strong><%= report.counts.all.toLocaleString('en-ZA') %></strong></div>
   <div class="panel"><small>Overdue</small><strong><%= report.counts.overdue.toLocaleString('en-ZA') %></strong></div>
   <div class="panel"><small>Due today</small><strong><%= report.counts.today.toLocaleString('en-ZA') %></strong></div>
-  <div class="panel"><small>All future</small><strong><%= report.counts.future.toLocaleString('en-ZA') %></strong></div>
+  <div class="panel"><small>Future — next 90 days</small><strong><%= report.counts.future.toLocaleString('en-ZA') %></strong></div>
 </section>
 <section class="panel">
-  <p class="muted">Reference date: <%= report.today %>. All upgrades includes every actionable date, with no future cutoff.</p>
-  <form class="upgrade-filters" method="get" action="<%= basePath %>/upgrade-centre">
-    <div><label for="upgrade-window">Upgrade date</label><select id="upgrade-window" name="window"><% [['all','All upgrades'],['overdue','Overdue'],['today','Due today'],['week','Next 7 days'],['month','This month'],['future','All future']].forEach(x=>{ %><option value="<%= x[0] %>" <%= report.filters.window===x[0]?'selected':'' %>><%= x[1] %></option><% }) %></select></div>
+  <p class="muted">Reference date (SAST): <%= report.today %>. Future covers tomorrow through <%= report.futureThrough %> inclusive. All upgrades is a separate unrestricted report option.</p>
+  <form id="upgrade-selection" class="upgrade-filters" method="get" action="<%= basePath %>/upgrade-centre">
+    <% if(workPanelSuffix){ %><input type="hidden" name="panel" value="1"><% } %>
+    <input type="hidden" name="periods_present" value="1">
     <div><label for="upgrade-staff">Assigned staff member</label><select id="upgrade-staff" name="staff_id"><option value="all" <%= report.filters.staff_id==='all'?'selected':'' %>>All staff</option><option value="unassigned" <%= report.filters.staff_id==='unassigned'?'selected':'' %>>Unassigned</option><% report.staff.forEach(s=>{ %><option value="<%= s.id %>" <%= report.filters.staff_id===String(s.id)?'selected':'' %>><%= s.full_name %></option><% }) %></select></div>
+    <fieldset class="upgrade-periods" id="upgrade-periods"><legend>Select upgrade periods</legend>
+      <div class="upgrade-period-options"><% report.periodOptions.forEach(p=>{ %>
+      <label><input type="checkbox" name="periods" value="<%= p.key %>" <%= report.periods.includes(p.key)?'checked':'' %>><span><%= p.label %></span></label>
+      <% }) %></div>
+      <p class="muted">Tick more than one period to combine them in a single worklist. Overlapping contract lines are included once. Select All upgrades on its own.</p>
+    </fieldset>
     <div class="search"><label for="upgrade-search">Search</label><input id="upgrade-search" name="q" maxlength="180" value="<%= report.filters.q %>" placeholder="Account, cellphone, contact or package"></div>
-    <button class="btn primary" type="submit">Run report</button>
+    <div class="upgrade-actions">
+      <button class="btn primary" type="submit">Run report</button>
+      <% if(!confirmation){ %>
+        <button class="btn primary" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-worklists/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review and send CRM worklist</button>
+        <% if(!delegated){ %><button class="btn" type="submit" formmethod="post" formaction="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>" name="upgrade_csrf" value="<%= upgradeCsrf %>" data-upgrade-send>Review staff Excel delivery (optional reminder)</button><% } %>
+      <% } %>
+    </div>
   </form>
+  <script src="<%= basePath %>/public/js/tk2m-upgrade-periods.js?v=<%= encodeURIComponent(typeof assetVersion!=='undefined'?assetVersion:typeof appVersion!=='undefined'?appVersion:'1') %>" defer></script>
   <div class="upgrade-actions">
     <a class="btn primary" href="<%= basePath %>/upgrade-centre.xlsx?<%= queryFor() %>">Export grouped Excel</a>
     <a class="btn" href="<%= basePath %>/upgrade-centre.csv?<%= queryFor() %>">Export CSV</a>
-    <% if(report.staff.some(s=>String(s.id)===report.filters.staff_id)&&report.selected>0&&!confirmation){ %>
-      <form method="post" action="<%= basePath %>/upgrade-worklists/preview<%= workPanelSuffix %>">
-        <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
-        <button class="btn primary" type="submit">Review and send CRM worklist</button>
-      </form>
-      <form method="post" action="<%= basePath %>/upgrade-centre/dispatch/preview<%= workPanelSuffix %>">
-        <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="window" value="<%= report.filters.window %>"><input type="hidden" name="staff_id" value="<%= report.filters.staff_id %>"><input type="hidden" name="q" value="<%= report.filters.q %>">
-        <button class="btn" type="submit">Review staff Excel delivery (optional reminder)</button>
-      </form>
-    <% } %>
   </div>
-  <p class="muted">Use the CRM worklist for operational allocation, recorded outcomes and completion tracking. Excel is an optional report or reminder; it cannot record staff progress. Select one staff member and run the report before sending.</p>
+  <p class="muted">Displayed report and exports: <%= report.periodLabel %>. Review uses the currently selected staff member and periods.</p>
+  <p class="muted">Use the CRM worklist for operational allocation, recorded outcomes and completion tracking. Excel is an optional report or reminder; it cannot record staff progress. Select one staff member, tick the required periods, then review and send.</p>
 </section>
 <% if(confirmation){ %>
 <section class="panel" aria-label="Confirm staff report delivery">
@@ -66,13 +78,13 @@
   <form class="upgrade-actions" method="post" action="<%= basePath %>/upgrade-centre/dispatch/confirm<%= workPanelSuffix %>"><input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><input type="hidden" name="dispatch_token" value="<%= confirmation.token %>"><button class="btn primary" type="submit">Confirm and send Excel through CRM</button><a class="btn" href="<%= basePath %>/upgrade-centre?<%= queryFor() %>">Cancel</a></form>
 </section>
 <% } %>
-<section class="panel">
+<% if(!delegated){ %><section class="panel">
   <h2>Compare supplier list with live CRM</h2>
   <p>Upload the original supplier Excel workbook or the prepared comparison CSV. All Lines is used once; individual representative tabs are not repeated. Download the exact account/mobile/date discrepancy report. This action does not import, overwrite, reassign or remove customers.</p>
   <form class="upgrade-source" method="post" enctype="multipart/form-data" action="<%= basePath %>/upgrade-centre/reconcile">
     <input type="hidden" name="upgrade_csrf" value="<%= upgradeCsrf %>"><div><label for="upgrade-source">Supplier workbook (.xlsx or .csv)</label><input id="upgrade-source" name="supplier_file" type="file" accept=".xlsx,.csv" required></div><button class="btn" type="submit">Download reconciliation Excel</button>
   </form>
-</section>
+</section><% } %>
 <section class="panel"><h2><%= report.selected.toLocaleString('en-ZA') %> upgrade lines in <%= report.groups.length.toLocaleString('en-ZA') %> account groups</h2>
 <p class="muted">Confirmed authority is distinguished from recorded CRM or historical supplier contacts. Confirm unverified details before acting. Missing or conflicting details are flagged.</p>
 <% if(!groups.length){ %><p>No upgrade lines match these filters.</p><% } %>

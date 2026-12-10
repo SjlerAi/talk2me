@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const staffDelegation=require('../middleware/tk2m-staff-delegation');
 const {getArchiveCutoffs}=require('../services/tk2m-communications-archive');
 
 const router = express.Router();
@@ -100,7 +101,8 @@ router.get('/workspace', requireAuth, async (req, res, next) => {
       layout: false,
       title: 'Talk2Me OS',
       status,
-      isManagement: isManagementRole(req.session.user)
+      isManagement: isManagementRole(req.session.user),
+      delegatedTools:await staffDelegation.toolsFor(req,res)
     });
   } catch (error) {
     next(error);

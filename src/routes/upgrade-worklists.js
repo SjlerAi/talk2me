@@ -3,12 +3,12 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
-const {snapshot,buildReport,reportFingerprint}=require('../services/tk2m-upgrade-report');
+const {snapshot,buildReport,reportFingerprint,reportFilters}=require('../services/tk2m-upgrade-report');
 const {manager,id,fail,createAllocation,recordOutcome,markOpened,readWorklist,dashboard,dailyActivity,myUpgradeSummary,personalQueue}=require('../services/tk2m-upgrade-worklists');
 const router=express.Router();
 const token=()=>crypto.randomBytes(32).toString('hex');
 const user=req=>req.session.user;
-const filters=input=>({window:String(input?.window||'all'),staff_id:String(input?.staff_id||'all'),q:String(input?.q||'')});
+const filters=reportFilters;
 // The OS frame reloads any URL without panel=1 as a GET. Keep the panel
 // flag through every form action and redirect, including older posted forms.
 function panelRequested(req){return String(req.query?.panel||req.body?.panel||'')==='1';}
@@ -18,6 +18,8 @@ function workUrl(req,res,path,params={},hash=''){
 }
 function privatePage(req,res,next){res.set('Cache-Control','private, no-store');if(panelRequested(req))res.locals.panelMode=true;next();}
 function management(req,res,next){if(!manager(user(req)))return res.status(403).render('error',{title:'Access denied',message:'Management access is required.'});next();}
+const delegation=require('../middleware/tk2m-staff-delegation');
+const allocationAccess=delegation.guard('upgrades.allocate',['owner','manager','admin'],management);
 function safeToken(a,b){a=String(a||'');b=String(b||'');return /^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));}
 function reportCsrf(req){if(!safeToken(req.body.upgrade_csrf,req.session.upgradeReportCsrf))throw fail(403,'The report form expired. Reopen the Upgrade Centre.');}
 function workCsrf(req){if(!req.session.upgradeWorklistCsrf)req.session.upgradeWorklistCsrf=token();return req.session.upgradeWorklistCsrf;}
@@ -55,7 +57,7 @@ router.get('/my-upgrades',requireAuth,privatePage,(req,res)=>{
 router.get('/upgrade-worklists',requireAuth,privatePage,async(req,res,next)=>{
  try{const data=await dashboard(db,user(req));const activity=data.management?await dailyActivity(db,user(req),{day:req.query.activity_day,page:req.query.activity_page}):null;return res.render('upgrade-worklists',{title:data.management?'Upgrade Work Management':'My Upgrades',...data,activity,notice:req.query.existing==='1'?'These lines already have recorded worklists. No duplicate task was created.':'',created:Math.max(0,Number(req.query.created)||0),already:Math.max(0,Number(req.query.already)||0)});}catch(e){handle(res,next,e);}
 });
-router.post('/upgrade-worklists/preview',requireAuth,management,privatePage,async(req,res,next)=>{
+router.post('/upgrade-worklists/preview',requireAuth,allocationAccess,privatePage,async(req,res,next)=>{
  try{
   reportCsrf(req);
   const report=buildReport(await snapshot(db),filters(req.body)),recipient=report.staff.find(s=>String(s.id)===report.filters.staff_id);
@@ -66,7 +68,7 @@ router.post('/upgrade-worklists/preview',requireAuth,management,privatePage,asyn
   return res.redirect(303,workUrl(req,res,'/upgrade-worklists/preview'));
  }catch(e){handle(res,next,e);}
 });
-router.get('/upgrade-worklists/preview',requireAuth,management,privatePage,async(req,res,next)=>{
+router.get('/upgrade-worklists/preview',requireAuth,allocationAccess,privatePage,async(req,res,next)=>{
  try{
   const pending=req.session.upgradeWorklistPreview;
   if(!pending||pending.actor!==id(user(req).id)||pending.expires<=Date.now())throw fail(409,'The confirmation expired. Review the report again.');
@@ -76,7 +78,7 @@ router.get('/upgrade-worklists/preview',requireAuth,management,privatePage,async
   return res.render('upgrade-worklist-confirm',{title:'Review upgrade worklist',recipient,report,requestKey:pending.requestKey,csrf:req.session.upgradeReportCsrf});
  }catch(e){handle(res,next,e);}
 });
-router.post('/upgrade-worklists/confirm',requireAuth,management,privatePage,async(req,res,next)=>{
+router.post('/upgrade-worklists/confirm',requireAuth,allocationAccess,privatePage,async(req,res,next)=>{
  try{
   reportCsrf(req);
   const pending=req.session.upgradeWorklistPreview;
@@ -84,7 +86,10 @@ router.post('/upgrade-worklists/confirm',requireAuth,management,privatePage,asyn
   delete req.session.upgradeWorklistPreview;
   const report=buildReport(await snapshot(db),pending.filters);
   if(reportFingerprint(report)!==pending.fingerprint)throw fail(409,'The selected report changed. Review it again before sending.');
-  const result=await createAllocation(db,{actor:user(req),recipientId:pending.recipient,report,requestKey:pending.requestKey});
+  const result=await createAllocation(db,{actor:user(req),recipientId:pending.recipient,report,requestKey:pending.requestKey,allowDelegated:!manager(user(req))&&delegation.enabled(res)});
+  // Do not grant team worklist-detail access. This server-generated receipt
+  // is distinct from an unverified client-supplied success query parameter.
+  if(!manager(user(req))){req.session.delegatedAllocationReceipt={created:Number(result.created||0),already:Number(result.already||0),replayed:Boolean(result.replayed)};return res.redirect(303,workUrl(req,res,'/upgrade-centre'));}
   if(!result.id)return res.redirect(303,workUrl(req,res,'/upgrade-worklists',{existing:'1'}));
   return res.redirect(303,workUrl(req,res,'/upgrade-worklists/'+result.id,{created:Number(result.created||0),already:Number(result.already||0)}));
  }catch(e){handle(res,next,e);}

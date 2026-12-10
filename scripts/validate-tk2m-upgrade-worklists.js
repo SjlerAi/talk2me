@@ -32,8 +32,9 @@ assert.doesNotMatch(denied,/Save outcome to CRM/);
 const confirmHtml=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-worklist-confirm.ejs'),'utf8'),{recipient:{full_name:'Synthetic Staff'},report,requestKey:'test',csrf:'test',basePath:'',panelMode:true});
 assert.ok(confirmHtml.includes('action="/upgrade-worklists/confirm?panel=1"'));
 const reportHtml=ejs.render(fs.readFileSync(path.join(__dirname,'../views/upgrade-centre.ejs'),'utf8'),{report,groups:[],page:1,pages:1,queryFor:()=>'',upgradeCsrf:'test',confirmation:null,basePath:'',panelMode:true,currentUser:manager});
-assert.ok(reportHtml.includes('action="/upgrade-worklists/preview?panel=1"'));
-assert.ok(reportHtml.includes('action="/upgrade-centre/dispatch/preview?panel=1"'));
+assert.ok(reportHtml.includes('formaction="/upgrade-worklists/preview?panel=1"'));
+assert.ok(reportHtml.includes('name="periods"'));
+assert.ok(reportHtml.includes('formaction="/upgrade-centre/dispatch/preview?panel=1"'));
 function inject(p,exports){const name=require.resolve(p);require.cache[name]={id:name,filename:name,loaded:true,exports};}
 (async()=>{
  let live=snap,created=0,outcomes=0;

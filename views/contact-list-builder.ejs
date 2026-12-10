@@ -1,10 +1,10 @@
 <section class="page-head">
   <div>
-    <div class="eyebrow">Owner only</div>
+    <div class="eyebrow"><%= canSend ? "Owner only" : "Delegated preparation only" %></div>
     <h1>Contact Lists & Customer Communication</h1>
-    <p>Build a customer audience by category and date, copy or export contact details, and send an authenticated Talk2Me email to the selected list.</p>
+    <p>Build a customer audience by category and date, copy or export contact details, <% if(canSend){ %>and send an authenticated Talk2Me email to the selected list.<% } else { %>only. Email import and sending remain Owner-only.<% } %></p>
   </div>
-  <a class="btn" href="<%= basePath %>/backoffice">Back to Administration</a>
+  <a class="btn" href="<%= basePath %><%= canSend || ["manager","admin"].includes(currentUser.role) ? "/backoffice" : "/workspace" %>"><%= canSend || ["manager","admin"].includes(currentUser.role) ? "Back to Administration" : "Back to My Day" %></a>
 </section>
 
 <% if(message){ %><div class="panel" style="border-left:4px solid #15803d;margin-bottom:16px"><strong><%= message %></strong></div><% } %>
@@ -80,6 +80,7 @@
   <% if(audience.contacts.length>500){ %><p class="muted">Showing the first 500 contacts on screen. The CSV export contains the full filtered list.</p><% } %>
 </section>
 
+<% if(canSend){ %>
 <section class="panel" style="margin-top:16px">
   <div class="panel-heading-row"><div><h2>3. Send Email to This List</h2><p class="muted">Write a new message or import an existing company email. Talk2Me sends a new authenticated email to each recipient individually.</p></div></div>
 
@@ -161,6 +162,7 @@
     </div>
   </form>
 </section>
+<% } %>
 
 <script>
 (() => {
@@ -170,8 +172,8 @@
   preset.addEventListener('change', updateCustom);
   updateCustom();
 
-  const emails = <%- JSON.stringify(audience.emails) %>;
-  const mobiles = <%- JSON.stringify(audience.mobiles) %>;
+  const emails = <%- JSON.stringify(audience.emails).replace(/</g, '\\u003c') %>;
+  const mobiles = <%- JSON.stringify(audience.mobiles).replace(/</g, '\\u003c') %>;
   const status = document.getElementById('copy-status');
   async function copy(values, label) {
     if (!values.length) { status.textContent = `No ${label} available in this audience.`; return; }
