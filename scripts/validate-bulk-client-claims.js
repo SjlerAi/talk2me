@@ -48,7 +48,7 @@ function renderAssignmentCentre(overrides = {}) {
     focusRequest: null,
     bulkResult: {},
     ...overrides
-  });
+  }, {filename:path.join(root,'views/client-assignment-centre.ejs')});
 }
 
 async function run() {
