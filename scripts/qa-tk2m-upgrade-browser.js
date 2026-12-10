@@ -69,7 +69,11 @@ async function run(){
   app.use('/public',express.static(path.join(ROOT,'public')));
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
    const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
-  app.use(require('../src/middleware/tk2m-os-entry').tk2mOsEntry);
+  // Preserve the existing isolated direct-route tests of server responses.
+  // Enable the actual live entry middleware for the additional OS journeys.
+  let exerciseOsEntry=false;
+  const {tk2mOsEntry}=require('../src/middleware/tk2m-os-entry');
+  app.use((req,res,next)=>exerciseOsEntry?tk2mOsEntry(req,res,next):next());
   app.get('/__qa/session/:role',(req,res)=>{const user=users[req.params.role];if(!user)return res.sendStatus(404);req.session.user=user;req.session.loginDate=businessDate();res.send('Synthetic session ready');});
   // Isolated visual fixture: actual approval template and production layout/CSS,
   // synthetic names and records only. No decision endpoint is exercised here.
@@ -529,6 +533,7 @@ async function run(){
   console.log('TK2M_CUSTOMER360_SEARCH_BROWSER_PASS: full production detail route and template, exact-number auto-open and result click, three roles, prospect and linked account records.');
   // Actual linked-account navigation and actual Details write route. Synthetic
   // form inputs, invalid email, duplicate protection, persistence and return.
+  exerciseOsEntry=true;
   await db.query("UPDATE clients SET cell_number_normalised='27700000990' WHERE id=990");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,email,is_active,lifecycle_status,line_status) VALUES(989,'Synthetic Other Prospect','0700000989','27700000989','duplicate@example.invalid',1,'prospect','active')");
   for(const actor of [owner,manager,staff]){
@@ -609,6 +614,10 @@ async function run(){
   const selected=unassigned.locator('#bulk-claim-989');
   await selected.check();
   await unassigned.getByText('1 selected',{exact:true}).waitFor();
+  await unassigned.locator('input[name=q]').fill('Synthetic');
+  owner.p.once('dialog',dialog=>dialog.dismiss());
+  await unassigned.getByRole('button',{name:'Search',exact:true}).click();
+  assert.equal(await selected.isChecked(),true,'Cancel search preserves selected accounts');
   owner.p.once('dialog',dialog=>dialog.dismiss());
   await unassigned.locator('.assignment-centre-tabs').getByRole('link',{name:/My Accounts/}).click();
   assert.equal(await selected.isChecked(),true);

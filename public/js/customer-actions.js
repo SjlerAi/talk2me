@@ -51,11 +51,7 @@
     const customerId = Number(match[1]);
 
     if (panelMode && params.get('details_saved') === '1') {
-      // The TK2M OS reopens the exact saved record and retires only its
-      // completed edit window. Older shells retain their refresh behavior.
-      let managed = false;
-      try { managed = typeof window.parent.Talk2MeOS?.completeCustomerDetails === 'function'; } catch (_) {}
-      if (!managed) refreshOpenCustomerWindows(customerId);
+      refreshOpenCustomerWindows(customerId);
       window.parent.postMessage({
         type: 'talk2me:customer-saved',
         customerId

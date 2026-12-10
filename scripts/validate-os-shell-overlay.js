@@ -188,3 +188,5 @@ for(const fixture of [{method:'POST'},{dest:'empty'},{isLive:false},{user:null},
 assert.match(read('server.js'),/if \(CRM_LIVE_MODE\) app\.use\(require\('\.\/src\/middleware\/tk2m-os-entry'\)\.tk2mOsEntry\)/);
 assert.match(client,/location\.pathname === basePath \+ '\/workspace'/);
 console.log('TK2M_SCOPED_OS_ENTRY_PASS');
+
+require('./validate-tk2m-screen-source-audit');
