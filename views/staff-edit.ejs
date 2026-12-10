@@ -3,7 +3,21 @@
   <a class="btn" href="<%= basePath %>/backoffice/staff">Back to Staff</a>
 </section>
 <% if (saved) { %><div class="success-banner">Staff record saved successfully.</div><% } %>
-<div class="two-column-admin">
+<% const hasResponsibilities=!isNew && typeof delegationPanel!=='undefined' && delegationPanel; %>
+<% if(hasResponsibilities){ %>
+<style>
+.tk2m-staff-profile-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.tk2m-staff-profile-nav button{min-height:40px;padding:9px 13px}
+.tk2m-staff-profile-nav button[aria-pressed="true"]{background:#154b79;color:#fff;border-color:#154b79}
+.tk2m-staff-profile-nav button:focus-visible{outline:3px solid #22649d;outline-offset:2px}
+.tk2m-staff-profile-content[hidden],#staff-responsibilities[hidden]{display:none!important}
+</style>
+<nav class="tk2m-staff-profile-nav" aria-label="Staff profile sections" data-staff-profile-nav>
+  <button type="button" class="btn" data-staff-profile-tab="staff-profile-details" aria-controls="staff-profile-details" aria-pressed="true">Staff Details &amp; Documents</button>
+  <button type="button" class="btn" data-staff-profile-tab="staff-responsibilities" aria-controls="staff-responsibilities" aria-pressed="false">Permissions &amp; Responsibilities</button>
+</nav>
+<% } %>
+<div class="two-column-admin tk2m-staff-profile-content" id="staff-profile-details">
   <form class="card form-card" method="post" enctype="multipart/form-data" action="<%= basePath %><%= isNew ? '/backoffice/staff' : '/backoffice/staff/' + staff.id %>">
     <h2>Staff Details</h2>
     <div class="form-grid">
@@ -63,7 +77,8 @@
   </aside>
 </div>
 
-<% if (!isNew && typeof delegationPanel !== 'undefined' && delegationPanel) { %>
+<% if(hasResponsibilities){ %>
   <%- include('partials/staff-delegations-panel',{delegationPanel,delegationsSaved:typeof delegationsSaved!=='undefined'&&delegationsSaved}) %>
+  <script src="<%= basePath %>/public/js/tk2m-staff-profile-tabs.js?v=<%= encodeURIComponent(typeof assetVersion!=='undefined'?assetVersion:typeof appVersion!=='undefined'?appVersion:'1') %>" defer></script>
 <% } %>
 <script src="<%= basePath %>/public/js/tk2m-staff-photo-fallback.js" defer></script>

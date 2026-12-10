@@ -207,6 +207,9 @@ async function run(){
   const reportCsv=report+'.csv', week=base+'/backoffice/staff-usage';
   const openGrant=async()=>{
     await goto(owner.p,profile);
+    const details=owner.p.locator('#staff-profile-details');
+    await details.waitFor({state:'visible'});
+    await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
     const form=owner.p.locator('#staff-responsibilities form');
     await form.waitFor();
     return {form,csrf:await form.locator('[name=csrf]').inputValue(),revision:await form.locator('[name=revision]').inputValue(),role:await form.locator('[name=role]').inputValue()};
@@ -284,6 +287,7 @@ async function run(){
   assert.equal(await code(manager.c,contact),403);
   assert.equal(await code(owner.c,contact),200);
   await goto(owner.p,'/backoffice/staff/2');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
   const mf=owner.p.locator('#staff-responsibilities form');
   assert.equal(await mf.locator('input[name=selected]').count(),1);
   await mf.locator('input[value="contacts.prepare"]').check();
@@ -303,6 +307,7 @@ async function run(){
   await manager.p.locator('.t2m-simple-nav [data-delegated-capability="contacts.prepare"]').waitFor({state:'visible'});
   await shot(manager.p,'delegated-manager-navigation');
   await goto(owner.p,'/backoffice/staff/2');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
   await owner.p.locator('#staff-responsibilities input[value="contacts.prepare"]').uncheck();
   await owner.p.locator('#staff-responsibilities').getByRole('button',{name:'Save responsibilities'}).click();
   await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
@@ -341,7 +346,20 @@ async function run(){
    await win.getByRole('button',{name:'Minimize',exact:true}).click();
    await nav.getByRole('button',{name:'Administration',exact:true}).click();
    const admin=actor.p.locator('[data-window-id="route:/backoffice"]');
-   await admin.frameLocator('iframe').getByRole('link',{name:/Back to My Day/}).click();
+   const adminFrame=admin.frameLocator('iframe');
+   await adminFrame.locator('.t2m-admin-compact').waitFor();
+   const layout=await adminFrame.locator('.t2m-admin-compact').evaluate(root=>{
+     const links=[...root.querySelectorAll('a.t2m-admin-compact-link')];
+     const bottom=Math.max(...links.map(a=>a.getBoundingClientRect().bottom));
+     return {links:links.map(a=>({href:a.getAttribute('href'),height:a.getBoundingClientRect().height,name:a.getAttribute('aria-label')})),bottom,viewport:window.innerHeight,scrollWidth:document.documentElement.scrollWidth,width:window.innerWidth};
+   });
+   assert.equal(layout.links.length,actor===owner?23:19,'Every existing authorised launcher must be retained');
+   assert.equal(new Set(layout.links.map(a=>a.href)).size,layout.links.length);
+   assert.ok(layout.links.every(a=>a.height>=40&&a.height<=64&&a.name),'Compact readable targets');
+   assert.ok(layout.bottom<=layout.viewport+2,'Administration must fit the actual OS frame: '+JSON.stringify(layout));
+   assert.ok(layout.scrollWidth<=layout.width+2);
+   await shot(actor.p,'compact-administration-'+(actor===owner?'owner':'manager'));
+   await adminFrame.getByRole('link',{name:/Back to My Day/}).click();
    await actor.p.locator('[data-window-id="route:/backoffice"].is-minimized').waitFor({state:'attached'});
    assert.equal(await actor.p.locator('.t2m-os-window').count(),2);
    assert.equal(await actor.p.locator('.t2m-os-window:not(.is-minimized)').count(),0);
@@ -359,6 +377,21 @@ async function run(){
    assert.equal(await actor.p.locator('[data-window-id="route:/workspace"]').count(),0);
    await shot(actor.p,'os-return-my-day-'+(actor===owner?'owner':'manager'));
   }
+  // Actual panel template at mobile/tablet and the reference desktop sizes.
+  for(const width of [320,390,768,1150]){
+   await owner.p.setViewportSize({width,height:820});
+   await goto(owner.p,'/backoffice?panel=1');
+   const result=await owner.p.locator('.t2m-admin-compact').evaluate(root=>{
+     const links=[...root.querySelectorAll('a.t2m-admin-compact-link')];
+     return {count:links.length,width:window.innerWidth,scroll:document.documentElement.scrollWidth,bottom:Math.max(...links.map(a=>a.getBoundingClientRect().bottom)),height:window.innerHeight,inside:links.every(a=>{const b=a.getBoundingClientRect();return b.left>=0&&b.right<=window.innerWidth+1&&b.height>=40;})};
+   });
+   assert.equal(result.count,23);assert.ok(result.inside,JSON.stringify(result));
+   assert.ok(result.scroll<=result.width+2,JSON.stringify(result));
+   if(width===1150)assert.ok(result.bottom<=result.height+2,JSON.stringify(result));
+   await shot(owner.p,'compact-administration-'+width);
+  }
+  await owner.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_COMPACT_ADMIN_BROWSER_PASS: exact Owner/Manager launcher counts, actual OS frame fit, mobile 320/390/tablet 768/reference 1150 widths, no horizontal overflow.');
   console.log('TK2M_OS_RETURN_HOME_BROWSER_PASS: actual Administration and review template links preserve parent My Day and open windows.');
   await goto(staff.p,'/__qa/os-navigation');
   await staff.p.locator('.t2m-simple-nav').waitFor();
