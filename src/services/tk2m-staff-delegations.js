@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'imports.correct',label:'Monthly Import — correct and recheck unresolved staging rows (no approvals or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'imports.review',label:'Monthly Import — resolve pending match conflicts or defer/reject other staff’s staging records (no fixed creation approval or publication)',group:'Data & verification',path:'/backoffice/monthly-import-management/exceptions',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'imports.process',label:'Monthly Import — process and automatically approve deterministic exact matches only (no manual approvals or finalisation)',group:'Data & verification',path:'/backoffice/data-import/process',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'customers.account_details',label:'Customer Details — set verified account number, lifecycle and line status (no merge, archive or linked-account reassignment)',group:'Customers & assignments',path:'/customers/account-details',icon:'C',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'imports.upload',label:'Monthly Import — upload supplier reports into staging only (no matching, decisions or finalisation)',group:'Data & verification',path:'/backoffice/data-import/upload',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
@@ -35,7 +37,7 @@ const PROTECTED = Object.freeze([
 ]);
 const PENDING = Object.freeze([
   'Protected account identity corrections and additional customer workflows','Optional Excel delivery',
-  'Merge Planner proposal storage and independent approval','Monthly import exception correction, manual approvals and finalisation','Other task administration',
+  'Merge Planner proposal storage and independent approval','Monthly import protected fixed creation approval, legacy individual decisions, finalisation and retry','Other task administration',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));

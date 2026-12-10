@@ -69,3 +69,7 @@ Two distinct extra capabilities `attendance.leave` and `attendance.time` reuse t
 ## Monthly import processing
 
 `imports.process` is independent from upload, report and manual exception/finalisation authority. It reuses the canonical matching engine and deterministic exact-match auto-approval, with a focused confirmation screen. For a delegated actor, legacy staging confirmation, matching, exact-match approval and actual-actor audit commit atomically under the existing permission lock. The original management flow is preserved. Manual decisions, retry and finalisation remain under their original guards; no customer record is finalised. No schema change.
+
+## Staging exception correction and review
+
+`imports.correct` and `imports.review` independently reuse the existing exception queue and actions. Delegated users see only eligible pending rows and their permitted forms. A session token, original-row revision, locked fresh grant and eligibility checks protect every write. Ordinary correction does not reset previously decided or completed rows or protected identity/historical evidence. Review can link a stored existing candidate or defer/reject another staff member's row; it cannot approve fixed creation, review its own uploaded/corrected row, retry live writes, or finalise. Existing Owner/Manager workflow remains unchanged. Actual actor audit and matching safety checks remain transactional. No schema change.

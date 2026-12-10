@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const crypto=require('node:crypto');
 const { requireAuth } = require('../middleware/auth');
 const staffDelegation = require('../middleware/tk2m-staff-delegation');
 const {
@@ -16,6 +17,7 @@ const {
 } = require('../services/monthly-import-bulk-finaliser');
 const {
   loadExceptionQueue,
+  exceptionRevision,delegatedExceptionEligible,
   correctExceptionRow,
   linkExistingTarget,
   decideException
@@ -41,8 +43,34 @@ function ownerManagerOnly(req, res, next) {
 
 // Viewing evidence is distinct from approval, retry and publication authority.
 const reportAccess = staffDelegation.guard('imports.report',['owner','manager'],ownerManagerOnly);
+const exceptionAccess=staffDelegation.guardAny(['imports.correct','imports.review'],['owner','manager'],ownerManagerOnly);
+const correctionAccess=staffDelegation.guard('imports.correct',['owner','manager'],ownerManagerOnly);
+const reviewAccess=staffDelegation.guard('imports.review',['owner','manager'],ownerManagerOnly);
 const canManageImports = req => allowedRoles.has(String(req.session.user?.role || '').toLowerCase());
 
+function exceptionCsrf(req){if(!req.session.monthlyImportExceptionCsrf)req.session.monthlyImportExceptionCsrf=crypto.randomBytes(32).toString('hex');return req.session.monthlyImportExceptionCsrf;}
+function sameToken(a,b){return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));}
+function exceptionError(status,message){return Object.assign(new Error(message),{status});}
+function exceptionOptions(req,res,cap){
+  if(canManageImports(req))return {};
+  if(!sameToken(req.body.exception_csrf,req.session.monthlyImportExceptionCsrf))throw exceptionError(403,'Reopen the exception form before submitting.');
+  const review=cap==='imports.review';
+  return {
+    authorize:async conn=>{if(!await staffDelegation.inTransaction(req,res,conn,cap))throw exceptionError(403,'This exception responsibility has been withdrawn.');},
+    validateRow:async(conn,row)=>{
+      if(!delegatedExceptionEligible(row,{review,actor:req.session.user.id}))throw exceptionError(403,'This record requires management or independent protected review.');
+      if(!sameToken(req.body.exception_revision,exceptionRevision(row)))throw exceptionError(409,'The exception changed. Reopen it before submitting.');
+      if(review){
+        const [[prior]]=await conn.execute("SELECT COUNT(*) n FROM audit_log WHERE staff_id=? AND entity_type='monthly_import_rows' AND entity_id=? AND action_type='monthly_import_exception_corrected'",[req.session.user.id,row.id]);
+        if(Number(prior.n))throw exceptionError(403,'A different authorised reviewer must decide a record you corrected.');
+      }
+    }
+  };
+}
+function exceptionFailure(req,res,error){
+  if(!canManageImports(req)&&[400,403,409].includes(error.status))return res.status(error.status).render('error',{title:'Monthly Import exception',message:error.message});
+  return exceptionRedirect(req,res,canManageImports(req)?error.message:'Exception could not be saved. Reopen the record and check its current status.',true);
+}
 function panelMode(req) {
   return String(req.query.panel || req.body.panel || '') === '1';
 }
@@ -102,12 +130,18 @@ router.get('/backoffice/monthly-import-management/bulk/preview',
   });
 
 router.get('/backoffice/monthly-import-management/exceptions',
-  requireAuth, ownerManagerOnly, async (req, res, next) => {
+  requireAuth, exceptionAccess, async (req, res, next) => {
     try {
-      const queue = await loadExceptionQueue(req.query, { panelMode: panelMode(req) });
+      const manager=canManageImports(req);
+      const allowCorrection=manager||await staffDelegation.has(req,res,'imports.correct',{log:false});
+      const allowReview=manager||await staffDelegation.has(req,res,'imports.review',{log:false});
+      const eligibleRow=row=>manager||(allowCorrection&&delegatedExceptionEligible(row))||(allowReview&&delegatedExceptionEligible(row,{review:true,actor:req.session.user.id}));
+      const queue = await loadExceptionQueue(req.query, { panelMode: panelMode(req),eligibleRow,allowLiveSearch:allowReview,candidateOnly:!manager });
       res.render('monthly-import-exceptions', {
         title: 'Resolve Monthly Import Exceptions',
         ...queue,
+        manager,allowCorrection,allowReview,exceptionCsrf:manager?'':exceptionCsrf(req),
+        rows:queue.rows.map(row=>({...row,canCorrect:manager||allowCorrection&&delegatedExceptionEligible(row),canReview:manager||allowReview&&delegatedExceptionEligible(row,{review:true,actor:req.session.user.id}),exceptionRevision:exceptionRevision(row)})),
         returnQuery: new URLSearchParams(req.query).toString(),
         notice: String(req.query.notice || '').slice(0, 500),
         error: String(req.query.error || '').slice(0, 500)
@@ -116,46 +150,47 @@ router.get('/backoffice/monthly-import-management/exceptions',
   });
 
 router.post('/backoffice/monthly-import-management/exceptions/:rowId/correct',
-  requireAuth, ownerManagerOnly, async (req, res) => {
+  requireAuth, correctionAccess, async (req, res) => {
     try {
       const fields = {};
       for (const key of ['customer_name', 'phone_original', 'account_number']) {
         if (Object.prototype.hasOwnProperty.call(req.body, key)) fields[key] = req.body[key];
       }
-      const safety = await correctExceptionRow(req.params.rowId, fields, operationContext(req));
+      const safety = await correctExceptionRow(req.params.rowId, fields, operationContext(req),exceptionOptions(req,res,'imports.correct'));
       return exceptionRedirect(req, res, safety.safe
         ? 'Record corrected and rechecked. It is now safe and has returned to bulk approval.'
         : `Record corrected and rechecked. It still needs attention: ${safety.reason}`);
     } catch (error) {
-      return exceptionRedirect(req, res, error.message, true);
+      return exceptionFailure(req,res,error);
     }
   });
 
 router.post('/backoffice/monthly-import-management/exceptions/:rowId/link',
-  requireAuth, ownerManagerOnly, async (req, res) => {
+  requireAuth, reviewAccess, async (req, res) => {
     try {
       const safety = await linkExistingTarget(
-        req.params.rowId, req.body.target_type, req.body.target_id, operationContext(req)
+        req.params.rowId, req.body.target_type, req.body.target_id, operationContext(req),exceptionOptions(req,res,'imports.review')
       );
       return exceptionRedirect(req, res, safety.safe
         ? 'Live record selected and rechecked. The imported record is now safe for bulk approval.'
         : `Live record selected, but the imported record still needs attention: ${safety.reason}`);
     } catch (error) {
-      return exceptionRedirect(req, res, error.message, true);
+      return exceptionFailure(req,res,error);
     }
   });
 
 router.post('/backoffice/monthly-import-management/exceptions/:rowId/decision',
-  requireAuth, ownerManagerOnly, async (req, res) => {
+  requireAuth, reviewAccess, async (req, res) => {
     try {
+      if(!canManageImports(req)&&!['defer','reject'].includes(String(req.body.decision)))throw exceptionError(403,'Protected fixed creation approval remains with management.');
       const safety = await decideException(
-        req.params.rowId, req.body.decision, req.body.reason, operationContext(req)
+        req.params.rowId, req.body.decision, req.body.reason, operationContext(req),exceptionOptions(req,res,'imports.review')
       );
       return exceptionRedirect(req, res, safety.safe
         ? 'Decision saved. This record is now safe for bulk approval.'
         : `Decision saved. The record remains excluded: ${safety.reason}`);
     } catch (error) {
-      return exceptionRedirect(req, res, error.message, true);
+      return exceptionFailure(req,res,error);
     }
   });
 
