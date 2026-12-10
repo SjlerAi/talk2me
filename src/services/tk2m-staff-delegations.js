@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'ownership.resolve',label:'Manage conflicts — client ownership and competing claims',group:'Customers & assignments',path:'/approvals?tab=client_claims',icon:'◆',baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'upgrades.oversight',label:'Upgrade Work Management — team progress and worklist history (view only)',group:'Upgrades',path:'/upgrade-worklists',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'staff.usage.daily', label:'Daily Screen Usage (including CSV)', group:'Reports', path:'/backoffice/staff-usage/daily', icon:'▤', baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'staff.usage.weekly', label:'Weekly Detailed Staff Audit (including CSV)', group:'Reports', path:'/backoffice/staff-usage', icon:'▦', baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'contacts.prepare', label:'Customer Contact Lists (all records: view, copy and export only)', group:'Customers', path:'/backoffice/contact-lists', icon:'☷', baseline:Object.freeze(['owner'])}),
@@ -15,7 +17,7 @@ const PROTECTED = Object.freeze([
   'Owner email, Zippy identity and external customer sending'
 ]);
 const PENDING = Object.freeze([
-  'Customer edits and account assignments','Upgrade team oversight, optional Excel delivery and supplier reconciliation',
+  'Customer edits and general account assignments','Optional Excel delivery and supplier reconciliation',
   'Merge Planner and data review decisions','Imports and reconciliation','Team task and attendance administration',
   'Master Register and historical evidence','Office document tools and authorised communication workflows'
 ]);
@@ -56,7 +58,7 @@ function selection(body,role) {
   }
   return selected.map(key=>{
     if(!BY_KEY.has(key)||inherited(role,key))throw fail(400,'Unknown, protected or already inherited permission.');
-    const start=date(starts[key]),end=ends[key]===''||ends[key]===undefined?null:date(ends[key]);
+    const start=starts[key]===undefined||starts[key]===''?businessDay():date(starts[key]),end=ends[key]===''||ends[key]===undefined?null:date(ends[key]);
     if(!start||((ends[key]!==''&&ends[key]!==undefined)&&!end)||end&&end<start)throw fail(400,'Choose valid start and end dates for every selected responsibility.');
     return {capability:key,granted_role:role,starts_on:start,ends_on:end};
   }).sort((a,b)=>a.capability.localeCompare(b.capability));
