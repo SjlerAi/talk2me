@@ -4,6 +4,9 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../config/db');
 const {requireOwner}=require('../middleware/auth');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const verifyAccess=delegation.guard('upgrades.grouped_verify',['owner','manager'],requireOwner);
+const management=req=>['owner','manager'].includes(req.session?.user?.role);
 const resolver=require('../services/grouped-upgrade-resolver');
 const customers=require('../services/grouped-upgrade-customer-resolver');
 const router=express.Router();
@@ -82,10 +85,17 @@ function mayApproveMobile(line,matched){
   return {allowed:true,reason:'Number and account pass automated checks. Management must still confirm the source information before approving.'};
 }
 
-router.get('/grouped-upgrade-accounts/line/:id/review',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts/line/:id/review',verifyAccess,async(req,res,next)=>{
   try{
     const id=positive(req.params.id);if(!id)return errorPage(res,'Invalid line identifier.',404);
     const line=await getLine(id);if(!line)return errorPage(res,'Line not found in the current grouped import.',404);
+    if(!management(req)){
+      const conn=await db.getConnection();let verification;
+      try{await conn.beginTransaction();verification=await resolver.delegatedVerification(conn,id);await conn.rollback();}finally{conn.release();}
+      const [history]=await db.execute('SELECT h.*,s.full_name reviewer_name FROM ga26_line_review_history h LEFT JOIN staff_users s ON s.id=h.reviewer_id WHERE h.line_id=? ORDER BY h.id DESC LIMIT 25',[id]);
+      res.set('Cache-Control','private, no-store');
+      return res.render('grouped-upgrade-line-review',{title:'Verify grouped telephone line',line:verification.line,verification,history,csrfToken:tokenFor(req),flash:inputText(req.query.message,250),error:inputText(req.query.error,500)});
+    }
     const matched=await candidates(line);
     const [siblings]=await db.execute('SELECT id,phone,review_required,review_state,service_type FROM ga26_lines WHERE ga_account_id=? AND batch_id=? ORDER BY id',[line.group_id,line.batch_id]);
     const [history]=await db.execute("SELECT h.*,s.full_name reviewer_name FROM ga26_line_review_history h "+
@@ -119,7 +129,7 @@ router.post('/grouped-upgrade-accounts/line/:id/review',requireOwner,(req,res)=>
   return res.redirect(303,(res.locals.basePath??'/talk2me')+'/grouped-upgrade-accounts/line/'+id+'/review?'+params.toString());
 });
 
-router.post('/grouped-upgrade-accounts/line/:id/resolve',requireOwner,async(req,res,next)=>{
+router.post('/grouped-upgrade-accounts/line/:id/resolve',verifyAccess,async(req,res,next)=>{
   const id=positive(req.params.id);
   if(!id)return errorPage(res,'Invalid line identifier.',404);
   if(!validToken(req))return errorPage(res,'Please refresh the review screen and select the correction again.',403);
@@ -129,7 +139,11 @@ router.post('/grouped-upgrade-accounts/line/:id/resolve',requireOwner,async(req,
   const conn=await db.getConnection();
   try{
     await conn.beginTransaction();
-    const result=await resolver.applyResolution(conn,{
+    const delegated=!management(req);
+    if(delegated&&!await delegation.inTransaction(req,res,conn,'upgrades.grouped_verify')){await conn.rollback();return res.sendStatus(403);}
+    if(delegated&&!['approve_mobile','service_type'].includes(action)){await conn.rollback();return res.sendStatus(403);}
+    const resolve=delegated?resolver.applyDelegatedVerification:resolver.applyResolution;
+    const result=await resolve(conn,{
       lineId:id,action,values:req.body,userId,
       ip:req.ip||'',userAgent:req.get('user-agent')||''
     });
@@ -141,6 +155,7 @@ router.post('/grouped-upgrade-accounts/line/:id/resolve',requireOwner,async(req,
     return res.redirect((res.locals.basePath??'/talk2me')+'/grouped-upgrade-accounts?'+params.toString());
   }catch(e){
     try{await conn.rollback()}catch(_){}
+    if(!management(req)&&[400,403,409].includes(e?.status))return errorPage(res,e.message,e.status);
     if(e instanceof resolver.ResolutionBlocked){
       const params=new URLSearchParams({
         ...(String(req.body.panel)==='1'?{panel:'1'}:{}),error:e.message

@@ -61,6 +61,31 @@
 .gar .head .button{width:auto}.gar .flex{align-items:flex-start}.gar h1{font-size:22px}}
 @media(prefers-reduced-motion:no-preference){.gar label.choice{transition:background .12s,border-color .12s}}
 </style>
+<% if(typeof verification!=='undefined'){ %>
+<section class="gar">
+  <div class="head"><div><div class="eyebrow">My Responsibilities / Grouped upgrade accounts</div><h1>Verify telephone line <%= line.phone %></h1><p>Account <strong><%= line.account_number||'Not supplied' %></strong> — <%= line.account_name||'Name missing' %></p></div><a class="button secondary" href="<%= basePath %>/grouped-upgrade-accounts?mode=review<%= panelMode?'&panel=1':'' %>">Back to review cases</a></div>
+  <% if(flash){ %><div class="notice success" role="status"><%= flash %></div><% } %>
+  <% if(error){ %><div class="notice warning" role="alert"><%= error %></div><% } %>
+  <div class="panel"><h2>Current evidence</h2><p><%= String(line.line_status||'').replaceAll('_',' ') %> · <%= String(line.base_status||'').replaceAll('_',' ') %> · <%= String(line.review_state||'').replaceAll('_',' ') %></p>
+    <div class="statgrid"><div class="stat"><small>Verified CRM account</small><strong><%= verification.account?.account_number||'Not established' %></strong><%= verification.account?.display_name||'Account must remain pending if unverified' %></div>
+    <div class="stat"><small>Customer matches</small><strong><%= verification.clients.length %></strong><% verification.clients.forEach(c=>{ %><div class="record"><%= c.client_name %> — CRM #<%= c.id %><br>Account: <%= c.account_number||'Not recorded' %></div><% }) %></div>
+    <div class="stat"><small>Supplier matches</small><strong><%= verification.base.length %></strong><% verification.base.forEach(b=>{ %><div class="record">Source line #<%= b.id %> — <%= b.account_code||b.account_code_core||'No account' %></div><% }) %></div></div>
+    <p>No customer is created, moved or merged. Existing tasks, distinct lines, ownership and contract history are preserved.</p>
+  </div>
+  <div class="panel"><h2>Verify this individual line</h2>
+    <% if(verification.safeMobile||verification.serviceTypes.length){ %>
+    <form method="post" action="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/resolve" class="resolve-card">
+      <input type="hidden" name="csrf_token" value="<%= csrfToken %>"><input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>"><input type="hidden" name="verification_revision" value="<%= verification.revision %>">
+      <% if(verification.safeMobile){ %><input type="hidden" name="action" value="approve_mobile"><p>Current evidence supports the existing mobile account-to-line relationship.</p><% }else{ %><input type="hidden" name="action" value="service_type"><label>Verified service type<select name="service_type" required><option value="">Choose a service type</option><% verification.serviceTypes.forEach(type=>{ %><option value="<%= type %>"><%= {voip:'VoIP / internet telephone',fixed:'Fixed landline',other:'Other non-mobile service'}[type] %></option><% }) %></select></label><% } %>
+      <label>Evidence / reason<textarea name="verification_reason" required minlength="8" maxlength="500" rows="3" placeholder="Record how you verified the source information"></textarea></label>
+      <label class="choice"><input type="checkbox" name="confirm_evidence" value="yes" required><span>I have checked the current evidence for this exact number.</span></label>
+      <button type="submit" class="update-btn">Save verified line</button>
+    </form>
+    <% }else{ %><p class="notice warning"><%= verification.reason %></p><% } %>
+  </div>
+  <div class="panel"><h2>Review history</h2><% if(!history.length){ %><p>No recorded decisions.</p><% }else{ %><div class="tablewrap"><table><thead><tr><th>Reviewer</th><th>Decision</th><th>Evidence</th></tr></thead><tbody><% history.forEach(h=>{ %><tr><td><%= h.reviewer_name||'Staff #'+h.reviewer_id %></td><td><%= h.decision %></td><td><%= h.note %></td></tr><% }) %></tbody></table></div><% } %></div>
+</section>
+<% }else{ %>
 <section class="gar">
   <div class="head">
     <div>
@@ -327,3 +352,5 @@
     <% } %>
   </div>
 </section>
+
+<% } %>
