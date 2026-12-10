@@ -17,6 +17,7 @@ const { claimClient } = require('../services/client-claim');
 const {changeProspect,returnFilters}=require('../services/tk2m-prospect-row-actions');
 const staffDelegation=require('../middleware/tk2m-staff-delegation');
 const {renderDelegatedCommand}=require('../services/tk2m-delegated-command-report');
+const inquiryResponsibilities=require('../services/tk2m-inquiry-responsibilities');
 
 const router = express.Router();
 
@@ -32,6 +33,10 @@ function requireOwnerRole(req, res, next) {
   next();
 }
 
+const inquiryRoles=['owner','manager','admin'];
+const inquiryAccess=staffDelegation.guardAny(['work.inquiries_coordinate','work.inquiries_resolve'],inquiryRoles,requireOwnerRole);
+const workAccess=staffDelegation.guardAny(['work.inquiries_report','work.inquiries_coordinate','work.inquiries_resolve'],inquiryRoles,requireOwnerRole);
+function inquiryFailure(res,e,next){if([400,403,404,409].includes(e.status))return res.status(e.status).render('error',{title:'Inquiry responsibilities',message:e.message});return next(e);}
 function defaultLanding(user) {
   if (!user) return '/login';
   return '/workspace';
@@ -520,13 +525,15 @@ router.post('/inquiries/:id/close', requireAuth, async (req, res, next) => {
     const [result] = await db.execute(`UPDATE inquiries
       SET status = 'resolved', completed_at = NOW(), completed_by = :completed_by, updated_at = NOW()
       WHERE id = :inquiry_id
-        AND status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')`, {
+        AND status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')
+        AND (:management=1 OR COALESCE(assigned_staff_id,staff_id)=:completed_by)`, {
       inquiry_id: inquiryId,
+      management:isOwnerRole(req.session.user)?1:0,
       completed_by: req.session.user.id
     });
 
     if (!result.affectedRows) {
-      return res.status(404).json({ ok: false, message: 'Inquiry is already closed or could not be found.' });
+      return res.status(404).json({ ok: false, message: 'Inquiry is not assigned to you, is already closed or could not be found.' });
     }
 
     res.json({ ok: true, message: 'Inquiry closed successfully.' });
@@ -542,10 +549,14 @@ router.get('/backoffice-old', requireAuth, requireOwnerRole, (req, res) => {
   return res.redirect(302, `${res.locals.basePath}/backoffice${res.locals.panelMode ? '?panel=1' : ''}`);
 });
 
-router.get('/backoffice/inquiries/:id', requireAuth, requireOwnerRole, (req, res) => res.redirect(`${res.locals.basePath}/dashboard/inquiries/${req.params.id}`));
+router.get('/backoffice/inquiries/:id', requireAuth, inquiryAccess, (req, res) => res.redirect(`${res.locals.basePath}/dashboard/inquiries/${req.params.id}`));
 
-router.get('/dashboard/inquiries/:id', requireAuth, requireOwnerRole, async (req, res, next) => {
+router.get('/dashboard/inquiries/:id', requireAuth, inquiryAccess, async (req, res, next) => {
   try {
+    if(!isOwnerRole(req.session.user)){
+      const responsibility=await inquiryResponsibilities.read(req,res,req.params.id);res.set('Cache-Control','private,no-store');
+      return res.render('backoffice-case',{title:'Case #'+responsibility.inquiry.id,responsibility,inquiry:responsibility.inquiry,saved:req.query.saved});
+    }
     const inquiryId = Number(req.params.id);
     const [[inq]] = await db.execute(`SELECT i.*, c.category_name, cl.account_number, cl.package_name, cl.handset, cl.upgrade_date, cl.monthly_invoice_amount,
       COALESCE(s.full_name,'Unassigned') staff_member, COALESCE(cb.full_name,'') completed_by_name, COALESCE(ass.full_name,'') assigned_staff_member
@@ -563,13 +574,17 @@ router.get('/dashboard/inquiries/:id', requireAuth, requireOwnerRole, async (req
       FROM inquiry_notes n LEFT JOIN staff_users s ON s.id=n.staff_id
       WHERE n.inquiry_id=:inquiryId ORDER BY n.created_at DESC`, { inquiryId });
     res.render('backoffice-case', { title: `Case #${inquiryId}`, inquiry: inq, categories, staff, notes, saved: req.query.saved });
-  } catch (e) { next(e); }
+  } catch (e) { return inquiryFailure(res,e,next); }
 });
 
-router.post('/backoffice/inquiries/:id', requireAuth, requireOwnerRole, (req, res) => res.redirect(307, `${res.locals.basePath}/dashboard/inquiries/${req.params.id}`));
+router.post('/backoffice/inquiries/:id', requireAuth, inquiryAccess, (req, res) => res.redirect(307, `${res.locals.basePath}/dashboard/inquiries/${req.params.id}`));
 
-router.post('/dashboard/inquiries/:id', requireAuth, requireOwnerRole, async (req, res, next) => {
+router.post('/dashboard/inquiries/:id', requireAuth, inquiryAccess, async (req, res, next) => {
   try {
+    if(!isOwnerRole(req.session.user)){
+      const result=await inquiryResponsibilities.save(req,res,req.params.id);
+      return res.redirect(303,res.locals.basePath+(result.resolved?'/work-centre?view=all&resolved=1':'/dashboard/inquiries/'+result.id+'?saved=1'));
+    }
     const inquiryId = Number(req.params.id);
     const {
       category_id, status, follow_up_at, result_found, action_taken,
@@ -616,7 +631,7 @@ router.post('/dashboard/inquiries/:id', requireAuth, requireOwnerRole, async (re
     }
 
     res.redirect(`${res.locals.basePath}/dashboard/inquiries/${inquiryId}?saved=1`);
-  } catch (e) { next(e); }
+  } catch (e) { return inquiryFailure(res,e,next); }
 });
 
 
@@ -1552,12 +1567,16 @@ router.get('/customers/:id/360', requireAuth, async (req,res,next) => {
 router.use(require('./upgrade-management'));
 router.use(require('./upgrade-worklists'));
 
-router.get('/work-centre', requireAuth, staffDelegation.guard('work.inquiries_report',['owner','manager','admin'],requireOwnerRole), async (req,res,next) => {
+router.get('/work-centre', requireAuth, workAccess, async (req,res,next) => {
   try {
     const view=String(req.query.view||'overdue'); const where=["i.status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')"];
     if(view==='today') where.push('DATE(i.follow_up_at)=CURRENT_DATE()'); else if(view==='unassigned') where.push('COALESCE(i.assigned_staff_id,i.staff_id) IS NULL'); else if(view==='all'){} else where.push('i.follow_up_at<NOW()');
-    const [rows]=await db.query(`SELECT i.*,ic.category_name,COALESCE(a.full_name,s.full_name,'Unassigned') responsible_name FROM inquiries i LEFT JOIN inquiry_categories ic ON ic.id=i.category_id LEFT JOIN staff_users a ON a.id=i.assigned_staff_id LEFT JOIN staff_users s ON s.id=i.staff_id WHERE ${where.join(' AND ')} ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,i.follow_up_at LIMIT 1000`);
-    res.render('work-centre',{title:'Work Centre',rows,view,delegatedWork:!isOwnerRole(req.session.user)});
+    const delegatedWork=!isOwnerRole(req.session.user);
+    const canManageInquiry=delegatedWork&&(await staffDelegation.has(req,res,'work.inquiries_coordinate',{log:false})||await staffDelegation.has(req,res,'work.inquiries_resolve',{log:false}));
+    const canReport=!delegatedWork||await staffDelegation.has(req,res,'work.inquiries_report',{log:false});
+    if(!canReport)where.push("(COALESCE(i.assigned_staff_id,i.staff_id) IS NULL OR COALESCE(a.role,s.role) IS NOT NULL AND COALESCE(a.role,s.role)<>'owner')");
+    const [rows]=await db.query(`SELECT i.*,ic.category_name,COALESCE(a.full_name,s.full_name,'Unassigned') responsible_name,CASE WHEN i.assigned_staff_id IS NOT NULL THEN a.role ELSE s.role END responsible_role FROM inquiries i LEFT JOIN inquiry_categories ic ON ic.id=i.category_id LEFT JOIN staff_users a ON a.id=i.assigned_staff_id LEFT JOIN staff_users s ON s.id=i.staff_id WHERE ${where.join(' AND ')} ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,i.follow_up_at LIMIT 1000`);
+    res.render('work-centre',{title:'Work Centre',rows,view,delegatedWork,canManageInquiry,resolved:req.query.resolved==='1'});
   } catch(e){next(e);}
 });
 

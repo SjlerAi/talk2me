@@ -104,3 +104,7 @@ Independent `billing.report` (internal report and original PDFs), `billing.uploa
 ## Fixed account and service maintenance
 
 `fixed.contact_details` and `fixed.service_details` independently expose a bounded search within the existing Fixed Services Centre and its canonical account/service edit forms. Exact server allowlists, fresh locked permissions, complete original-row revision, verification reason and transactional audit. Fixed customer identity, account link, authority, assigned staff, service identifiers, contract dates and status cannot change through these responsibilities. No creation or cancellation. Existing management and ordinary staff change-request workflow retained.
+
+## Team inquiry coordination and resolution
+
+`work.inquiries_coordinate` and `work.inquiries_resolve` share the existing Work Centre and Case screen. Coordinate open non-owner inquiries (active category/staff, priority, deadline, open status); independently resolve with verified result, action, reason and actual employee. Fresh transactional grant, CSRF, exact original-record revision, canonical notes and bounded audit without exposing private owner reminders. No cancellation, reopening, protected owner work or customer ownership changes. The legacy direct closure now retains management and own-responsible staff access while denying closure of another employee's inquiry.
