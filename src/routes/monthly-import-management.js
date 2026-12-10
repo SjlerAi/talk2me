@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { requireAuth } = require('../middleware/auth');
+const staffDelegation = require('../middleware/tk2m-staff-delegation');
 const {
   STATUS_RULES,
   loadManagement,
@@ -38,6 +39,10 @@ function ownerManagerOnly(req, res, next) {
   next();
 }
 
+// Viewing evidence is distinct from approval, retry and publication authority.
+const reportAccess = staffDelegation.guard('imports.report',['owner','manager'],ownerManagerOnly);
+const canManageImports = req => allowedRoles.has(String(req.session.user?.role || '').toLowerCase());
+
 function panelMode(req) {
   return String(req.query.panel || req.body.panel || '') === '1';
 }
@@ -64,7 +69,7 @@ function exceptionRedirect(req, res, message, isError = false) {
   return res.redirect(`${res.locals.basePath}/backoffice/monthly-import-management/exceptions?${query.toString()}`);
 }
 
-router.get('/backoffice/monthly-import-management', requireAuth, ownerManagerOnly, async (req, res, next) => {
+router.get('/backoffice/monthly-import-management', requireAuth, reportAccess, async (req, res, next) => {
   try {
     const [management,bulkPreview]=await withImportSnapshot(async connection=>[
       await loadManagement(req.query,{connection,panelMode:panelMode(req)}),
@@ -73,6 +78,7 @@ router.get('/backoffice/monthly-import-management', requireAuth, ownerManagerOnl
     res.render('monthly-import-management', {
       title: 'Monthly Import Management',
       ...management,
+      canManageImports: canManageImports(req),
       rows:withEvidence(management.rows,bulkPreview),
       bulkPreview,
       statusRules: STATUS_RULES,
@@ -83,11 +89,12 @@ router.get('/backoffice/monthly-import-management', requireAuth, ownerManagerOnl
 });
 
 router.get('/backoffice/monthly-import-management/bulk/preview',
-  requireAuth, ownerManagerOnly, async (req, res, next) => {
+  requireAuth, reportAccess, async (req, res, next) => {
     try {
       const preview = await loadBulkPreview(req.query);
       res.render('monthly-import-bulk-preview', {
         title: 'Preview Safe Monthly Import Records',
+        canManageImports: canManageImports(req),
         preview,
         returnQuery: new URLSearchParams(req.query).toString()
       });
@@ -170,7 +177,7 @@ router.post('/backoffice/monthly-import-management/bulk/finalise',
     } catch (error) { next(error); }
   });
 
-router.get('/backoffice/monthly-import-management.csv', requireAuth, ownerManagerOnly, async (req, res, next) => {
+router.get('/backoffice/monthly-import-management.csv', requireAuth, reportAccess, async (req, res, next) => {
   try {
     const [management,preview]=await withImportSnapshot(async connection=>[
       await loadManagement(req.query,{connection,exportAll:true,panelMode:panelMode(req)}),

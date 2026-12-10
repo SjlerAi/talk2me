@@ -100,8 +100,8 @@ async function run(){
       if(request==='../middleware/auth'&&parent?.filename?.includes(path.sep+'src'+path.sep))return {requireAuth:()=>{}};
       return original.apply(this,arguments);
     };
-    let ar,cr,tr,claim,viralco;
-    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
+    let ar,cr,tr,importReport,claim,viralco;
+    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');importReport=require('../src/routes/monthly-import-management');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
     const get=route(ar,'get','/approvals'),decide=route(cr,'post','/client-claims/:id/owner-decision');
     const accept=route(tr,'post','/tasks/:id/accept'),sendBack=route(tr,'post','/tasks/:id/return');
     const status=async id=>(await fixture.execute('SELECT status FROM data_change_requests WHERE id=?',[id]))[0][0].status;
@@ -329,6 +329,33 @@ async function run(){
       }
     }
     console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; grant, list, exact authorization, indefinite expiry, revoke for each eligible role');
+    // Exercise the mounted route guards against real persisted grants. The
+    // report service and full template render are tested by the import validator.
+    const importKey='imports.report';
+    const reportPaths=['/backoffice/monthly-import-management','/backoffice/monthly-import-management/bulk/preview','/backoffice/monthly-import-management.csv'];
+    const writePaths=['/backoffice/monthly-import-management/exceptions/:rowId/correct','/backoffice/monthly-import-management/exceptions/:rowId/link','/backoffice/monthly-import-management/exceptions/:rowId/decision','/backoffice/monthly-import-management/bulk/finalise','/backoffice/monthly-import-management/actions/:id/retry'];
+    async function importGate(method,pattern,actor){
+      const layer=importReport.stack.find(x=>x.route?.path===pattern&&x.route.methods[method]);
+      assert.ok(layer,method+' '+pattern);
+      const gate=layer.route.stack[1].handle;
+      return new Promise((resolve,reject)=>{
+        const req={session:{user:actor,loginDate:delegation.businessDay()},headers:{},query:{},body:{}};
+        const res={locals:{isLive:true,basePath:''},set(){return this;},status(n){this.code=n;return this;},render(){resolve(this.code);return this;}};
+        try{gate(req,res,e=>e?reject(e):resolve(200));}catch(e){reject(e);}
+      });
+    }
+    for(const actor of [reviewer,admin]){
+      for(const pathname of reportPaths)assert.equal(await importGate('get',pathname,actor),403);
+      await setKeys(actor,[importKey]);
+      for(const pathname of reportPaths)assert.equal(await importGate('get',pathname,actor),200);
+      assert.equal(await importGate('get','/backoffice/monthly-import-management/exceptions',actor),403);
+      for(const pathname of writePaths)assert.equal(await importGate('post',pathname,actor),403);
+      assert.equal(await importGate('get',reportPaths[0],staff),403);
+      await setKeys(actor,[]);
+      for(const pathname of reportPaths)assert.equal(await importGate('get',pathname,actor),403);
+    }
+    for(const actor of [owner,manager])for(const pathname of reportPaths)assert.equal(await importGate('get',pathname,actor),200);
+    console.log('TK2M_DELEGATED_IMPORT_REPORT_REAL_MARIADB_GATES_PASS');
     const reviewedTask=await createTask('Synthetic delegated team review');
     const sentBack=await createTask('Synthetic delegated return');
     await setKeys(reviewer,['tasks.review']);await setKeys(staff,['tasks.review']);

@@ -1,4 +1,5 @@
 <%
+const allowImportActions = typeof canManageImports !== 'undefined' && canManageImports === true;
 const values = { ...filters };
 const makeQuery = (changes = {}, exclude = []) => {
   const params = new URLSearchParams();
@@ -56,10 +57,10 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
 %>
 <main class="mim-shell">
   <header class="mim-hero">
-    <div><span class="eyebrow">Owner operations</span><h1>Monthly Import Management</h1><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p><p>See each imported customer, the result, and the next management step.</p></div>
+    <div><span class="eyebrow"><%= allowImportActions ? "Owner operations" : "Delegated reporting" %></span><h1>Monthly Import Management</h1><% if(allowImportActions){ %><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p><% } %><p>See each imported customer, the result, and the next management step.</p><% if(!allowImportActions){ %><p>Read-only responsibility. You may view, filter, preview and export; decisions, retries and finalisation require separate authority.</p><% } %></div>
     <nav>
-      <a class="btn" href="<%= basePath %>/backoffice<%= panelMode?'?panel=1':'' %>">Back to Administration</a>
-      <a class="btn" href="<%= basePath %>/backoffice/data-import<%= panelMode?'?panel=1':'' %>">Open Monthly Import</a>
+      <% if(allowImportActions){ %><a class="btn" href="<%= basePath %>/backoffice<%= panelMode?'?panel=1':'' %>">Back to Administration</a>
+      <a class="btn" href="<%= basePath %>/backoffice/data-import<%= panelMode?'?panel=1':'' %>">Open Monthly Import</a><% } else { %><a class="btn" href="<%= basePath %>/my-responsibilities">My Responsibilities</a><% } %>
       <a class="btn primary" href="<%= basePath %>/backoffice/monthly-import-management.csv?<%= makeQuery({}, ['page','page_size']) %>">Export CSV</a>
     </nav>
   </header>
@@ -101,7 +102,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
       </dl>
       <nav aria-label="Safe record actions">
         <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?<%= bulkQuery %>#safe">Preview <%= bulkCounts.safe %> safe records</a>
-        <a class="btn primary" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?<%= bulkQuery %>#confirm">Approve and finalise <%= bulkCounts.safe %> safe records</a>
+        <% if(allowImportActions){ %><a class="btn primary" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?<%= bulkQuery %>#confirm">Approve and finalise <%= bulkCounts.safe %> safe records</a><% } %>
       </nav>
     </article>
 
@@ -120,7 +121,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
         <div><dt>Identity NO recorded — no action</dt><dd><%= bulkCounts.identityRejected||0 %></dd></div>
       </dl>
       <nav aria-label="Exception actions">
-        <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review <%= humanExceptions %> exceptions</a>
+        <% if(allowImportActions){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review <%= humanExceptions %> exceptions</a><% } else { %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/bulk/preview?<%= bulkQuery %>#exceptions">View <%= humanExceptions %> exceptions</a><% } %>
       </nav>
     </article>
   </section>
@@ -160,7 +161,8 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
           <section class="mim-manager-group mim-result"><span class="mim-group-label">Result</span><span class="mim-badge <%= row.status_key %>"><%= resultFor(row) %></span></section>
           <section class="mim-manager-group mim-next-step"><span class="mim-group-label">What needs to happen</span><strong><%= nextStep %></strong></section>
           <section class="mim-manager-group mim-action"><span class="mim-group-label">Action</span>
-            <% if(row.reconciliation_category==='evidence_only'){ %><span class="mim-no-action">Evidence retained</span>
+            <% if(!allowImportActions){ %><span class="mim-no-action">View only</span>
+            <% } else if(row.reconciliation_category==='evidence_only'){ %><span class="mim-no-action">Evidence retained</span>
             <% } else if(row.reconciliation_category==='not_assessed'){ %><span class="mim-no-action">Narrow filters</span>
             <% } else if(row.reconciliation_category==='historical_review'){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= bulkQuery %>">Review evidence</a>
             <% } else if(row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn primary" name="decision" value="approve">Approve fixed creation</button></form>
@@ -182,7 +184,7 @@ const humanExceptions = bulkCounts.excluded - bulkCounts.completed - (bulkCounts
               <div class="mim-wide-detail"><dt>Live IDs</dt><dd>Client <%= row.live_client_id||'—' %> · Account <%= row.live_account_id||'—' %> · Fixed account <%= row.live_fixed_account_id||'—' %> · Fixed service <%= row.live_fixed_service_id||'—' %></dd></div>
               <% if(row.error_text){ %><div class="mim-wide-detail mim-error-detail"><dt>Error</dt><dd><%= row.error_text %></dd></div><% } %>
             </dl>
-            <% if(row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><div class="mim-secondary-actions"><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn danger" name="decision" value="reject">Reject</button><button class="btn" name="decision" value="defer">Defer</button></form></div><% } %>
+            <% if(allowImportActions && row.action_type==='create_fixed_account_and_service' && row.approval_status==='pending' && row.applied_status==='not_applied'){ %><div class="mim-secondary-actions"><form method="post" action="<%= basePath %>/backoffice/data-import/batches/<%= row.batch_id %>/matches/<%= row.match_id %>/decision<%= panelMode?'?panel=1':'' %>"><input type="hidden" name="return_to" value="management"><input type="hidden" name="return_query" value="<%= preservedQuery %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><button class="btn danger" name="decision" value="reject">Reject</button><button class="btn" name="decision" value="defer">Defer</button></form></div><% } %>
           </details>
         </article>
       <% }) %>

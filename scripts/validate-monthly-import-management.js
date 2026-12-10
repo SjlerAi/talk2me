@@ -166,7 +166,7 @@ const mockConnection = {
     proposed_fixed_service_id: null, live_client_id: null, live_account_id: null,
     live_fixed_account_id: null, live_fixed_service_id: null, error_text: null
   };
-  const rendered = ejs.render(view, {
+  const renderData = {
     basePath: '/talk2me', panelMode: true, appVersion: 'test',
     filters: {
       batch: '', customer_name: '', phone: '', account_number: '', source_system: '', import_type: '',
@@ -202,7 +202,23 @@ const mockConnection = {
         match_id: 41, approval_status: 'pending', applied_status: 'not_applied'
       }
     ]
-  }, { filename: viewPath });
+  };
+  const rendered = ejs.render(view, {...renderData,canManageImports:true}, { filename: viewPath });
+  const readOnly = ejs.render(view, {...renderData,canManageImports:false}, { filename: viewPath });
+  assert(readOnly.includes('Read-only responsibility'));
+  assert(readOnly.includes('/backoffice/monthly-import-management.csv?panel=1'));
+  assert(readOnly.includes('/backoffice/monthly-import-management/bulk/preview?panel=1#safe'));
+  assert(readOnly.includes('/backoffice/monthly-import-management/bulk/preview?panel=1#exceptions'));
+  for(const forbidden of ['method="post"','/backoffice/data-import','/approvals?q=','/backoffice/account-intelligence/identity-reviews','/backoffice/monthly-import-management/exceptions?','#confirm'])assert(!readOnly.includes(forbidden),'Delegated report exposed '+forbidden);
+  const previewPath=path.join(root,'views','monthly-import-bulk-preview.ejs');
+  const previewSource=fs.readFileSync(previewPath,'utf8');
+  const previewData={basePath:'/talk2me',panelMode:true,appVersion:'test',returnQuery:'panel=1',preview:{counts:{...renderData.bulkPreview.counts,selected:5},safeRows:[],excludedRows:[]}};
+  assert(ejs.render(previewSource,{...previewData,canManageImports:true}).includes('method="post"'));
+  const readPreview=ejs.render(previewSource,{...previewData,canManageImports:false});
+  assert(readPreview.includes('Read-only responsibility'));
+  assert(!readPreview.includes('method="post"'));
+  assert(!readPreview.includes('/backoffice/monthly-import-management/exceptions?'));
+  console.log('TK2M_DELEGATED_IMPORT_REPORT_RENDER_PASS');
   const defaultMarkup = [...rendered.matchAll(/<article class="mim-result-card">([\s\S]*?)<details class="mim-technical">/g)]
     .map(match => match[1]).join('\n');
   for (const rawValue of ['create_mobile_record', 'new_record', 'not_applied', 'proposed_client_id']) {

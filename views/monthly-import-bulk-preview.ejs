@@ -1,4 +1,5 @@
 <%
+const allowImportActions = typeof canManageImports !== 'undefined' && canManageImports === true;
 const scopeSuffix = returnQuery ? `?${returnQuery}` : '';
 const panelSuffix = panelMode ? (scopeSuffix ? '&panel=1' : '?panel=1') : '';
 const managementUrl = `${basePath}/backoffice/monthly-import-management${scopeSuffix}${panelMode && !returnQuery.includes('panel=1') ? panelSuffix : ''}`;
@@ -20,7 +21,7 @@ const counts = preview.counts;
     <article class="mim-summary-card failed"><span>Excluded (including history)</span><strong><%= counts.excluded %></strong></article>
   </section>
 
-  <section class="panel mim-bulk-confirm" id="confirm">
+  <% if(allowImportActions){ %><section class="panel mim-bulk-confirm" id="confirm">
     <div><span class="eyebrow">Manager confirmation</span><h2>Approve and finalise <%= counts.safe %> safe record(s)</h2>
       <ul><li><strong><%= counts.existingMobile %></strong> live customer record(s) will be updated.</li><li><strong><%= counts.newMobile %></strong> new customer record(s) will be created.</li><li><strong><%= counts.fixed %></strong> fixed record(s) will be created or updated.</li><li><strong><%= counts.excluded %></strong> row(s) are excluded and will not be changed.</li></ul>
       <p class="mim-safety-statement"><strong>No live customer records will be merged or deleted.</strong> No rejected, deferred, unresolved, failed or already-completed action will be applied.</p>
@@ -30,7 +31,7 @@ const counts = preview.counts;
       <label><input type="checkbox" name="confirm_bulk" value="yes" required> I reviewed this preview and confirm bulk-safe finalisation.</label>
       <button class="btn primary" <%= counts.safe?'':'disabled' %>>Approve and finalise safe records</button>
     </form>
-  </section>
+  </section><% } else { %><p class="subtle">Read-only responsibility: you can inspect the safety preview, but cannot approve or finalise records here.</p><% } %>
 
   <section class="panel mim-bulk-list" id="safe">
     <header><div><span class="eyebrow">Safe to process</span><h2><%= counts.safe %> record(s)</h2></div></header>
@@ -47,7 +48,7 @@ const counts = preview.counts;
   </section>
   <section class="panel mim-bulk-list mim-exception-list" id="exceptions">
     <header><div><span class="eyebrow">Excluded records and review history</span><h2><%= counts.excluded-(counts.evidenceOnly||0) %> other excluded row(s)</h2><p><%= counts.identityRejected||0 %> identity rejection(s) already decided; no further action.</p></div>
-      <a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= returnQuery %>">Resolve exceptions</a>
+      <% if(allowImportActions){ %><a class="btn" href="<%= basePath %>/backoffice/monthly-import-management/exceptions?<%= returnQuery %>">Resolve exceptions</a><% } %>
     </header>
     <div class="mim-bulk-rows">
       <% preview.excludedRows.filter(row=>row.category!=='evidence_only').forEach(row => { %><article class="<%= row.category %>"><strong><%= row.customer_name||row.account_number||row.phone_original||'Imported record' %></strong><span><%= row.reference %> · <%= row.source %></span><small><b><%= row.requiredAction %>:</b> <%= row.reason %></small></article><% }) %>
