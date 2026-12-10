@@ -639,12 +639,25 @@ def reviewed_migration_inventory(mod, migration, baseline, views):
     return created, changed
 
 
+def reviewed_schema_digest(mod, names):
+    out = {}
+    for name in sorted(names):
+        raw = query_bytes("SHOW CREATE TABLE " + q(name) + ";")
+        require(raw.startswith((name + "\t").encode()) and len(raw) <= 2 * 1024 * 1024,
+                "reviewed table definition unavailable")
+        # AUTO_INCREMENT counters are data-dependent, not schema identity.
+        raw = re.sub(rb" AUTO_INCREMENT=\d+(?= |[\r\n]|$)", b"", raw)
+        out[name] = mod.digest(raw)
+    return out
+
+
 def rehearse_reviewed(mod, loaded, baseline, views, journal, args):
     latest = loaded[-1]
     created, changed = reviewed_migration_inventory(mod, latest, baseline, views)
     untouched = set(baseline) - changed - {"schema_migrations"}
     checks = content_checksums(untouched)
     before = [mod.digest(query_bytes(sql)) for sql in latest.preserve]
+    before_schema = reviewed_schema_digest(mod, changed)
 
     def guard():
         phase_check()
@@ -667,7 +680,9 @@ def rehearse_reviewed(mod, loaded, baseline, views, journal, args):
             "rehearsed preservation query differs")
     return ({"file": latest.file.rsplit("/", 1)[-1], "sha256": latest.sha256,
              "status": "applied", "planSha256": args.plan_sha,
-             "descriptorSha256": latest.plan_sha256, "preservationSha256": before}, wanted)
+             "descriptorSha256": latest.plan_sha256, "preservationSha256": before,
+             "beforeSchemaSha256": before_schema, "afterSchemaSha256": reviewed_schema_digest(mod, changed | created),
+             "newTables": sorted(created)}, wanted)
 
 
 def inspect_dump(p, verified, mod=None, contracts=None, captured=None):
