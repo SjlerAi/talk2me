@@ -347,8 +347,11 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
   const rawIds = Array.isArray(requestIdsValue) ? requestIdsValue : [requestIdsValue];
   const ids = uniqueIds(rawIds).sort((a,b)=>a-b);
   const reason = clean(options.reason, 1000);
-  if (!actorId || !['owner','manager'].includes(String(user.role||'').toLowerCase()))
-    throw decisionError('Only an authorised Owner or Manager can resolve ownership conflicts.',403);
+  const baseline=['owner','manager'].includes(String(user.role||'').toLowerCase());
+  const delegated=!baseline&&options.allowDelegated===true;
+  if (!actorId || (!baseline&&!delegated))
+    throw decisionError('An authorised conflict-management responsibility is required.',403);
+  if(delegated&&staffId===actorId)throw decisionError('An additional responsibility does not permit assigning a conflict to yourself.',403);
   if (!staffId || !Number.isSafeInteger(staffId) || !ids.length || rawIds.length > 50 || rawIds.some(v=>!positiveId(v)||!Number.isSafeInteger(Number(v))) || !reason)
     throw decisionError('Select 1 to 50 conflict requests, an active staff member and a reason.',400);
   const conn = await database.getConnection();
@@ -356,8 +359,14 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
   try {
     await conn.beginTransaction();
     const [[actor]] = await conn.execute('SELECT id,full_name,role,is_active FROM staff_users WHERE id=? FOR UPDATE',[actorId]);
-    if (!actor || Number(actor.is_active)!==1 || !['owner','manager'].includes(String(actor.role||'').toLowerCase()))
+    if (!actor || Number(actor.is_active)!==1 || actor.role!==user.role)
       throw decisionError('Your current staff role cannot resolve ownership conflicts.',403);
+    if(delegated){
+      let allowed=false;
+      try{allowed=await require('./tk2m-staff-delegations').allowedInTransaction(conn,user,'ownership.resolve');}
+      catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;}
+      if(!allowed)throw decisionError('Your conflict-management responsibility has been withdrawn or is unavailable.',403);
+    }
     const [[staff]] = await conn.execute('SELECT id,full_name,is_active FROM staff_users WHERE id=? FOR UPDATE',[staffId]);
     if (!staff || Number(staff.is_active)!==1) throw decisionError('The selected staff member is no longer active.');
     const [selected] = await conn.query(
@@ -408,6 +417,11 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
         if (r.request_type==='claim_account' && r.record_id && Number(r.record_id)!==Number(account.id))
           throw decisionError('A competing account claim links to a different account.');
       }
+      if(delegated&&(Number(account.assigned_staff_id)===actorId||
+        scope.assignments.some(a=>Number(a.assigned_staff_id)===actorId)||
+        scope.fixedAccounts.some(a=>Number(a.assigned_staff_id)===actorId)||
+        related.some(r=>Number(r.requested_by)===actorId)))
+        throw decisionError('A delegated reviewer cannot resolve a conflict involving their own ownership or claim.',403);
       const before={account_id:Number(account.id),assigned_staff_id:account.assigned_staff_id,
         assignments:scope.assignments.map(a=>({id:a.id,client_id:a.client_id,staff_id:a.assigned_staff_id})),
         fixed:scope.fixedAccounts.map(f=>({id:f.id,staff_id:f.assigned_staff_id})),
