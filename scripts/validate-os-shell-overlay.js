@@ -101,3 +101,28 @@ assert.equal(minimized.length,2,'Already minimized work must not be minimized ag
 assert.match(read('public/js/os-launchers.js'),/returnToWorkspace\?\.\(url\.href\)/);
 assert.match(read('views/tk2m-review-portal.ejs'),/window\.parent\.Talk2MeOS\?\.returnToWorkspace/);
 console.log('TK2M_RETURN_TO_EXISTING_WORKSPACE=PASS');
+
+const ejs = require('ejs');
+const navFile = path.join(root,'views/partials/tk2m-customer-navigation.ejs');
+const renderCustomerNav = (role, customerSection, isLive=true) => ejs.render(fs.readFileSync(navFile,'utf8'),{basePath:'',currentUser:{role},customerSection,isLive,isStaging:false},{filename:navFile});
+for (const role of ['owner','manager','staff','admin']) {
+ const html=renderCustomerNav(role,'records');
+ assert.match(html,/aria-current="page"><strong>Customers/);
+ assert.match(html,/href="\/clients\/assignment-centre"/);
+ assert.equal(html.includes('href="/master-register"'),role==='owner','Master Register remains owner-only');
+ assert.match(renderCustomerNav(role,'assignments'),/href="\/backoffice\/clients"/);
+}
+assert.equal(renderCustomerNav('owner','records',false).trim(),'');
+for (const [file,section] of [['clients-admin','records'],['client-assignment-centre','assignments'],['master-customer-register','register'],['customer-360','detail']]) {
+ assert.ok(read('views/'+file+'.ejs').includes("include('partials/tk2m-customer-navigation',{customerSection:'"+section+"'})"),file);
+}
+assert.equal(canonical('/clients/assignment-centre?view=unassigned&panel=1').id,canonical('/clients/assignment-centre').id);
+assert.notEqual(canonical('/clients/assignment-centre?view=mine').id,canonical('/clients/assignment-centre').id);
+assert.equal(canonical('/clients/assignment-centre').title,'Account Assignments');
+assert.equal(canonical('/master-register').title,'Master Register');
+assert.equal(canonical('/master-register/customer/qa:1'),null);
+assert.equal(canonical('/master-register/service/qa:1'),null);
+assert.equal(canonical('/backoffice/monthly-import-management').title,'Monthly Import Management');
+assert.equal(canonical('/backoffice/legacy-client-claim-reconciliation').title,'Historical Claim Review');
+assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',requireOwner/);
+console.log('TK2M_CUSTOMER_NAVIGATION_PHASE2A_PASS');

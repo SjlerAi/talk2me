@@ -521,6 +521,11 @@
     const routes = {
       '/approvals': ['Approval Centre', '◆'],
       '/backoffice/clients': ['Customers', 'C'],
+      '/clients/assignment-centre': ['Account Assignments', '◇'],
+      '/master-register': ['Master Register', 'C'],
+      '/grouped-upgrade-accounts': ['Grouped Upgrade Accounts', '↗'],
+      '/backoffice/legacy-client-claim-reconciliation': ['Historical Claim Review', '✓'],
+      '/backoffice/monthly-import-management': ['Monthly Import Management', '▦'],
       '/data-review': ['Data Review', '✓'],
       '/command-centre': ['Command Centre', '◆'],
       '/upgrade-centre': ['Upgrade Centre', '↗'],
@@ -532,7 +537,11 @@
     const [title, icon] = routes[relative];
     destination.searchParams.delete('panel');
     destination.pathname = path;
-    const key = relative === '/approvals' ? path : path + destination.search + destination.hash;
+    // Explicit and implicit default assignment views are identical. Keep
+    // distinct filtered lists and individual record/edit windows independent.
+    const keyDestination = new URL(destination.href);
+    if (relative === '/clients/assignment-centre' && keyDestination.searchParams.get('view') === 'unassigned') keyDestination.searchParams.delete('view');
+    const key = relative === '/approvals' ? path : path + keyDestination.search + destination.hash;
     return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };
   }

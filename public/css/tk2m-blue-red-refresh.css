@@ -1112,3 +1112,12 @@ body.command-body .mim-hero .eyebrow { color:#fbd0d6 !important; }
 body.command-body .mim-hero p a { color:#dbeafe !important; text-decoration:underline; }
 .library-categories button.is-active { background:#173e65 !important; color:#fff !important; }
 .library-categories button.is-active * { color:inherit !important; }
+
+/* Shared customer navigation: separate scopes, consistent labels, wrapping at small widths. */
+.tk2m-customer-navigation{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:12px 0 18px;max-width:100%;min-width:0;box-sizing:border-box}
+.tk2m-customer-navigation .tk2m-customer-nav-item{display:flex;flex:1 1 185px;min-width:0;flex-direction:column;justify-content:center;gap:3px;padding:10px 12px;border:1px solid #b9ccdc;border-radius:10px;background:#fff;color:#173e60;text-decoration:none;font-weight:600;box-sizing:border-box;overflow-wrap:anywhere}
+.tk2m-customer-navigation .tk2m-customer-nav-item small{font-size:12px;font-weight:400;color:#47647c}
+.tk2m-customer-navigation .tk2m-customer-nav-item.is-active{background:#173e60;border-color:#173e60;color:#fff}
+.tk2m-customer-navigation .tk2m-customer-nav-item.is-active small{color:#f1f6fb}
+.tk2m-customer-navigation a.tk2m-customer-nav-item:hover{background:#eaf3fa}
+.tk2m-customer-navigation a.tk2m-customer-nav-item:focus-visible{outline:3px solid #f0a133;outline-offset:2px}
