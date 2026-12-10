@@ -499,6 +499,7 @@ def reviewed_plan_helper():
 
 def read_reviewed_plans(args):
     if args.prior_plan_sha is None and args.plan_sha is None:
+        require(not os.path.lexists(str(APP / "migrations/plan.json")), "prior migration plan approval absent")
         return None, (), ()
     mod = reviewed_plan_helper()
     prior = ()
