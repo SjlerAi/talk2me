@@ -5,7 +5,8 @@ const crypto = require('node:crypto');
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
   Object.freeze({key:'staff.usage.daily', label:'Daily Screen Usage (including CSV)', group:'Reports', path:'/backoffice/staff-usage/daily', icon:'▤', baseline:Object.freeze(['owner','manager'])}),
-  Object.freeze({key:'staff.usage.weekly', label:'Weekly Detailed Staff Audit (including CSV)', group:'Reports', path:'/backoffice/staff-usage', icon:'▦', baseline:Object.freeze(['owner','manager'])})
+  Object.freeze({key:'staff.usage.weekly', label:'Weekly Detailed Staff Audit (including CSV)', group:'Reports', path:'/backoffice/staff-usage', icon:'▦', baseline:Object.freeze(['owner','manager'])}),
+  Object.freeze({key:'contacts.prepare', label:'Customer Contact Lists (all records: view, copy and export only)', group:'Customers', path:'/backoffice/contact-lists', icon:'☷', baseline:Object.freeze(['owner'])})
 ]);
 const PROTECTED = Object.freeze([
   'Grant or withdraw other staff permissions', 'Change staff identity, access level or password',
@@ -15,7 +16,7 @@ const PROTECTED = Object.freeze([
 const PENDING = Object.freeze([
   'Customer edits and account assignments','Upgrade report, allocation and worklist management',
   'Merge Planner and data review decisions','Imports and reconciliation','Team task and attendance administration',
-  'Master Register and historical evidence','Customer contact-list preparation and office tools'
+  'Master Register and historical evidence','Office document tools and authorised communication workflows'
 ]);
 const BY_KEY = new Map(CATALOG.map(c=>[c.key,c]));
 const validRole = role => ['owner','manager','staff','admin'].includes(role);

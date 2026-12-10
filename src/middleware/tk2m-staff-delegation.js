@@ -40,6 +40,6 @@ async function panel(req,res,id,pool=db){
 async function toolsFor(req,res,pool=db){
   if(!enabled(res)||!req.session?.user||req.session.user.role==='owner')return [];
   try{return await service.toolsFor(pool,req.session.user);}
-  catch(e){if(missing(e))return [];throw e;}
+  catch(e){if(!missing(e))console.error('Delegated navigation unavailable',e.code||e.name);return [];}
 }
 module.exports={guard,panel,toolsFor,enabled,missing};
