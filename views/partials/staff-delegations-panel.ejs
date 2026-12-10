@@ -1,6 +1,6 @@
 <section class="card form-card" id="staff-responsibilities" aria-labelledby="staff-responsibilities-title" style="margin-top:16px">
   <h2 id="staff-responsibilities-title">Permissions &amp; Responsibilities — <%= staff.full_name %></h2>
-  <p>Existing role permissions remain unchanged. Select only additional responsibilities for this individual.</p>
+  <p>Tick an additional responsibility and save. New grants start immediately and stay active until you withdraw them. Existing role permissions remain unchanged.</p>
   <% if (!delegationPanel.available) { %>
     <p role="status"><%= delegationPanel.reason %></p>
   <% } else { %>
@@ -21,14 +21,14 @@
           <% } else { %>
             <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Grant this responsibility</label>
             <p><strong>Status:</strong> <%= row.status %></p>
-            <div class="form-grid">
+            <details <%= row.ends_on || row.starts_on>delegationPanel.day ? 'open' : '' %>><summary>Optional dates</summary><div class="form-grid">
               <label>Start date (SAST)<input type="date" name="starts[<%= row.key %>]" value="<%= row.starts_on %>"></label>
               <label>Last authorised day (blank = until withdrawn)<input type="date" name="ends[<%= row.key %>]" value="<%= row.ends_on %>"></label>
-            </div>
+            </div></details>
           <% } %>
         </fieldset>
       <% }) %><% }) %>
-      <p>Dates use South African business days. Expired or withdrawn grants cannot authorise a new request.</p>
+      <p>No expiry date is required. Existing dated grants retain their dates unless edited. Untick and save to withdraw an additional responsibility.</p>
       <button class="btn primary" type="submit">Save responsibilities</button>
     </form>
     <details style="margin-top:12px"><summary>Protected Owner responsibilities — not grantable here</summary><ul><% delegationPanel.protected.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>
