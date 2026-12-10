@@ -1,11 +1,12 @@
 <% const panel = panelMode ? '&panel=1' : ''; %>
 <% const tabUrl = key => `${basePath}/approvals?tab=${key}${q ? `&q=${encodeURIComponent(q)}` : ''}${panel}`; %>
+<% const delegatedConflicts=typeof conflictsOnly!=='undefined'&&conflictsOnly; %>
 <section class="approval-centre" id="approval-centre" data-base-path="<%= basePath %>">
   <header class="approval-centre-hero">
     <div>
       <div class="eyebrow">Management decision inbox</div>
-      <h1>Approval Centre</h1>
-      <p>Review client claims, account changes, customer requests and completed work from one place.</p>
+      <h1><%= delegatedConflicts?'Manage Conflicts':'Approval Centre' %></h1>
+      <p><%= delegatedConflicts?'Your delegated responsibility covers client ownership conflicts only. Other approvals and role permissions are unchanged.':'Review client claims, account changes, customer requests and completed work from one place.' %></p>
     </div>
     <div class="approval-centre-total <%= totalPending ? 'has-work' : '' %>">
       <span>Approvals needed</span>
@@ -69,7 +70,7 @@
           <% if(item.kind==='history'){ %>
             <span class="approval-decision <%= String(item.decision||'').toLowerCase().includes('reject')?'rejected':'approved' %>"><%= item.decision %></span>
           <% } else { %>
-            <span class="approval-role"><%= item.canResolveOwnership?'Owner / Manager':item.requiredRole %></span>
+            <span class="approval-role"><%= item.canResolveOwnership?(delegatedConflicts?'Delegated conflict manager':'Owner / Manager'):item.requiredRole %></span>
           <% } %>
         </header>
 
