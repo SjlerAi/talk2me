@@ -26,7 +26,7 @@ function route(router,method,pattern){
 }
 async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const reply={status:200};
-  const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
+  const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token,delegatedTaskReviewCsrf:token,assignmentManagementCsrf:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
   const res={locals:{basePath:'',isLive:true},set(){return this;},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
     redirect(url){reply.status=302;reply.redirect=url;return this;},
@@ -307,6 +307,65 @@ async function run(){
     assert.equal((await invoke(sendBack,{id:upgrade,user:owner,body:{reason:'No'}})).status,409);
     await fixture.query("UPDATE tk2m_upgrade_worklist_items SET status='upgraded' WHERE id=1");
     assert.equal((await invoke(accept,{id:upgrade,user:owner})).status,302);
+    // Every named capability must survive the same real grant/withdraw path,
+    // with no role elevation, no default grant, and independent authorization.
+    const fullCatalogue=delegation.CATALOG;
+    async function setKeys(person,keys){
+      const p=await delegation.panel(db,owner,person.id);
+      await delegation.save(db,owner,person.id,{role:person.role,revision:p.revision,selected:keys});
+    }
+    for(const person of [reviewer,admin,manager]){
+      for(const c of fullCatalogue.filter(x=>!delegation.inherited(person.role,x.key))){
+        await setKeys(person,[]);
+        assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' not granted');
+        await setKeys(person,[c.key]);
+        const tools=await delegation.toolsFor(db,person);
+        assert.deepEqual(tools.map(t=>t.key),[c.key]);
+        assert.equal(await delegation.allowed(db,person,c.key),true,c.key+' granted');
+        const [[grant]]=await fixture.execute('SELECT granted_role,ends_on FROM tk2m_staff_delegations WHERE staff_id=? AND capability=?',[person.id,c.key]);
+        assert.equal(grant.granted_role,person.role);assert.equal(grant.ends_on,null);
+        await setKeys(person,[]);
+        assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' withdrawn');
+      }
+    }
+    console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; grant, list, exact authorization, indefinite expiry, revoke for each eligible role');
+    const reviewedTask=await createTask('Synthetic delegated team review');
+    const sentBack=await createTask('Synthetic delegated return');
+    await setKeys(reviewer,['tasks.review']);await setKeys(staff,['tasks.review']);
+    assert.equal((await invoke(accept,{id:reviewedTask,user:reviewer})).status,403);
+    assert.equal((await invoke(accept,{id:reviewedTask,user:staff,body:{delegated_task_csrf:token}})).status,403);
+    assert.equal((await invoke(accept,{id:reviewedTask,user:reviewer,body:{delegated_task_csrf:token}})).status,302);
+    assert.equal((await state(reviewedTask)).workflow_state,'accepted');
+    assert.equal((await invoke(sendBack,{id:sentBack,user:reviewer,body:{delegated_task_csrf:token,reason:'Synthetic correction'}})).status,302);
+    const withdrawnTask=await createTask('Synthetic withdrawn review');
+    await setKeys(reviewer,[]);await setKeys(staff,[]);
+    assert.equal((await invoke(accept,{id:withdrawnTask,user:reviewer,body:{delegated_task_csrf:token}})).status,403);
+    assert.equal((await state(withdrawnTask)).workflow_state,'awaiting_sender_ack');
+    console.log('TK2M_DELEGATED_TASK_REVIEW_REAL_MARIADB_PASS');
+    // New verified account reassignment uses the actual POST, including CSRF,
+    // fresh delegation, locking and unchanged account/line records.
+    await fixture.query("ALTER TABLE tk2m_upgrade_worklist_items ADD COLUMN client_id BIGINT NULL");
+    await fixture.query("INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(40,40,'QA-REASSIGN','Synthetic reassignment line A',1,'client','active'),(41,40,'QA-REASSIGN','Synthetic reassignment line B',1,'client','active'); INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,assigned_by,display_name) VALUES(40,'QA-REASSIGN','QA-REASSIGN',5,1,'Synthetic reassignment account'); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(40,'QA-REASSIGN',5,1,1),(41,'QA-REASSIGN',5,1,1)");
+    const reassign=route(cr,'post','/clients/:id/reassign');
+    const assignmentBody={csrf:token,confirm:'1',staff_id:'3',expected_client_ids:'40,41',expected_account:'QA-REASSIGN',expected_owner:'5',reason:'Synthetic team workload allocation',q:'QA-REASSIGN'};
+    assert.equal((await invoke(reassign,{id:40,user:reviewer,body:assignmentBody})).status,403);
+    await setKeys(reviewer,['customers.assign']);
+    assert.equal((await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,csrf:'bad'}})).status,403);
+    assert.equal((await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,staff_id:'8'}})).status,403);
+    const staleAssignment=await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,expected_client_ids:'40'}});
+    assert.match(staleAssignment.redirect,/assignment_error=/);
+    const worklist=await fixture.execute("INSERT INTO tk2m_upgrade_worklist_items(id,worklist_id,client_id,status) VALUES(90,1,40,'pending')");
+    assert.match((await invoke(reassign,{id:40,user:reviewer,body:assignmentBody})).redirect,/assignment_error=/);
+    await fixture.execute("UPDATE tk2m_upgrade_worklist_items SET status='declined' WHERE id=90");
+    const originalLines=(await fixture.query('SELECT * FROM clients WHERE id IN (40,41) ORDER BY id'))[0];
+    const changed=await invoke(reassign,{id:40,user:reviewer,body:assignmentBody});
+    assert.match(changed.redirect,/reassigned=1/);
+    assert.deepEqual((await fixture.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN (40,41) ORDER BY client_id'))[0].map(r=>[Number(r.client_id),Number(r.assigned_staff_id)]),[[40,3],[41,3]]);
+    assert.deepEqual((await fixture.query('SELECT * FROM clients WHERE id IN (40,41) ORDER BY id'))[0],originalLines);
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=40'))[0][0].assigned_staff_id),3);
+    await setKeys(reviewer,[]);
+    assert.equal((await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,staff_id:'5',expected_owner:'3'}})).status,403);
+    console.log('TK2M_DELEGATED_WHOLE_ACCOUNT_REASSIGNMENT_REAL_MARIADB_PASS');
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));
