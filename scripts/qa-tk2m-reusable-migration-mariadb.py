@@ -165,9 +165,9 @@ def backup_restore(applied, archive):
             # Print only the bounded DDL delimiter section, not any table rows.
             lines = full.splitlines()
             for i, line in enumerate(lines):
-                if b"TRIGGER " + trigger.name.encode() in line or b"TRIGGER `" + trigger.name.encode() + b"`" in line:
-                    start = max(j for j in range(i + 1) if lines[j].startswith(b"DELIMITER "))
-                    end = next(j for j in range(i + 1, len(lines)) if lines[j].startswith(b"DELIMITER "))
+                if trigger.name.encode() in line and b"TRIGGER" in line.upper():
+                    start = max(j for j in range(i + 1) if lines[j].lstrip().startswith(b"DELIMITER "))
+                    end = next(j for j in range(i + 1, len(lines)) if lines[j].lstrip().startswith(b"DELIMITER "))
                     envelope = b"\n".join(lines[start:end+1])
                     assert len(envelope) <= 8192 and b"INSERT INTO" not in envelope
                     print("TK2M_SYNTHETIC_TRIGGER_DUMP_ENVELOPE " + repr(envelope))
