@@ -8,7 +8,7 @@ function hashBuffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-async function refreshMonthlySourceEvidence({ buffer, filename, userId = null } = {}) {
+async function refreshMonthlySourceEvidence({ buffer, filename, userId = null, authorize = null } = {}) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('A source report file is required.');
   const parsed = parse(buffer, filename);
   if (parsed.importType === 'base_details') {
@@ -18,6 +18,7 @@ async function refreshMonthlySourceEvidence({ buffer, filename, userId = null } 
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
+    if(authorize&&!await authorize(connection))throw Object.assign(Error('Source evidence responsibility has been withdrawn.'),{status:403});
     const [[batch]] = await connection.execute(`
       SELECT id,import_type,source_system,original_filename,file_hash,total_rows,status
       FROM monthly_import_batches
