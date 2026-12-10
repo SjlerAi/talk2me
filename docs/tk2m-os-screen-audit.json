@@ -855,6 +855,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/my-responsibilities.ejs",
+      "group": "daily workspace",
+      "kind": "screen-or-state",
+      "route": "/my-responsibilities",
+      "purpose": "Current individually delegated operational functions, second staff workspace",
+      "roles": "Authenticated staff, Admin and Manager; only current active grants listed",
+      "scope": "Existing canonical destination routes; no role spoofing or permissions administration",
+      "disposition": "Single OS page; normal role and My Day unchanged",
+      "evidence": "Candidate source; CI and live acceptance outstanding",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/my-upgrades.ejs",
       "group": "upgrades",
       "kind": "screen-or-state",
