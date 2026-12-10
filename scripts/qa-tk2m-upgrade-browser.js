@@ -177,6 +177,7 @@ async function run(){
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
   app.use(require('../src/routes/monthly-data-import'));
+  app.use(require('../src/routes/monthly-import-management'));
   app.use(require('../src/routes/customer-360-safe'));
   app.use(require('../src/routes/calendar-productivity'));
   app.use(require('../src/middleware/task-return-navigation'));
