@@ -74,7 +74,7 @@ async function run(){
   const audit=read('migrations/019_v3_approvals_permissions_audit.sql');
   await db.query(audit.slice(audit.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
   await db.query(read('migrations/041_staff_delegations.sql'));
-  await db.query(read('sql/ONE_OFF_057_monthly_data_import.sql'));
+  await db.query(read('sql/ONE_OFF_057_monthly_data_import.sql').split('\n').filter(l=>!l.trimStart().startsWith('--')).join('\n'));
   const [[d]]=await db.query("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 25 MONTH),'%Y-%m-%d') old,DATE_FORMAT(DATE_SUB(CURRENT_DATE(),INTERVAL 1 MONTH),'%Y-%m-%d') due,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 24 MONTH),'%Y-%m-%d') next24,DATE_FORMAT(DATE_ADD(CURRENT_DATE(),INTERVAL 36 MONTH),'%Y-%m-%d') next36");
   const addLine=async n=>{await db.execute("INSERT INTO clients(id,account_id,client_name,cell_number,account_number,package_name,handset,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months) VALUES(?,1,?,?,'QA-ACCOUNT','Synthetic plan','Synthetic device',1,'client','active',?,?,?,24)",[n,'Synthetic Line '+n,'0700000'+n,d.old,d.due,d.due]);await db.execute("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(?,'QA-ACCOUNT',10,1)",[n]);};
   for(const n of [101,102])await addLine(n);
@@ -1171,7 +1171,7 @@ async function run(){
   assert.equal(await staff.p.locator('a[data-delegated-capability="imports.upload"]').count(),1);
   await goto(staff.p,uploadPath+'?panel=1');
   await staff.p.getByRole('heading',{name:'Monthly Import — Upload Files',exact:true}).waitFor();
-  assert.equal(await staff.p.locator('form').count(),1);
+  assert.equal(await staff.p.locator('.import-centre form').count(),1);
   assert.equal(await staff.p.locator('#history,#process,#exceptions,#finalise').count(),0);
   const uploadToken=await staff.p.locator('[name=import_upload_csrf]').inputValue();
   const xlsx=require('xlsx'),wb=xlsx.utils.book_new();

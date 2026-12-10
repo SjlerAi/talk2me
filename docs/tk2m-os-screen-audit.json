@@ -1051,6 +1051,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/partials/monthly-import-upload.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": "Single shared supplier staging upload form",
+      "scope": "Monthly Import and upload-only responsibility",
+      "roles": "Original management roles or imports.upload",
+      "disposition": "shared partial, not a standalone screen",
+      "evidence": "Source inventory; real XLSX browser validation required",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/partials/staff-delegations-panel.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",
