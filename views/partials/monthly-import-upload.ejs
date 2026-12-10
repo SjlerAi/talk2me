@@ -1,0 +1,14 @@
+<section id="upload" class="workflow-card">
+      <div class="step-number">1</div>
+      <div class="workflow-content">
+        <span class="eyebrow">Upload Files</span>
+        <h2>Add this month’s reports</h2>
+        <p>Select one or more B12, Siebel, or Fixed Base spreadsheets. Recognised rows are confirmed for processing automatically; exact duplicate files and source rows are not imported twice.</p>
+        <form class="upload-form" action="<%= basePath %>/backoffice/data-import/upload<%= (typeof uploadOnly!=='undefined'&&uploadOnly)?'?view=upload'+(panelMode?'&panel=1':''):(panelMode?'?panel=1':'') %>" method="post" enctype="multipart/form-data">
+          <input type="hidden" name="import_upload_csrf" value="<%= typeof importUploadCsrf!=='undefined'?importUploadCsrf:'' %>">
+          <input type="file" name="dealer_reports" accept=".xls,.xlsx" multiple required>
+          <button <%= !schemaReady?'disabled':'' %>>Upload Files</button>
+        </form>
+        <small>Up to 10 files per upload, 12 MB each. Uploading does not change customer records.</small>
+      </div>
+    </section>
