@@ -1007,6 +1007,41 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
   assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=10 AND role='staff' AND is_active=1"),1);
   console.log('TK2M_DELEGATED_INTERNAL_ALLOCATION_PASS: granted Staff allocates actual synthetic CRM worklist to another Staff member; assignment, receipt, private recipient, role, revocation before confirmation and transaction guard verified; Excel dispatch and reconciliation denied.');
+  // Supplier reconciliation is a separate, read-only operational function.
+  const recon='upgrades.reconcile',reconPath='/upgrade-centre?view=reconciliation';
+  const setRecon=async on=>{const f=await openGrant();await f.form.locator('input[value="'+recon+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  assert.equal(await code(staff.c,base+reconPath),403);
+  await setRecon(true);
+  await goto(staff.p,'/my-responsibilities');
+  assert.equal(await staff.p.locator('a[data-delegated-capability="'+recon+'"]').getAttribute('href'),reconPath);
+  await goto(staff.p,reconPath);
+  await staff.p.getByRole('heading',{name:'Supplier Upgrade Reconciliation',exact:true}).waitFor();
+  const reconForm=staff.p.locator('form[action$="/upgrade-centre/reconcile"]');
+  assert.equal(await reconForm.count(),1);
+  assert.equal(await staff.p.locator('#upgrade-selection').count(),0);
+  assert.equal(await staff.p.locator('a[href*="/upgrade-centre.xlsx"],a[href*="/upgrade-centre.csv"]').count(),0);
+  assert.equal(await code(staff.c,base+'/upgrade-centre.xlsx'),403);
+  assert.equal(await code(staff.c,base+'/upgrade-centre.csv'),403);
+  assert.equal(await code(other.c,base+reconPath),403);
+  const reconToken=await reconForm.locator('[name=upgrade_csrf]').inputValue();
+  const reconCSV='source_row,mobile,account_code,last_upgrade_date,contract_status,source_rep\n2,0700000909,QA-ACCOUNT,2024-01-01,Eligible,Synthetic\n';
+  const reconcileRequest=(context,csrf)=>context.request.post(base+'/upgrade-centre/reconcile',{multipart:{upgrade_csrf:csrf,supplier_file:{name:'synthetic.csv',mimeType:'text/csv',buffer:Buffer.from(reconCSV)}},maxRedirects:0});
+  assert.equal((await reconcileRequest(staff.c,'invalid')).status(),403);
+  assert.equal((await reconcileRequest(other.c,reconToken)).status(),403);
+  const compared=await reconcileRequest(staff.c,reconToken);
+  assert.equal(compared.status(),200,await compared.text());
+  const XLSX=require('xlsx');
+  const comparison=XLSX.read(await compared.body(),{type:'buffer'});
+  assert.equal(XLSX.utils.sheet_to_json(comparison.Sheets['Supplier comparison']).length,1);
+  for(const p of ['/upgrade-worklists/preview','/upgrade-worklists/confirm','/upgrade-centre/dispatch/preview','/upgrade-centre/dispatch/confirm']){
+    assert.equal((await staff.c.request.post(base+p,{form:{upgrade_csrf:reconToken},maxRedirects:0})).status(),403);
+  }
+  assert.equal(await count("SELECT COUNT(*) n FROM tk2m_upgrade_worklists"),beforeAlloc+1);
+  await shot(staff.p,'delegated-supplier-reconciliation');
+  await setRecon(false);
+  assert.equal(await code(staff.c,base+reconPath),403);
+  assert.equal((await reconcileRequest(staff.c,reconToken)).status(),403);
+  console.log('TK2M_DELEGATED_SUPPLIER_RECONCILIATION_BROWSER_PASS: exact separate permission, real workbook from synthetic CRM, CSRF, no allocation/exports/dispatch, withdrawal');
   const oversight='upgrades.oversight';
   const setOversight=async on=>{const f=await openGrant();await f.form.locator('input[value="'+oversight+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
   await goto(staff.p,'/my-responsibilities');await staff.p.getByText('No additional responsibilities',{exact:true}).waitFor();

@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'upgrades.reconcile',label:'Supplier Upgrade Reconciliation — compare supplier workbook with CRM and download discrepancies (no CRM changes or staff delivery)',group:'Upgrades',path:'/upgrade-centre?view=reconciliation',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'imports.report',label:'Monthly Import Management — view all imported records, safety previews and CSV (no approvals or finalisation)',group:'Data & verification',path:'/backoffice/monthly-import-management',icon:'▦',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'customers.assign',label:'Account Assignments — reallocate verified customer accounts and linked lines',group:'Customers & assignments',path:'/clients/assignment-centre?view=manage',icon:'C',baseline:Object.freeze(['owner','manager'])}),
   Object.freeze({key:'attendance.report',label:'Login & Attendance — all staff session hours, login history and CSV (including device details)',group:'Staff & team work',path:'/backoffice/attendance/login-report',icon:'◷',baseline:Object.freeze(['owner','manager'])}),
@@ -28,7 +29,7 @@ const PROTECTED = Object.freeze([
   'Owner email, Zippy identity and external customer sending'
 ]);
 const PENDING = Object.freeze([
-  'Customer editing and account-detail corrections','Optional Excel delivery and supplier reconciliation',
+  'Customer editing and account-detail corrections','Optional Excel delivery',
   'Merge Planner proposal storage and independent approval','Monthly import upload, matching, exception correction, approvals and finalisation','Other task administration and attendance settings',
   'Grouped upgrade corrections and other historical workflows','Office document tools and authorised communication workflows'
 ]);
