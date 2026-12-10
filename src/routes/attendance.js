@@ -62,6 +62,8 @@ function validDelegatedDateTime(value){
   return Boolean(value&&delegationService.date(value.slice(0,10))&&/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value.slice(11)));
 }
 async function rejectTimeOverlap(conn,staffId,start,end,excluded=0){
+  const [[clock]]=await conn.execute('SELECT :end<=NOW() isPast',{end});
+  if(Number(clock.isPast)!==1)throw permissionError(400,'Enter valid past attendance times.');
   const [rows]=await conn.execute('SELECT id FROM attendance_sessions WHERE staff_id=:staffId AND id<>:excluded AND clock_in_at<:end AND COALESCE(clock_out_at,NOW())>:start LIMIT 1 FOR UPDATE',{staffId,excluded,start,end});
   if(rows.length)throw permissionError(409,'The time overlaps an existing attendance record.');
 }
@@ -177,7 +179,7 @@ router.get('/backoffice/attendance', requireAuth, manageAttendance, async (req, 
     const canManageTime=!delegated||await staffDelegation.has(req,res,'attendance.time',{log:false});
     if(!canManageLeave&&!canManageTime)return res.status(403).render('error',{title:'Access denied',message:'This responsibility has been withdrawn.'});
     const allowedTarget=person=>!delegated||Number(person.id)!==Number(req.session.user.id)&&['staff','admin','manager'].includes(person.role);
-    const [staff] = await db.query(`SELECT id,full_name,role,email FROM staff_users WHERE is_active=1 ORDER BY full_name`);
+    const [staff] = await db.query(`SELECT id,full_name,role,email FROM staff_users WHERE is_active=1${delegated?' AND deleted_at IS NULL':''} ORDER BY full_name`);
     const [todaySessions] = await db.query(`SELECT a.*,s.full_name
       FROM attendance_sessions a JOIN staff_users s ON s.id=a.staff_id
       WHERE a.work_date=CURRENT_DATE() ORDER BY a.clock_in_at`);
@@ -290,7 +292,7 @@ router.post('/backoffice/attendance/manual-entry', requireAuth, manageTime, asyn
     await attendanceWrite(req,res,'attendance.time',async(conn,delegated)=>{
       if(delegated){
         await targetForWrite(conn,req,staffId);
-        if(!validDelegatedDateTime(clockInAt)||!validDelegatedDateTime(clockOutAt)||clockOutAt>new Date().toISOString().slice(0,19).replace('T',' '))throw permissionError(400,'Enter valid past attendance times.');
+        if(!validDelegatedDateTime(clockInAt)||!validDelegatedDateTime(clockOutAt))throw permissionError(400,'Enter valid past attendance times.');
         await rejectTimeOverlap(conn,staffId,clockInAt,clockOutAt);
       }
       const [result]=await conn.execute(`INSERT INTO attendance_sessions
@@ -318,7 +320,7 @@ router.post('/backoffice/attendance/adjust', requireAuth, manageTime, async (req
       if(!session)throw permissionError(400,'Attendance record not found.');
       if(delegated){
         await targetForWrite(conn,req,session.staff_id);
-        if(!validDelegatedDateTime(adjustedIn)||!validDelegatedDateTime(adjustedOut)||adjustedOut>new Date().toISOString().slice(0,19).replace('T',' '))throw permissionError(400,'Enter valid past attendance times.');
+        if(!validDelegatedDateTime(adjustedIn)||!validDelegatedDateTime(adjustedOut))throw permissionError(400,'Enter valid past attendance times.');
         await rejectTimeOverlap(conn,session.staff_id,adjustedIn,adjustedOut,sessionId);
       }
       await conn.execute(`INSERT INTO attendance_adjustments
@@ -347,13 +349,14 @@ router.post('/backoffice/attendance/leave', requireAuth, manageLeave, async (req
     const reason=clean(req.body.reason);
     if(!staffId||!leaveTypeId||!startDate||!endDate)throw new Error('Select staff, leave type and dates.');
     if(new Date(endDate)<new Date(startDate))throw new Error('Leave end date cannot be before the start date.');
+    if(delegatedActor(req)&&(!delegationService.date(startDate)||!delegationService.date(endDate)||!reason))throw permissionError(400,'Enter valid dates and a reason.');
     const manualDays=Number(req.body.leave_days);
     const leaveDays=Number.isFinite(manualDays)&&manualDays>0?manualDays:await attendance.countWorkdays(startDate,endDate);
     if(!leaveDays)throw new Error('The selected dates contain no configured working days.');
     await attendanceWrite(req,res,'attendance.leave',async(conn,delegated)=>{
       if(delegated){
         await targetForWrite(conn,req,staffId);
-        if(!delegationService.date(startDate)||!delegationService.date(endDate)||!reason||leaveDays>100||!Number.isInteger(leaveDays*2))throw permissionError(400,'Enter valid dates, half-day increments and a reason.');
+        if(!Number.isFinite(leaveDays)||leaveDays>100||leaveDays>1+(Date.parse(endDate)-Date.parse(startDate))/86400000||!Number.isInteger(leaveDays*2))throw permissionError(400,'Enter valid dates, half-day increments and a reason.');
         const [[type]]=await conn.execute('SELECT id FROM leave_types WHERE id=? AND is_active=1 FOR UPDATE',[leaveTypeId]);
         if(!type)throw permissionError(400,'Choose an active leave type.');
         const [overlap]=await conn.execute("SELECT id FROM staff_leave_records WHERE staff_id=:staffId AND status='approved' AND start_date<=:endDate AND end_date>=:startDate LIMIT 1 FOR UPDATE",{staffId,startDate,endDate});

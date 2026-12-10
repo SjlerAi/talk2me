@@ -117,7 +117,7 @@
           <label>Leave type<select name="leave_type_id" required><% leaveTypes.forEach(t=>{ %><option value="<%= t.id %>"><%= t.name %></option><% }) %></select></label>
           <div class="attendance-form-grid"><label>Start date<input type="date" name="start_date" required></label><label>End date<input type="date" name="end_date" required></label></div>
           <label>Days override <small>Leave blank to calculate configured working days.</small><input type="number" name="leave_days" min="0.5" step="0.5"></label>
-          <label>Reason / notes<textarea name="reason" rows="3"></textarea></label>
+          <label>Reason / notes<textarea name="reason" rows="3" <%= extra?'required':'' %>></textarea></label>
           <button class="btn primary" type="submit">Add Leave</button>
         </form>
       </article>

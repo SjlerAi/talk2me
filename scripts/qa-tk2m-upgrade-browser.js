@@ -1142,8 +1142,8 @@ async function run(){
   await staff.p.getByRole('heading',{name:'Add Manual Attendance',exact:true}).waitFor();
   assert.equal(await staff.p.locator('form[action$="/attendance/settings"],form[action$="/attendance/leave"]').count(),0);
   const timeCsrf=await staff.p.locator('form[action$="/attendance/manual-entry"] [name=attendance_csrf]').inputValue();
-  const yesterday=dayBefore(today);
-  const timeValues={attendance_csrf:timeCsrf,staff_id:'20',clock_in_at:yesterday+'T08:00',clock_out_at:yesterday+'T09:00',reason:'Synthetic delegated attendance'};
+  const attendanceYesterday=dayBefore(today);
+  const timeValues={attendance_csrf:timeCsrf,staff_id:'20',clock_in_at:attendanceYesterday+'T08:00',clock_out_at:attendanceYesterday+'T09:00',reason:'Synthetic delegated attendance'};
   assert.equal((await attendancePost('/manual-entry',{...timeValues,staff_id:'1'})).status(),403);
   assert.equal((await attendancePost('/manual-entry',{...timeValues,staff_id:'10'})).status(),403);
   assert.equal((await attendancePost('/manual-entry',{...timeValues,attendance_csrf:'invalid'})).status(),403);
@@ -1151,7 +1151,7 @@ async function run(){
   const [[timeRow]]=await db.query("SELECT id,staff_id FROM attendance_sessions WHERE notes LIKE '%Synthetic delegated attendance'");
   assert.equal(Number(timeRow.staff_id),20);
   assert.equal((await attendancePost('/manual-entry',timeValues)).status(),409);
-  const adjustment={attendance_csrf:timeCsrf,session_id:String(timeRow.id),adjusted_clock_in_at:yesterday+'T08:15',adjusted_clock_out_at:yesterday+'T09:15',reason:'Synthetic correction'};
+  const adjustment={attendance_csrf:timeCsrf,session_id:String(timeRow.id),adjusted_clock_in_at:attendanceYesterday+'T08:15',adjusted_clock_out_at:attendanceYesterday+'T09:15',reason:'Synthetic correction'};
   assert.equal((await attendancePost('/adjust',adjustment)).status(),302);
   const [[adjusted]]=await db.query("SELECT staff_id,adjusted_by,DATE_FORMAT(adjusted_clock_in_at,'%H:%i') start FROM attendance_adjustments WHERE attendance_session_id="+Number(timeRow.id));
   assert.equal(Number(adjusted.staff_id),20);assert.equal(Number(adjusted.adjusted_by),10);assert.equal(adjusted.start,'08:15');
