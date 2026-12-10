@@ -1,0 +1,173 @@
+'use strict';
+// TK2M GitHub migration source adapter. The existing guarded driver and
+// configured application pool supply admission, authentication and locks.
+// No credentials are retrieved, printed or accepted by this module.
+const crypto=require('node:crypto');
+const assert=require('node:assert/strict');
+const sha=x=>crypto.createHash('sha256').update(x).digest('hex');
+const digestOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const identOk=x=>typeof x==='string'&&/^[a-z_][a-z0-9_]{0,63}$/.test(x);
+const migrationOk=x=>typeof x==='string'&&/^migrations\/[0-9]{3,8}_[a-z][a-z0-9_]{0,63}\.sql$/.test(x);
+const need=(x,m)=>{if(!x)throw new Error(m)};
+const tokens=s=>s.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|\x60(?:\x60\x60|[^\x60])*\x60|[A-Za-z_][A-Za-z0-9_$]*|[^\s]/g)||[];
+const rows=b=>b.toString('utf8').split('\n').filter(x=>x!=='').map(x=>x.split('\t'));
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+
+function queryAdapter(conn){
+  return async sql=>{
+    // Match MariaDB CLI --batch --raw --skip-column-names output. Use wire
+    // strings rather than JavaScript date/number conversion or object keys.
+    const [result]=await conn.query({sql,rowsAsArray:true,typeCast:field=>field.string()});
+    if(!Array.isArray(result))return Buffer.alloc(0);
+    return Buffer.from(result.map(row=>{
+      need(Array.isArray(row),'unexpected database result shape');
+      return row.map(v=>v===null?'NULL':String(v)).join('\t');
+    }).join('\n')+(result.length?'\n':''),'utf8');
+  };
+}
+
+async function verifyIdentity(query,identity,needsTrigger){
+  const {schema,user,allowExistingScopedAll=false}=identity;
+  need(identOk(schema)&&identOk(user),'database identity format');
+  const actual=rows(await query('SELECT DATABASE(),CURRENT_USER(),VERSION(),@@autocommit;'));
+  need(actual.length===1&&actual[0].length===4&&actual[0][0]===schema&&
+    actual[0][1]===user+'@localhost'&&/MariaDB/i.test(actual[0][2])&&actual[0][3]==='1','database identity/autocommit mismatch');
+  const sqlMode=(await query('SELECT @@SESSION.sql_mode;')).toString().trim().split(',');
+  need(!sqlMode.includes('ANSI_QUOTES'),'unsupported SQL mode');
+  const databases=rows(await query('SHOW DATABASES;')).flat();
+  need(databases.every(n=>n==='information_schema'||n===schema),'neighboring database visibility');
+  const tick=String.fromCharCode(96),principal=tick+user+tick+'@'+tick+'localhost'+tick,
+        scope=tick+schema.replaceAll('_','\\_')+tick+'.*';
+  const allowed=new Set(['SELECT','INSERT','UPDATE','DELETE','CREATE','ALTER','INDEX','REFERENCES',
+    'CREATE VIEW','SHOW VIEW','LOCK TABLES','TRIGGER','CREATE TEMPORARY TABLES']);
+  const required=['SELECT','INSERT','UPDATE','CREATE','ALTER','INDEX','REFERENCES','CREATE VIEW','SHOW VIEW'];
+  if(needsTrigger)required.push('TRIGGER');
+  let usage=false,all=false;const rights=new Set();
+  for(const [row] of rows(await query('SHOW GRANTS;'))){
+    const match=row.match(/^GRANT (.+?) ON (.+?) TO (.+)$/);
+    need(match&&!/WITH (?:GRANT|ADMIN) OPTION/i.test(row),'unexpected database grant');
+    const [,privileges,target,grantee]=match;
+    if(privileges==='USAGE'&&target==='*.*'){
+      need(!usage&&(grantee===principal||grantee.startsWith(principal+' IDENTIFIED BY ')),'global usage identity');
+      usage=true;
+    }else{
+      need(target===scope&&grantee===principal,'nonexclusive database grant');
+      if(privileges==='ALL PRIVILEGES'){
+        need(allowExistingScopedAll&&!all,'unreviewed schema-wide privilege');
+        all=true;
+      }else for(const p of privileges.split(','))rights.add(p.trim().toUpperCase());
+    }
+  }
+  // The current TK2M production principal already has schema-local ALL
+  // PRIVILEGES. Recognize that existing reviewed scope only; never grant
+  // or widen access and never accept global privileges or neighboring DBs.
+  need(usage&&(all?rights.size===0:required.every(p=>rights.has(p))&&[...rights].every(p=>allowed.has(p))),
+    'database privileges differ from reviewed scope');
+}
+
+async function pending(query,plan){
+  const raw=await query('SELECT migration_name,checksum FROM schema_migrations ORDER BY migration_name;');
+  need(raw.length<=1024*1024,'migration ledger bound');
+  const ledger=new Map();
+  for(const row of rows(raw)){
+    need(row.length===2&&digestOk(row[1])&&!ledger.has(row[0]),'invalid migration ledger');
+    ledger.set(row[0],row[1]);
+  }
+  need(ledger.size<=4096,'migration ledger size');
+  for(const [name,checksum] of plan.baseline)need(ledger.get(name)===checksum,'historical ledger differs');
+  const planned=new Map(plan.migrations.map(m=>[m.file.split('/').at(-1),m.sha256]));
+  for(const name of ledger.keys()){
+    if(migrationOk('migrations/'+name)&&Number(name.split('_')[0])>40)
+      need(planned.has(name),'unplanned post-baseline ledger entry; reconcile');
+  }
+  const result=[];
+  for(const m of plan.migrations){
+    const name=m.file.split('/').at(-1);
+    if(ledger.has(name))need(!result.length&&ledger.get(name)===m.sha256,'changed checksum or noncontiguous ledger');
+    else result.push(m);
+  }
+  return result;
+}
+
+async function triggerInventory(query,migrations,identity){
+  const expected=new Map();
+  for(const m of migrations)for(const t of m.triggers){
+    need(!expected.has(t.name)&&identOk(t.name)&&identOk(t.table)&&identOk(t.target)&&t.timing==='AFTER'&&t.event==='UPDATE',
+      'invalid historical trigger contract');
+    expected.set(t.name,[t.table,'AFTER','UPDATE','ROW',identity.user+'@localhost',t.tokens]);
+  }
+  const raw=await query('SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORIENTATION,DEFINER,HEX(ACTION_STATEMENT) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;');
+  need(raw.length<=1024*1024,'trigger metadata bound');
+  const actual=new Map();
+  for(const row of rows(raw)){
+    need(row.length===7&&!actual.has(row[0])&&/^(?:[0-9A-Fa-f]{2})+$/.test(row[6]),'trigger metadata format');
+    const body=Buffer.from(row[6],'hex').toString('utf8').trim().replace(/;$/,'').trim();
+    actual.set(row[0],[...row.slice(1,6),tokens(body)]);
+  }
+  need(actual.size===expected.size&&[...expected].every(([n,v])=>equal(actual.get(n),v)),
+    'trigger definition, inventory or definer differs');
+  need((await query('SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE())+(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE());')).toString().trim()==='0',
+    'unexpected routine or event');
+}
+
+async function assertions(query,checks){
+  for(const c of checks)need(sha(await query(c.sql))===c.sha256,'reviewed migration assertion failed');
+}
+
+async function applyReviewedPlan(db,plan,identity,{expectedFile,expectedSha,expectedPlanSha,guard,record}){
+  // Plan is the output of the separately pinned read-only Python validator,
+  // not untrusted request SQL. The driver supplies the exact approved hashes.
+  need(plan&&digestOk(expectedPlanSha)&&plan.planSha256===expectedPlanSha&&
+    Array.isArray(plan.baseline)&&Array.isArray(plan.migrations)&&plan.migrations.length>0&&
+    typeof guard==='function'&&typeof record==='function','exact reviewed migration-plan evidence required');
+  const migration=plan.migrations.at(-1);
+  need(migrationOk(migration.file)&&migration.file.split('/').at(-1)===expectedFile&&
+    digestOk(expectedSha)&&migration.sha256===expectedSha&&digestOk(migration.descriptorSha256),'requested migration differs');
+  const needsTrigger=plan.migrations.some(m=>m.triggers.length>0);
+  const conn=await db.getConnection(),query=queryAdapter(conn);
+  let locked=false,started=false;
+  const lock=identity.schema+':tk2m-plan';
+  const fields={migration:expectedFile,checksum:expectedSha,planSha256:expectedPlanSha,
+    descriptorSha256:migration.descriptorSha256};
+  try{
+    await guard();
+    await verifyIdentity(query,identity,needsTrigger);
+    const [got]=await conn.query('SELECT GET_LOCK(?,0) acquired',[lock]);
+    need(got.length===1&&Number(got[0].acquired)===1,'migration lock busy');
+    locked=true;
+    const todo=await pending(query,plan);
+    need(todo.length===1&&todo[0]===migration,'migration not sole pending entry; reconcile without replay');
+    await triggerInventory(query,plan.migrations.slice(0,-1),identity);
+    await assertions(query,migration.before);
+    const preserved=[];
+    for(const sql of migration.preserve)preserved.push(sha(await query(sql)));
+    await record('migration_intent',fields);
+    started=true;
+    for(const sql of migration.sql){
+      await guard();
+      await query(sql);
+    }
+    await assertions(query,migration.after);
+    const after=[];
+    for(const sql of migration.preserve)after.push(sha(await query(sql)));
+    need(equal(after,preserved),'protected data changed');
+    await triggerInventory(query,plan.migrations,identity);
+    await guard();
+    await verifyIdentity(query,identity,needsTrigger);
+    const current=await pending(query,plan);
+    need(current.length===1&&current[0]===migration,'migration ledger changed during execution');
+    const [write]=await conn.execute('INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES (?,?,?)',
+      [expectedFile,expectedSha,'tk2m-plan-v1']);
+    need(write.affectedRows===1&&(await pending(query,plan)).length===0,'migration ledger readback incomplete');
+    await record('migration_verified',fields);
+    return {status:'applied',...fields};
+  }catch(error){
+    if(started)await record('migration_uncertain',fields);
+    // Do not print SQL, database errors, data or runtime configuration.
+    throw new Error(started?'Migration uncertain; retain HOLD and recovery evidence':'Exact migration preflight refused');
+  }finally{
+    try{if(locked)await conn.query('SELECT RELEASE_LOCK(?)',[lock])}finally{conn.release()}
+  }
+}
+
+module.exports={applyReviewedPlan,queryAdapter,verifyIdentity,triggerInventory,pending};
