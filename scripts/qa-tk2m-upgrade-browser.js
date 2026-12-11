@@ -1854,7 +1854,9 @@ async function run(){
   assert.equal(lib.canPublishLibrary,true);assert.equal(lib.canPublishDeals,false);
   assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken)).status(),403);
   assert.equal((await uploadLibrary(staff.c,'Manuals',lib.publishToken)).status(),403);
-  assert.equal((await uploadLibrary(staff.c,'Pricing',lib.publishToken)).status(),200);
+  const concurrentPublication=await Promise.all([uploadLibrary(staff.c,'Pricing',lib.publishToken),uploadLibrary(staff.c,'Pricing',lib.publishToken)]);
+  assert.equal(concurrentPublication.filter(r=>r.status()===200).length,1);
+  assert.equal(concurrentPublication.filter(r=>[403,409].includes(r.status())).length,1);
   assert.equal(await count("SELECT COUNT(*) n FROM library_documents WHERE category='Pricing' AND access_level='all' AND created_by=10"),1);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE staff_id=10 AND action_type='delegated_library_published'"),2);
   assert.equal(await count("SELECT COUNT(*) n FROM library_documents"),2);
