@@ -8,9 +8,9 @@ This documentation-only branch records sanitized milestones. The private TK2M pr
 - Repository: SjlerAi/talk2me. Integration: `prep/crm-tk2m-subdomain-20261027`.
 - Verified production release: [PR394](https://github.com/SjlerAi/talk2me/pull/394), merge `c8f176691ae3862b6228638b60b1ab18f2f84a4c`. Exact merged [CI](https://github.com/SjlerAi/talk2me/actions/runs/48730922795) all three jobs passed.
 - Natural guarded automatic release committed; served worker and health verified; normal HOLD restored and independently observed through the new authenticated HTTPS report. [Sanitized verification receipt](https://github.com/SjlerAi/talk2me/pull/394#issuecomment-7612841664).
-- Routine backup, isolated recovery, release and HOLD verification is available without Terminal. Use the existing authenticated Owner browser and freshly retrieved GitHub control; do not publish the report. No production database migration was required for this release.
+- Post-HOLD backup, isolated recovery, release and HOLD verification is available without Terminal. Pre-HOLD COMMITTED proof still lacks a read-only report; do not advance to HOLD from worker/health alone. Use the existing authenticated Owner browser and freshly retrieved GitHub control; do not publish the report. No production database migration was required for this release.
 - Actual Owner report retrieval on both authorised desktop browsers passed. Anonymous and arbitrary-query denial passed live; non-Owner roles, revoked identity, write methods and stale/mismatched evidence passed synthetic CI. Live non-Owner role/write-method acceptance remains outstanding. Actual migration receipt acceptance awaits the next legitimate approved migration; do not create a migration merely to test reporting. Owner acceptance remains separate.
-- Next: perform outstanding role checks using authorised existing sessions without changing production roles or creating customer data. Record final owner acceptance. Resume PR393 ownership/conflict functional acceptance separately.
+- Next: extend the receipt publisher and reader with a separately verified, exact COMMITTED-awaiting-HOLD phase; test fail-closed behaviour and actual ordinary automatic release without Terminal. Preserve the existing HOLD and deployment safety gates. Then perform outstanding role checks using authorised existing sessions without changing production roles or creating customer data. Record final owner acceptance. Resume PR393 ownership/conflict functional acceptance separately.
 
 ## Historical milestones
 
@@ -27,3 +27,5 @@ This documentation-only branch records sanitized milestones. The private TK2M pr
 ## Required future entries
 
 Timestamp; objective and authority; exact repository/branch/PR/head/merge and CI; release request and commit; sanitized backup/recovery/migration/worker/HOLD verification outcome; device and role tests; owner acceptance; blockers and next action. Link evidence rather than copying private receipts. Update both private and public-safe records and verify the save. No unattended synchronization is implied.
+
+- 11 December close-out source review: the publisher runs on HOLD and invalidates during DEPLOY; the PR394 actual COMMITTED check before restoring HOLD used authorised Terminal. Post-HOLD verification passed without Terminal; the entire end-to-end release process must not be called Terminal-free until the pre-HOLD reporting gate is implemented and proven. No new production change during this review.
