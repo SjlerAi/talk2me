@@ -321,10 +321,17 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     actual_plan = ROOT / "migrations" / "plan.json"
     if actual_plan.exists():
         # Rehearse the committed release plan, not a similar synthetic contract.
-        first_doc = json.loads(actual_plan.read_bytes())
+        committed = json.loads(actual_plan.read_bytes())
+        first_doc = copy.deepcopy(committed)
+        first_doc["migrations"] = first_doc["migrations"][:1]
         preserve = first_doc["migrations"][0]["preserve"]
         assert (ROOT / "migrations" / first_file).read_bytes() == fixtures.FIRST
-        assert json.dumps(first_doc, sort_keys=True).encode() == actual_plan.read_bytes()
+        import hashlib
+        historical = json.dumps(first_doc, sort_keys=True).encode()
+        assert hashlib.sha1(("blob %d\0" % len(historical)).encode()+historical).hexdigest() == "7706de41dd9c759b604b3df6cf0d4cb158e7beba"
+        candidate = plan.load_plan(actual_plan.read_bytes(), plan.repository_reader(str(ROOT.resolve())))
+        assert candidate[:1] == plan.load_plan(historical, fixtures.read_file)
+        assert len(candidate) == 2 and candidate[-1].id == "042_staff_daily_priorities"
         print("TK2M_EXACT_COMMITTED_041_PLAN_REHEARSAL", flush=True)
     first_raw = json.dumps(first_doc, sort_keys=True).encode()
     first_sha = plan.digest(first_raw)
