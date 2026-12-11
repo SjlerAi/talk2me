@@ -43,14 +43,14 @@ function currentAssignee(snap){
  if(current.length>1)return {conflict:true,id:null};
  return {conflict:false,id:current[0]?.assigned_staff_id||null};
 }
-async function renderForm(req,res,snap,{patch={},duplicates=[],error=null,duplicateSeal='',continuation='',delegated=false,status=200}={}){
+async function renderForm(req,res,snap,{patch={},duplicates=[],error=null,duplicateSeal='',continuation='',delegated=false,status=200,draftAssignment=undefined,draftAuthorityScope=false}={}){
  const isManagement=accountRole(role(req)),managementExtras=extended(role(req)),staff=managementExtras?(await db.query('SELECT id,full_name FROM staff_users WHERE is_active=1 AND deleted_at IS NULL ORDER BY full_name'))[0]:[];
  const rev=revision(req,snap);
  const client={...snap.client,...patch};
  return res.status(status).render('tk2m-customer-edit',{title:'Edit Customer Details',client,isManagement,managementExtras,delegatedAccountDetails:delegated,
   customerEditCsrf:token(req),customerEditRevision:rev,accountDetailsCsrf:delegated?token(req):'',accountDetailsRevision:delegated?rev:'',
   saved:req.query.saved==='1',converted:req.query.converted==='1',duplicates,error,duplicateSeal,continuation,dateInput,
-  staff,assignedStaffId:currentAssignee(snap).id,assignmentConflict:currentAssignee(snap).conflict,authoritySiblingCount:snap.authorityRows.length,canConvert:active(snap.client)&&snap.client.lifecycle_status==='prospect'});
+  staff,assignedStaffId:draftAssignment===undefined?currentAssignee(snap).id:draftAssignment,authorityScope:draftAuthorityScope,assignmentConflict:currentAssignee(snap).conflict,authoritySiblingCount:snap.authorityRows.length,canConvert:active(snap.client)&&snap.client.lifecycle_status==='prospect'});
 }
 function handle(res,next,error){
  if(error.code==='ACCOUNT_LINK_REVIEW_REQUIRED')return res.status(409).render('error',{title:'Account review required',message:error.message});
@@ -67,15 +67,15 @@ async function get(req,res,next){
  }catch(error){return handle(res,next,error);}
 }
 async function duplicatesFor(conn,client){
- const phone=require('../services/tk2m-customer-edit-contract').phone(client.cell_number),mail=String(client.email||'').trim().toLowerCase(),identity=String(client.id_number||'').trim(),accountId=Number(client.account_id)||0;
- const [rows]=await conn.execute("SELECT id,client_name,cell_number,email,id_number,account_number,account_id,lifecycle_status,updated_at FROM clients WHERE id<>:id AND NOT (:accountId>0 AND COALESCE(account_id,0)=:accountId) AND ((:phone IS NOT NULL AND cell_number_normalised=:phone) OR (:mail<>'' AND LOWER(email)=:mail) OR (:identity<>'' AND id_number=:identity)) ORDER BY id DESC LIMIT 10",{id:client.id,phone,mail,identity,accountId});
+ const phone=require('../services/tk2m-customer-edit-contract').phone(client.cell_number),mail=String(client.email||'').trim().toLowerCase(),identity=String(client.id_number||'').trim(),accountId=Number(client.account_id)||0,number=numberString(client.account_number);
+ const [rows]=await conn.execute("SELECT id,client_name,cell_number,email,id_number,account_number,account_id,lifecycle_status,updated_at FROM clients WHERE id<>:id AND NOT (:accountId>0 AND :number<>'' AND COALESCE(account_id,0)=:accountId AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:number) AND ((:phone IS NOT NULL AND cell_number_normalised=:phone) OR (:mail<>'' AND LOWER(email)=:mail) OR (:identity<>'' AND id_number=:identity)) ORDER BY id DESC LIMIT 10",{id:client.id,phone,mail,identity,accountId,number});
  return rows;
 }
 async function audit(conn,req,id,action,before,after){
  await conn.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent) VALUES (?,?,?,?,?,?,?,?,?)',[req.session.user.id,action,'clients',id,'Canonical customer edit: '+action,JSON.stringify(before),JSON.stringify(after),String(req.ip||'').slice(0,64),String(req.headers['user-agent']||'').slice(0,255)]);
 }
 const dates=new Set(['birthday','previous_upgrade_date','next_upgrade_date','upgrade_date','cancellation_date']);
-function equalField(k,a,b){if(dates.has(k))return dateInput(a)===dateInput(b);if(k==='monthly_invoice_amount')return a==null||b==null?a==null&&b==null:Number(a)===Number(b);return a==null||b==null?a==null&&b==null:String(a)===String(b);}
+function equalField(k,a,b){if(dates.has(k))return a==null||b==null?a==null&&b==null:dateInput(a)===dateInput(b);if(k==='monthly_invoice_amount')return a==null||b==null?a==null&&b==null:Number(a)===Number(b);return a==null||b==null?a==null&&b==null:String(a)===String(b);}
 async function writeFields(conn,id,patch){
  const keys=Object.keys(patch);
  if(!keys.length)return;
@@ -132,14 +132,15 @@ async function save(req,res,next){
    if(body.authority_scope!=='account')throw fail(409,'Confirm the authority change for all verified account lines, or leave the authority fields unchanged.');
    if(!client.account_id||snap.authorityRows.some(r=>Number(r.account_id)!==Number(client.account_id)||numberString(r.account_number)!==numberString(client.account_number)))throw fail(409,'Conflicting linked account evidence requires management review.');
   }
-  // Validate the intended duplicate decision before any write. Re-evaluate
-  // after account link resolution inside the same transaction.
+  // Validate the intended duplicate decision before any write. Link resolution
+  // cannot widen the duplicate exemption: unlinked records are checked against
+  // all matching records, even if they will later acquire an official link.
   let proposed={...client,...patch};
   let duplicates=await duplicatesFor(conn,proposed);
   let duplicateSeal=seal(token(req),[currentRev,patch,continuation,duplicates]);
   if(duplicates.length&&!same(body.confirm_duplicate,duplicateSeal)){
    await conn.rollback();conn.release();conn=null;
-   return await renderForm(req,res,snap,{patch,duplicates,duplicateSeal,error:'Review the potential duplicate before saving. Existing customer records and contracts have not changed.',delegated:requestedExtra,continuation,status:409});
+   return await renderForm(req,res,snap,{patch,duplicates,duplicateSeal,error:'Review the potential duplicate before saving. Existing customer records and contracts have not changed.',delegated:requestedExtra,continuation,status:409,draftAssignment:own(body,'assigned_staff_id')?body.assigned_staff_id:undefined,draftAuthorityScope:body.authority_scope==='account'});
   }
   const oldAccountId=client.account_id;
   if(own(patch,'account_number')||continuation||(authorityChanged&&client.account_id)){
