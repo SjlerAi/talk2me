@@ -8,7 +8,8 @@ const crypto=require('node:crypto');
 const mysql=require('mysql2/promise');
 const express=require('express');
 const session=require('express-session');
-const DB='tk2m_merge_proposals_qa';
+const browserMode=process.argv.includes('--browser');
+const DB=browserMode?'tk2m_merge_proposals_browser_qa':'tk2m_merge_proposals_qa';
 const secret='synthetic-ci-only-not-a-production-secret';
 const users={owner:{id:1,role:'owner',full_name:'Synthetic Owner'},manager:{id:2,role:'manager',full_name:'Synthetic Manager'},staff:{id:3,role:'staff',full_name:'Synthetic Staff'},other:{id:4,role:'staff',full_name:'Unrelated Staff'},admin:{id:5,role:'admin',full_name:'Synthetic Admin'}};
 async function run(){
@@ -45,9 +46,19 @@ async function run(){
   const data=await svc.candidatesForCase(item,users.staff);assert.equal(data.lines.length,10);
   const app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
   app.use(express.urlencoded({extended:true}));app.use(session({secret:'synthetic-session-only',resave:false,saveUninitialized:false}));
-  app.use((req,res,next)=>{res.locals.basePath='';res.locals.assetVersion='qa';next()});
+  const {panelModeFor}=require('../src/middleware/tk2m-os-entry');
+  app.use('/public',express.static(path.join(__dirname,'../public')));
+  app.use((req,res,next)=>{res.locals.basePath='';res.locals.assetVersion='qa';res.locals.appVersion='qa';res.locals.isLive=true;res.locals.panelMode=panelModeFor(req,true);next()});
+  app.get('/api/session-status',(req,res)=>res.json({ok:true}));
+  app.get('/qa/frame/:mode',auth.requireAuth,(req,res)=>{
+   const live=req.params.mode==='live';
+   const config={basePath:'',appVersion:'qa',assetVersion:'qa',isLive:live,isStaging:!live,user:req.session.user};
+   res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div class="t2m-os-window-body"><iframe title="Merge Planner" style="width:100%;height:85vh" src="'+urlPath+'?panel=1"></iframe></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script><script defer src="/public/js/os-v6-alpha21-17.js"></script></body></html>');
+  });
+  app.post('/qa/panel-response',(req,res)=>res.send('<!doctype html><html><body><p id="panel-result">'+String(res.locals.panelMode)+'</p></body></html>'));
+  app.get('/qa/panel-form',(req,res)=>res.send('<!doctype html><html><body><form method="post" action="/qa/panel-response"><button>Check panel response</button></form></body></html>'));
   app.post('/qa-login/:role',(req,res)=>{assert.ok(users[req.params.role]);req.session.user=users[req.params.role];req.session.loginDate=auth.businessDate();res.sendStatus(204)});
-  app.use(require('../src/routes/tk2m-merge-plans'));app.use((e,req,res,next)=>{console.error(e);res.sendStatus(500)});
+  app.use(require('../src/routes/tk2m-merge-plans'));app.use((req,res)=>res.status(404).send('Not found'));app.use((e,req,res,next)=>{console.error(e);res.sendStatus(500)});
   server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   const url='http://127.0.0.1:'+server.address().port;
   const login=async role=>(await fetch(url+'/qa-login/'+role,{method:'POST'})).headers.get('set-cookie').split(';')[0];
@@ -86,6 +97,53 @@ async function run(){
   const [history]=await db.query('SELECT action,actor_staff_id,revision FROM tk2m_merge_proposal_history ORDER BY revision');assert.deepEqual(history.map(x=>[x.action,Number(x.actor_staff_id),Number(x.revision)]),[['submitted',3,1],['approved',1,2],['needs_revision',2,3]]);
   assert.deepEqual(await snap(),before);
   console.log('TK2M_EXACT_043_MERGE_PLANNER_HTTP_MARIADB_PASS: proposal only, ten contracts preserved, role scope, CSRF, preview, submit/replay, separate approval, stale revision, reopen and history');
+  if(browserMode){
+   assert.ok(process.env.QA_PLAYWRIGHT&&process.env.QA_CHROME,'Disposable Chromium required');
+   const {chromium}=require(process.env.QA_PLAYWRIGHT);
+   const browser=await chromium.launch({headless:true,executablePath:process.env.QA_CHROME,args:['--no-sandbox']});
+   try{
+    // Actual legacy parent script and actual MariaDB-backed form, not a mock.
+    // Prove the old load rewrite loses a POST preview; live mode must preserve
+    // the exact rendered response, not navigate its POST-only URL as GET.
+    for(const [role,mode] of [['owner','legacy'],['owner','live'],['manager','live'],['staff','live']]){
+     const context=await browser.newContext({viewport:{width:1280,height:900}});
+     await context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
+     await context.request.post(url+'/qa-login/'+role);
+     const page=await context.newPage(),requests=[];
+     page.on('request',req=>{if(new URL(req.url()).pathname===urlPath+'/preview')requests.push(req.method());});
+     await page.goto(url+'/qa/frame/'+mode);
+     const frame=page.frameLocator('iframe[title="Merge Planner"]');
+     await frame.getByRole('heading',{name:'Build a customer merge proposal'}).waitFor();
+     const boxes=frame.locator('[data-merge-selected]');
+     assert.equal(await boxes.count(),2);
+     await boxes.nth(0).check();await boxes.nth(1).check();
+     const response=page.waitForResponse(r=>new URL(r.url()).pathname===urlPath+'/preview'&&r.request().method()==='POST');
+     await frame.getByRole('button',{name:'Preview the proposed combination'}).click();
+     assert.equal((await response).status(),200);
+     if(mode==='legacy'){
+      await frame.getByText('Not found',{exact:true}).waitFor();
+      assert.deepEqual(requests,['POST','GET'],'Reproduce the original GET rewrite of a POST-only preview');
+     }else{
+      await frame.getByRole('heading',{name:'Preview: what will be combined'}).waitFor();
+      await frame.getByRole('button',{name:'Save merge proposal for approval'}).waitFor();
+      await page.waitForFunction(()=>document.querySelector('iframe')?.contentDocument?.readyState==='complete');
+      assert.deepEqual(requests,['POST'],'Do not reload POST preview as GET');
+      assert.match(await frame.locator('body').innerText(),/Each selected record keeps its contract number/);
+      assert.equal(await frame.locator('input[name="preview_seal"]').count(),1);
+      // A regular embedded POST without a query flag also receives panel
+      // presentation from the shared server middleware; no parent replay.
+      await page.locator('iframe').evaluate(el=>el.src='/qa/panel-form?panel=1');
+      await frame.getByRole('button',{name:'Check panel response'}).click();
+      assert.equal(await frame.locator('#panel-result').innerText(),'true');
+     }
+     await context.close();
+    }
+   }finally{await browser.close();}
+   assert.deepEqual(await snap(),before);
+   const [[afterBrowser]]=await db.query('SELECT COUNT(*) n FROM tk2m_merge_proposals');
+   assert.equal(Number(afterBrowser.n),1,'Read-only browser previews must not create proposals');
+   console.log('TK2M_ACTUAL_LEGACY_POST_REPLAY_REPRODUCED_LIVE_PANEL_PREVIEW_OWNER_MANAGER_STAFF_PASS');
+  }
  }finally{if(server)await new Promise(resolve=>server.close(resolve));if(db)await db.end();await admin.end();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1});
