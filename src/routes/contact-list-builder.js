@@ -1,7 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const { requireRole } = require('../middleware/permissions');
-const { createTransporter, smtpConfigured, escapeHtml } = require('../services/mailer');
+const { createTransporter, smtpConfigured, escapeHtml, talk2meSender } = require('../services/mailer');
 const { audit } = require('../services/audit');
 const { CATEGORY_LABELS, loadAudience, audienceCsv, normaliseEmail } = require('../services/contact-audience');
 const { MAX_IMPORT_BYTES, parseImportedMessage, nodemailerAttachments } = require('../services/imported-email');
@@ -158,7 +158,7 @@ router.post('/backoffice/contact-lists/test-email', ownerOnly, async (req, res, 
     if (!smtpConfigured()) throw new Error('SMTP is not configured.');
     const transporter = createTransporter();
     const info = await transporter.sendMail({
-      from: process.env.MAIL_FROM || `Talk2Me CRM <${process.env.SMTP_USER}>`,
+      from: process.env.CRM_LIVE_MODE==='true'?talk2meSender():(process.env.MAIL_FROM || `Talk2Me CRM <${process.env.SMTP_USER}>`),
       to: testTo,
       subject: `[TEST] ${message.subject}`,
       text: message.body || undefined,
@@ -203,7 +203,7 @@ router.post('/backoffice/contact-lists/send-email', ownerOnly, async (req, res, 
     if (!smtpConfigured()) throw new Error('SMTP is not configured.');
 
     const transporter = createTransporter();
-    const from = process.env.MAIL_FROM || `Talk2Me CRM <${process.env.SMTP_USER}>`;
+    const from = process.env.CRM_LIVE_MODE==='true'?talk2meSender():(process.env.MAIL_FROM || `Talk2Me CRM <${process.env.SMTP_USER}>`);
     let sent = 0;
     const failures = [];
     for (const to of audience.emails) {

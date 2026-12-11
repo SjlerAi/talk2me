@@ -3,6 +3,7 @@
 // their own open items. Recipients alone acknowledge the original red alert.
 const {positiveId}=require('./tk2m-staff-attention');
 const {getArchiveCutoffs}=require('./tk2m-communications-archive');
+const {loadActionBriefs,operationalStaff}=require('./tk2m-staff-action-brief');
 const CARRYOVER_CUTOVER='2026-11-17';
 const TZ='Africa/Johannesburg';
 function saClock(now=new Date()){
@@ -23,7 +24,7 @@ const visibleMessageSql=`
        OR m.conversation_key IN (
          SELECT CONCAT('direct:',LEAST(other.id,:staffId),':',GREATEST(other.id,:staffId))
          FROM staff_users other WHERE other.is_active=1 AND other.id<>:staffId))`;
-async function dailyBrief(db,staff,now=new Date()){
+async function dailyBrief(db,staff,now=new Date(),options={}){
  const staffId=positiveId(staff);
  if(!staffId)throw new Error('Invalid staff identity');
  const clock=saClock(now);
@@ -89,11 +90,21 @@ async function dailyBrief(db,staff,now=new Date()){
    sent:n(tasks.sent_total),received:n(tasks.received_total)+n(messages.total),
    sentCarried:n(tasks.sent_carry),receivedCarried:n(tasks.received_carry)+n(messages.carryover)
  };
- const morningEligible=clock.minutes<16*60+30&&(counts.carriedTasks+counts.carriedMessages)>0;
- const afternoonEligible=clock.minutes>=16*60+30&&(counts.tasks+counts.unreadMessages)>0;
+ const slot=clock.minutes<16*60+30?'morning':'afternoon';
+ let actionSummary=null,teamActionSummaries=[];
+ if(options.includeActions&&!acknowledged.has(slot)){
+   const team=options.includeTeam?await operationalStaff(db):[];
+   const all=await loadActionBriefs(db,[staffId,...team.map(s=>s.id)],now);
+   actionSummary=all.get(staffId);
+   teamActionSummaries=team.map(s=>({name:s.name,role:s.role,...all.get(s.id)}));
+ }
+ const actionDue=actionSummary&&(actionSummary.dueOrEarlier>0||actionSummary.byKind.upgrade.open>0||actionSummary.awaitingAcceptance>0);
+ // An Owner always sees the team review; acknowledging it does not mark work done.
+ const morningEligible=slot==='morning'&&((counts.carriedTasks+counts.carriedMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam));
+ const afternoonEligible=slot==='afternoon'&&((counts.tasks+counts.unreadMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam));
  return {
   ok:true,day:clock.day,dayId:clock.dayId,localTime:String(clock.hour).padStart(2,'0')+':'+String(clock.minute).padStart(2,'0'),
-  counts,prompts:{
+  counts,actionSummary,teamActionSummaries,prompts:{
     morning:{eligible:morningEligible,pending:morningEligible&&!acknowledged.has('morning')},
     afternoon:{eligible:afternoonEligible,pending:afternoonEligible&&!acknowledged.has('afternoon')}
   },
@@ -106,10 +117,10 @@ async function dailyBrief(db,staff,now=new Date()){
   messages:messageRows.map(m=>({id:Number(m.id),preview:String(m.body||'New voice message').slice(0,140),sender:String(m.sender||'Staff'),createdAt:m.created_at}))
  };
 }
-async function acknowledgeDailyBrief(db,staffId,kind,now=new Date()){
+async function acknowledgeDailyBrief(db,staffId,kind,now=new Date(),options={}){
  const id=positiveId(staffId);
  if(!id||!['morning','afternoon'].includes(String(kind||'')))return {status:400};
- const summary=await dailyBrief(db,id,now);
+ const summary=await dailyBrief(db,id,now,options);
  if(!summary.prompts[kind].eligible)return {status:409};
  await db.execute(
   `INSERT IGNORE INTO staff_attention_acknowledgments

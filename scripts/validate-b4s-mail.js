@@ -6,8 +6,9 @@ const gerda={id:1,role:'owner',email:'gerda@talk-online.co.za'},
  stephan={id:9,role:'owner',email:'info@b4s.co.za'};
 const oldLive=process.env.CRM_LIVE_MODE,oldUrl=process.env.APP_URL;
 process.env.CRM_LIVE_MODE='true';process.env.APP_URL='https://crm.tk2m.co.za';
-assert.equal(mail.identity(gerda).from,'gerda@tk2m.co.za');
-assert.equal(mail.identity(stephan).from,'info@b4s.co.za');
+assert.equal(mail.identity(gerda).from,'tasks@tk2m.co.za');
+assert.equal(mail.identity(stephan).from,'tasks@tk2m.co.za');
+assert.equal(mail.identity(gerda).replyTo,'gerda@talk-online.co.za');
 assert.equal(mail.identity(stephan).replyTo,'info@b4s.co.za');
 for(const user of [
  {id:1,role:'owner',email:'info@b4s.co.za'},

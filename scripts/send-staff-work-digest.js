@@ -1,6 +1,7 @@
 const {db,APP_URL,reserveLog,finishLog,closeDb}=require('./digest-common');
 const {sendStaffWorkDigest}=require('../src/services/digest-mailer');
 (async()=>{try{
+  if(process.env.CRM_LIVE_MODE==='true'&&process.env.TK2M_ACTION_BRIEFS_ENABLED==='true'){console.log('Legacy staff work digest skipped; canonical 07:00/18:00 action brief enabled');return;}
   const [staffRows]=await db.query(`SELECT s.id,s.full_name,s.email,COALESCE(p.work_digest_enabled,1) enabled,COALESCE(p.send_all_clear,1) send_all_clear
     FROM staff_users s LEFT JOIN staff_digest_preferences p ON p.staff_id=s.id
     WHERE s.is_active=1 AND s.email IS NOT NULL AND s.email<>''`);

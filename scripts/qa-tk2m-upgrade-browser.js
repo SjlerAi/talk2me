@@ -2184,4 +2184,4 @@ async function run(){
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+run().then(()=>{require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'qa-tk2m-action-briefs.js')],{stdio:'inherit'});}).catch(e=>{console.error(e);process.exitCode=1;});

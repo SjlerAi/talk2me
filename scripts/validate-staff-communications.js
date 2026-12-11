@@ -11,7 +11,14 @@ const {
 const {
   emailProfileConfig,
   GERDA_PRIMARY_EMAIL,
-  GERDA_PRIMARY_NAME
+  GERDA_PRIMARY_NAME,
+  TK2M_TASKS_FROM,
+  TK2M_TASKS_NAME,
+  smtpConfigured,
+  talk2meSender,
+  emailSenderProfiles,
+  tk2mTasksConfigured,
+  createTk2mTasksTransporter
 }=require('../src/services/mailer');
 const {
   dispatchIntent
@@ -94,9 +101,9 @@ assert(cudoRoute.includes("actionName === 'confirm_dispatch'"),'Confirmed send a
 assert(cudoRoute.includes('externalStatus'),'Audit must capture external delivery status');
 
 assert(management.includes('communicationStatus()'),'Gerda management must use shared communication provider status');
-assert(managementView.includes('Email senders'),'Management sender readiness panel missing');
+assert(managementView.includes('CRM email sender'),'Management sender readiness panel missing');
 assert(managementView.includes('contact_number'),'Management staff telephone directory missing');
-assert(managementView.includes('Primary: Gerda'),'Management UI must identify Gerda primary email sender');
+assert(managementView.includes('crmEmailConfigured'),'Management UI must separate CRM sender from disabled legacy external dispatch');
 assert(managementView.includes('whatsappSenderNumber'),'Management UI must identify Gerda WhatsApp sender');
 
 for(const key of [
@@ -115,4 +122,16 @@ assert(status.email && status.whatsapp,'Communication status must expose email a
 assert.equal(status.email.profiles.find(p=>p.key==='primary').address,'gerda@talk-online.co.za');
 assert.equal(status.whatsapp.intendedSenderNumber,'+27829222877');
 
+// Exercise live-only sender binding without opening a network connection.
+const keys=['CRM_LIVE_MODE','APP_URL','TK2M_TASKS_RELAY_ENABLED','OUTBOUND_EMAIL_ENABLED','TALK2ME_EMAIL_PRIMARY_HOST','TALK2ME_EMAIL_PRIMARY_USER','TALK2ME_EMAIL_PRIMARY_ADDRESS'];
+const saved=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+try{
+ Object.assign(process.env,{CRM_LIVE_MODE:'true',APP_URL:'https://crm.tk2m.co.za',TK2M_TASKS_RELAY_ENABLED:'true',OUTBOUND_EMAIL_ENABLED:'true',TALK2ME_EMAIL_PRIMARY_HOST:'wrong.invalid',TALK2ME_EMAIL_PRIMARY_USER:'wrong@example.invalid',TALK2ME_EMAIL_PRIMARY_ADDRESS:'wrong@example.invalid'});
+ assert.equal(TK2M_TASKS_FROM,'tasks@tk2m.co.za');assert.equal(talk2meSender().address,TK2M_TASKS_FROM);assert.equal(talk2meSender().name,TK2M_TASKS_NAME);
+ const live=emailProfileConfig();assert.equal(live.host,'127.0.0.1');assert.equal(live.port,25);assert.equal(live.route,'tk2m-local-relay');assert.equal(live.password,'');assert.equal(live.user,'');assert.equal(smtpConfigured(),true);assert.equal(smtpConfigured('secondary'),false);assert.equal(emailSenderProfiles().length,1);
+ process.env.TK2M_TASKS_RELAY_ENABLED='false';assert.equal(smtpConfigured(),false);assert.equal(tk2mTasksConfigured(),false);assert.equal(createTk2mTasksTransporter(),null);process.env.TK2M_TASKS_RELAY_ENABLED='true';
+ process.env.OUTBOUND_EMAIL_ENABLED='false';assert.equal(smtpConfigured(),false);assert.equal(tk2mTasksConfigured(),true);const dedicated=createTk2mTasksTransporter();assert.ok(dedicated);dedicated.close();process.env.OUTBOUND_EMAIL_ENABLED='true';
+ process.env.APP_URL='https://wrong.invalid';assert.equal(smtpConfigured(),false);assert.equal(tk2mTasksConfigured(),false);
+}finally{for(const k of keys){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];}}
+console.log('TK2M_TASKS_CANONICAL_SENDER_AND_LOCAL_RELAY_GUARDS_PASS');
 console.log('STAFF_COMMUNICATIONS_VALIDATION=PASS');
