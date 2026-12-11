@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr391-staff-responsibilities-20261211-01",
+  "request_id": "tk2m-hold-pr391-staff-responsibilities-20261211-01",
   "release_branch": "release/tk2m-pr391-staff-responsibilities-20261211",
   "release_sha": "eb611488d53b824a9645d43b07c19ce53e02297f",
-  "expected_previous_sha": "b86bf0a2c891f9683c5fadd6071861879856b1b8",
+  "expected_previous_sha": "eb611488d53b824a9645d43b07c19ce53e02297f",
   "production_cutover": true,
-  "owner_approved": true
+  "owner_approved": false
 }
