@@ -12,6 +12,7 @@ Object.assign(process.env,env,{TZ:'Africa/Johannesburg'});
 const db=require('../src/config/db');
 const {dispatchDue}=require('../src/services/tk2m-scheduled-communications');
 const {trackEvent}=require('../src/services/usage-telemetry');
+const {runDueActionBriefs}=require('../src/services/tk2m-action-brief-delivery');
 (async()=>{
  try{
   const processed=await dispatchDue(db,{limit:30});
@@ -25,6 +26,11 @@ const {trackEvent}=require('../src/services/usage-telemetry');
       moduleName:'communications',httpMethod:'POST',httpStatus:200,
       metadata:{scheduleId:item.id,taskId:item.taskId||null,recipientId:item.recipientId}});
    }catch(error){console.error('[schedule-audit]',error.message)}
+  }
+  if(env.TK2M_ACTION_BRIEFS_ENABLED==='true'){
+   const brief=await runDueActionBriefs(db,{enabled:true});
+   if(brief.status!=='not_due')console.log('[staff-action-brief]',JSON.stringify(brief));
+   if(brief.results.some(r=>r.status==='failed'))process.exitCode=1;
   }
  }finally{await db.end()}
 })().catch(error=>{console.error('[schedule-dispatch-error]',error.message);process.exitCode=1});
