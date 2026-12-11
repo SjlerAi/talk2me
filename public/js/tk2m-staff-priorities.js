@@ -174,7 +174,7 @@
    const controls=el('div','tk2m-prio-planner');
    controls.append(button('Daily Reminders — send or resend','tk2m-prio-button',()=>{
     const url=base+'/backoffice/daily-reminders?panel=1';
-    if(window.Talk2MeOS?.windows?.open)window.Talk2MeOS.windows.open({id:'owner-daily-reminders',title:'Daily Reminders',url,width:900,height:720});
+    if(window.Talk2MeOS?.openRoute)window.Talk2MeOS.openRoute(url,'Daily Reminders','!');
     else window.open(url,'_blank','noopener,noreferrer');
    }));root.append(controls);
   }
