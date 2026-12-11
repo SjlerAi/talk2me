@@ -4,6 +4,7 @@ const { resolveOwnershipConflicts } = require('../services/legacy-client-claim-d
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const delegation=require('../middleware/tk2m-staff-delegation');
+const routine=require('../services/tk2m-approval-responsibilities');
 async function conflictGrant(req,res){
   if(!delegation.enabled(res)||!['staff','admin'].includes(req.session.user?.role))return false;
   try{return await require('../services/tk2m-staff-delegations').allowed(db,req.session.user,'ownership.resolve');}
@@ -92,10 +93,10 @@ async function loadPendingCount(user) {
   return Number(changes || 0) + tasks;
 }
 
-async function loadPendingChanges(basePath, user, conflictsOnly=false) {
+async function loadPendingChanges(basePath, user, conflictsOnly=false, scope=null) {
   const [rows] = await db.query(`SELECT r.id,r.request_type,r.entity_type,r.record_id,r.client_id,r.account_number,
-      r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,
-      requester.full_name requested_by_name,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
+      r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,r.requested_by,
+      requester.full_name requested_by_name,requester.role requester_role,requester.is_active requester_active,requester.deleted_at requester_deleted,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
       COALESCE(r.account_number,c.account_number) display_account_number
     FROM data_change_requests r
     LEFT JOIN staff_users requester ON requester.id=r.requested_by
@@ -104,7 +105,7 @@ async function loadPendingChanges(basePath, user, conflictsOnly=false) {
     ORDER BY CASE WHEN r.required_approval_role='owner' THEN 0 ELSE 1 END,r.created_at,r.id
     LIMIT 1000`);
 
-  return rows.map(row => {
+  return rows.filter(row=>!scope||routine.eligible(scope,row,user)&&row.requester_role!=='owner'&&Number(row.requester_active)===1&&row.requester_deleted==null).map(row => {
     const proposed = parseJson(row.proposed_data_json);
     const provisionalAccountApproval = isProvisionalAccountRequest(row, proposed);
     const linkedIds = Array.isArray(proposed.linked_client_ids) ? proposed.linked_client_ids : [];
@@ -130,13 +131,14 @@ async function loadPendingChanges(basePath, user, conflictsOnly=false) {
       createdAt: row.created_at,
       reason: row.reason || null,
       requiredRole: ownerOnly ? 'owner' : (row.required_approval_role || 'manager'),
-      canReview: !conflictsOnly && decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner'),
+      canReview: Boolean(scope)||(!conflictsOnly && decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner')),
+      approvalScope:scope?.name||null,approvalRevision:scope?routine.revision(row):null,
       invalidProposal: decodeProposal(row.proposed_data_json)===null,
       details: flattenDetails(proposed).slice(0, 16),
       affectedCount,
       clientId: row.client_id ? Number(row.client_id) : null,
       openUrl: row.client_id ? `${basePath}/customers/${row.client_id}/360` : null,
-      actionUrl: row.request_type === 'claim_client'
+      actionUrl: scope?`${basePath}/approvals/${row.id}/delegated-decision`:row.request_type === 'claim_client'
         ? `${basePath}/client-claims/${row.id}/${conflict ? 'owner-decision' : 'decision'}`
         : `${basePath}/approvals/${row.id}/decision`,
       ownershipConflict: conflict,
@@ -146,7 +148,7 @@ async function loadPendingChanges(basePath, user, conflictsOnly=false) {
       needsAccountNumber: row.request_type === 'assign_account_number',
       provisionalAccountApproval
     };
-  }).filter(item => conflictsOnly ? item.canResolveOwnership : canAccessGeneralApprovals(user) || item.provisionalAccountApproval);
+  }).filter(item => scope ? true : conflictsOnly ? item.canResolveOwnership : canAccessGeneralApprovals(user) || item.provisionalAccountApproval);
 }
 
 async function loadTaskApprovals(basePath, user) {
@@ -311,19 +313,22 @@ router.get('/api/approvals/status', requireAuth, async (req, res, next) => {
 
 router.get('/approvals', requireAuth, async (req, res, next) => {
   try {
-    const conflictsOnly=String(req.query.tab||'')==='client_claims' && await conflictGrant(req,res);
-    if(!isManagement(req.session.user)&&!conflictsOnly)return res.status(403).render('error',{title:'Access denied',message:'Only authorised responsibilities can review approvals.'});
-    if(conflictsOnly)res.set('Cache-Control','private, no-store');
-    const generalApprover = !conflictsOnly&&canAccessGeneralApprovals(req.session.user);
-    const allowedTabs = new Set(conflictsOnly?['client_claims']:generalApprover
+    const scope=routine.scopeOf(req.query.responsibility);
+    if(req.query.responsibility&&(!scope||String(req.query.tab||'')!==scope.tab))return res.sendStatus(400);
+    if(scope&&(!delegation.enabled(res)||!await delegation.has(req,res,scope.key)))return res.sendStatus(403);
+    const conflictsOnly=!scope&&String(req.query.tab||'')==='client_claims' && await conflictGrant(req,res);
+    if(!isManagement(req.session.user)&&!conflictsOnly&&!scope)return res.status(403).render('error',{title:'Access denied',message:'Only authorised responsibilities can review approvals.'});
+    if(conflictsOnly||scope)res.set('Cache-Control','private, no-store');
+    const generalApprover = !scope&&!conflictsOnly&&canAccessGeneralApprovals(req.session.user);
+    const allowedTabs = new Set(scope?[scope.tab]:conflictsOnly?['client_claims']:generalApprover
       ? ['all','client_claims','account_changes','customer_changes','staff_requests','tasks','other_requests','history']
       : ['all','account_changes','history']);
     const tab = allowedTabs.has(String(req.query.tab || '')) ? String(req.query.tab) : 'all';
     const q = clean(req.query.q, 200).toLowerCase();
     const basePath = res.locals.basePath || '';
     const [changes, tasks] = await Promise.all([
-      loadPendingChanges(basePath, req.session.user, conflictsOnly),
-      conflictsOnly?Promise.resolve([]):loadTaskApprovals(basePath, req.session.user)
+      loadPendingChanges(basePath, req.session.user, conflictsOnly,scope),
+      (conflictsOnly||scope)?Promise.resolve([]):loadTaskApprovals(basePath, req.session.user)
     ]);
     const pending = [...changes, ...tasks].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 
@@ -366,14 +371,14 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     }
     res.render('approval-centre', {
       ownershipReview, batchConflictStaff, claimResolutionToken:req.session.claimResolutionToken||'',
-      title: conflictsOnly?'Manage Conflicts':'Approval Centre', conflictsOnly,
+      title: scope?scope.label:conflictsOnly?'Manage Conflicts':'Approval Centre', conflictsOnly,approvalScope:scope,delegatedApprovalCsrf:scope?routine.token(req):'',
       tab,
       q: clean(req.query.q, 200),
       items,
       counts,
       totalPending: counts.all,
       updated: clean(req.query.updated, 40),
-      tabs: conflictsOnly?[['client_claims','Manage Conflicts']]:generalApprover ? [
+      tabs: scope?[[scope.tab,scope.label]]:conflictsOnly?[['client_claims','Manage Conflicts']]:generalApprover ? [
         ['all','All Pending'],
         ['client_claims','Client Claims'],
         ['account_changes','Account Changes'],

@@ -200,7 +200,7 @@ async function run(){
   app.use(require('../src/routes/customer-360-safe'));
   app.use(require('../src/routes/calendar-productivity'));
   app.use(require('../src/middleware/task-return-navigation'));
-  app.use(require('../src/routes/upgrade-worklists'));app.use(require('../src/routes/upgrade-management'));app.use(require('../src/routes/task-workflow'));app.use(require('../src/routes/approval-centre'));
+  app.use(require('../src/routes/upgrade-worklists'));app.use(require('../src/routes/upgrade-management'));app.use(require('../src/routes/task-workflow'));app.use(require('../src/routes/approval-centre'));app.use(require('../src/routes/approval-decisions-safe'));
   app.use((err,req,res,next)=>{console.error('Browser fixture route error:',req.path,err.message);res.status(500).send(err.message);});
   server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const base='http://127.0.0.1:'+server.address().port;
@@ -2065,6 +2065,30 @@ async function run(){
   await setAllocation(false);
   assert.equal(await code(staff.c,base+'/upgrade-centre?window=multi:owf'),403);
   console.log('TK2M_COMBINED_PERIOD_DELEGATION_PASS: actual staff grant, three checked periods, four unique contract lines, day 90 included/day 91 excluded, CSV exact, one worklist, replay deduplication, revocation enforced.');
+  // Actual scoped Approval Centre form, route, MariaDB and grant withdrawal.
+  const routineCap='approvals.customer';
+  const scopedUrl='/approvals?tab=customer_changes&responsibility=customer';
+  const requestId=99001;
+  await db.execute("INSERT INTO data_change_requests(id,request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) SELECT ?,'update_client','clients',id,id,account_number,'Synthetic delegated routine customer decision','Verified synthetic details',?,'manager','pending_manager',20 FROM clients WHERE id=101",[requestId,JSON.stringify({email:'delegated-approval@example.invalid'})]);
+  const setRoutine=async on=>{const f=await openGrant();await f.form.locator('input[value="'+routineCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  assert.equal(await code(staff.c,base+scopedUrl),403);
+  // Other account owner, independent reviewer: use Staff B on a record owned by Staff A.
+  await db.execute("UPDATE data_change_requests SET requested_by=10 WHERE id=?",[requestId]);
+  await db.execute("UPDATE client_assignments SET assigned_staff_id=20 WHERE client_id=101 AND is_active=1");
+  await db.execute("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=(SELECT account_id FROM clients WHERE id=101)");
+  await db.execute("UPDATE data_change_requests SET requested_by=20 WHERE id=?",[requestId]);
+  await setRoutine(true);
+  await goto(staff.p,scopedUrl);
+  await has(staff.p,'Synthetic delegated routine customer decision');
+  const approvalForm=staff.p.locator('form[action$="/'+requestId+'/delegated-decision"]');
+  await approvalForm.locator('[name=confirm_approval]').check();
+  await approvalForm.locator('[name=comment]').fill('Verified independent synthetic source');
+  await approvalForm.getByRole('button',{name:'Approve',exact:true}).click();
+  await staff.p.waitForURL(url=>url.searchParams.get('responsibility')==='customer'&&url.searchParams.get('updated')==='1');
+  assert.equal((await db.execute('SELECT status FROM data_change_requests WHERE id=?',[requestId]))[0][0].status,'applied');
+  assert.equal((await db.execute('SELECT email FROM clients WHERE id=101'))[0][0].email,'delegated-approval@example.invalid');
+  await setRoutine(false);assert.equal(await code(staff.c,base+scopedUrl),403);
+  console.log('TK2M_DELEGATED_APPROVAL_CENTRE_BROWSER_PASS');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}

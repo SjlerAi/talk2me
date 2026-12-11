@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const routine=require('../services/tk2m-approval-responsibilities');
 const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
 const { resolveCustomerAccountForWrite } = require('../services/customer-account-link');
 const {
@@ -388,4 +390,28 @@ router.post('/approvals/:id/decision', requireAuth, async (req, res, next) => {
   }
 });
 
+// Extra authority uses the same Approval Centre and the existing provisional
+// service. A distinct exact action avoids falling through to generic management.
+router.post('/approvals/:id/delegated-decision',requireAuth,async(req,res,next)=>{
+  const scope=routine.scopeOf(req.body.approval_scope),requestId=positiveId(req.params.id);
+  if(!scope||!requestId||!delegation.enabled(res)||!routine.tokenValid(req)||!await delegation.has(req,res,scope.key,{log:false}))return res.sendStatus(403);
+  const conn=await db.getConnection();
+  try{
+    await conn.beginTransaction();
+    if(!await delegation.inTransaction(req,res,conn,scope.key)){await conn.rollback();return res.sendStatus(403);}
+    const [[actor]]=await conn.execute('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[req.session.user.id]);
+    if(!actor||actor.role!==req.session.user.role||Number(actor.is_active)!==1||actor.deleted_at!=null){await conn.rollback();return res.sendStatus(403);}
+    const [[request]]=await conn.execute('SELECT * FROM data_change_requests WHERE id=? FOR UPDATE',[requestId]);
+    if(!request){await conn.rollback();return res.sendStatus(404);}
+    const result=await routine.apply(conn,{scope,user:req.session.user,request,body:req.body,ip:req.ip,userAgent:req.headers['user-agent'],historyUrl:(res.locals.basePath||'')+'/approvals?tab=history&q='+requestId});
+    await conn.commit();
+    if(req.xhr)return res.json({ok:true,result});
+    return res.redirect(303,(res.locals.basePath||'')+'/approvals?tab='+scope.tab+'&responsibility='+scope.name+'&updated=1'+(req.body.panel==='1'?'&panel=1':''));
+  }catch(e){
+    await conn.rollback();
+    if(e.expose&&[400,403,409].includes(e.status))return res.status(e.status).render('error',{title:'Approval could not be completed',message:e.message});
+    if(!e.code||['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_DUP_ENTRY'].includes(e.code))return res.status(409).render('error',{title:'Approval could not be completed',message:'The request or evidence could not be safely applied. Reload or refer to management.'});
+    return next(e);
+  }finally{conn.release();}
+});
 module.exports = router;

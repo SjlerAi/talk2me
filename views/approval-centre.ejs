@@ -1,12 +1,13 @@
 <% const panel = panelMode ? '&panel=1' : ''; %>
-<% const tabUrl = key => `${basePath}/approvals?tab=${key}${q ? `&q=${encodeURIComponent(q)}` : ''}${panel}`; %>
+<% const scoped=typeof approvalScope!=='undefined'&&approvalScope; %>
+<% const tabUrl = key => `${basePath}/approvals?tab=${key}${scoped?'&responsibility='+encodeURIComponent(scoped.name):''}${q ? `&q=${encodeURIComponent(q)}` : ''}${panel}`; %>
 <% const delegatedConflicts=typeof conflictsOnly!=='undefined'&&conflictsOnly; %>
 <section class="approval-centre" id="approval-centre" data-base-path="<%= basePath %>">
   <header class="approval-centre-hero">
     <div>
       <div class="eyebrow">Management decision inbox</div>
-      <h1><%= delegatedConflicts?'Manage Conflicts':'Approval Centre' %></h1>
-      <p><%= delegatedConflicts?'Your delegated responsibility covers client ownership conflicts only. Other approvals and role permissions are unchanged.':'Review client claims, account changes, customer requests and completed work from one place.' %></p>
+      <h1><%= scoped?scoped.label:delegatedConflicts?'Manage Conflicts':'Approval Centre' %></h1>
+      <p><%= scoped?'Review only the routine requests you are authorised to approve. Owner-protected and your own requests are excluded.':delegatedConflicts?'Your delegated responsibility covers client ownership conflicts only. Other approvals and role permissions are unchanged.':'Review client claims, account changes, customer requests and completed work from one place.' %></p>
     </div>
     <div class="approval-centre-total <%= totalPending ? 'has-work' : '' %>">
       <span>Approvals needed</span>
@@ -30,6 +31,7 @@
   <section class="panel approval-centre-filter">
     <form method="get" action="<%= basePath %>/approvals">
       <input type="hidden" name="tab" value="<%= tab %>">
+      <% if(scoped){ %><input type="hidden" name="responsibility" value="<%= scoped.name %>"><% } %>
       <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
       <label>Search approvals
         <input type="search" name="q" value="<%= q %>" placeholder="Customer, account, staff member or request type">
@@ -111,6 +113,12 @@
           <% } else if(item.kind==='change'&&item.canReview){ %>
             <form method="post" action="<%= item.actionUrl %>" class="approval-decision-form" data-approval-action data-return-tab="<%= item.category %>">
               <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
+              <% if(item.approvalScope){ %>
+                <input type="hidden" name="approval_scope" value="<%= item.approvalScope %>">
+                <input type="hidden" name="approval_revision" value="<%= item.approvalRevision %>">
+                <input type="hidden" name="delegated_approval_csrf" value="<%= delegatedApprovalCsrf %>">
+                <label><input type="checkbox" name="confirm_approval" value="yes" required> I independently verified this request and confirm my decision.</label>
+              <% } %>
               <% if(item.needsAccountNumber){ %>
                 <div class="approval-reason">
                   <% if(item.provisionalAccountApproval && item.accountNumber){ %>
@@ -123,7 +131,7 @@
                 </div>
                 <label>Official account number<input name="account_number" value="<%= item.provisionalAccountApproval ? (item.accountNumber || '') : '' %>" placeholder="Enter official account number" required maxlength="80" autocomplete="off"></label>
               <% } %>
-              <textarea name="comment" rows="2" placeholder="Optional management comment"></textarea>
+              <textarea name="comment" rows="2" placeholder="<%= item.approvalScope?'Required verification reason':'Optional management comment' %>" <%= item.approvalScope?'required minlength="12" maxlength="2000"':'' %>></textarea>
               <div>
                 <button class="btn primary" type="submit" name="decision" value="approve"><%= item.ownershipConflict?'Assign to claimant':item.needsAccountNumber?(item.provisionalAccountApproval&&item.accountNumber?'Confirm account and approve':'Save account number and approve'):(item.category==='client_claims'?'Approve & Assign Account':'Approve') %></button>
                 <button class="btn danger" type="submit" name="decision" value="reject" formnovalidate><%= item.ownershipConflict?'Keep current assignment':'Reject' %></button>

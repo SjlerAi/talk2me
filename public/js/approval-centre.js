@@ -83,6 +83,7 @@
       const current = new URLSearchParams(window.location.search);
       if (current.get('panel') === '1') next.searchParams.set('panel', '1');
       if (current.get('q')) next.searchParams.set('q', current.get('q'));
+      if (current.get('responsibility')) next.searchParams.set('responsibility',current.get('responsibility'));
       window.location.assign(next.href);
     } catch (error) {
       busy = false;

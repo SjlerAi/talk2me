@@ -26,7 +26,7 @@ function route(router,method,pattern){
 }
 async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const reply={status:200};
-  const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token,delegatedTaskReviewCsrf:token,assignmentManagementCsrf:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
+  const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token,delegatedTaskReviewCsrf:token,assignmentManagementCsrf:token,delegatedApprovalCsrf:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
   const res={locals:{basePath:'',isLive:true},set(){return this;},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
     redirect(url){reply.status=302;reply.redirect=url;return this;},
@@ -100,8 +100,8 @@ async function run(){
       if(request==='../middleware/auth'&&parent?.filename?.includes(path.sep+'src'+path.sep))return {requireAuth:()=>{}};
       return original.apply(this,arguments);
     };
-    let ar,cr,tr,importReport,claim,viralco;
-    try{ar=require('../src/routes/approval-centre');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');importReport=require('../src/routes/monthly-import-management');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
+    let ar,cr,tr,approvalDecisions,importReport,claim,viralco;
+    try{ar=require('../src/routes/approval-centre');approvalDecisions=require('../src/routes/approval-decisions-safe');cr=require('../src/routes/client-assignment-centre');tr=require('../src/routes/task-workflow');importReport=require('../src/routes/monthly-import-management');claim=require('../src/services/client-claim').claimClient;viralco=require('../src/services/viralco-review');}finally{Module._load=original;}
     const get=route(ar,'get','/approvals'),decide=route(cr,'post','/client-claims/:id/owner-decision');
     const accept=route(tr,'post','/tasks/:id/accept'),sendBack=route(tr,'post','/tasks/:id/return');
     const status=async id=>(await fixture.execute('SELECT status FROM data_change_requests WHERE id=?',[id]))[0][0].status;
@@ -355,6 +355,56 @@ async function run(){
     assert.equal(await delegation.allowed(db,reviewer,'tasks.coordinate',{log:false}),true,'issued duties remain until withdrawn by Owner');
     await setKeys(reviewer,[]);assert.equal(await delegation.allowed(db,reviewer,'tasks.coordinate',{log:false}),false);
     console.log('TK2M_DESIGNATED_MANAGER_DELEGATION_MARIADB_PASS');
+    // Exact approval queue and locked POST use the existing CRM routes.
+    await fixture.query("ALTER TABLE clients ADD cell_number_normalised VARCHAR(30), ADD package_name VARCHAR(180), ADD handset VARCHAR(180), ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP");
+    await fixture.query("ALTER TABLE customer_accounts MODIFY id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY(account_number_normalised)");
+    await fixture.query("ALTER TABLE fixed_accounts MODIFY id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, ADD customer_name VARCHAR(180), ADD source_system VARCHAR(50)");
+    await fixture.query("CREATE TABLE fixed_services(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,fixed_account_id BIGINT UNSIGNED,service_title VARCHAR(180),branch_name VARCHAR(180),order_number VARCHAR(80),router_model VARCHAR(120),mac_address VARCHAR(40),mac_address_normalised VARCHAR(40),solution_id VARCHAR(80),sim_number VARCHAR(30),package_name VARCHAR(180),package_name_normalised VARCHAR(180),activation_date DATE,service_status VARCHAR(30),cancellation_date DATE,installation_address VARCHAR(255),technical_notes TEXT,source_row_hash CHAR(64),source_system VARCHAR(50),raw_import_json LONGTEXT) ENGINE=InnoDB");
+    const scopedDecision=route(approvalDecisions,'post','/approvals/:id/delegated-decision');
+    const newRequest=async({type='update_client',id=3,account='QA-TWO',proposal,by=4,role='manager',state='pending_manager'})=>{
+      const [r]=await fixture.execute("INSERT INTO data_change_requests(request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) VALUES(?,'clients',?,?,?,'Synthetic routine approval','Verified synthetic evidence',?,?,?,?)",[type,id,id,account,JSON.stringify(proposal),role,state,by]);return r.insertId;
+    };
+    const ordinary=await newRequest({proposal:{email:'updated@example.invalid',city_town:'QA Town'}}),ownRequest=await newRequest({proposal:{email:'self@example.invalid'},by:reviewer.id}),protectedRequest=await newRequest({proposal:{id_number:'SYNTHETIC'},role:'owner',state:'pending_owner'}),wrongRequest=await newRequest({proposal:{account_number:'QA-OTHER'}});
+    const qScope=(name,tab)=>invoke(get,{user:reviewer,query:{responsibility:name,tab}});
+    assert.equal((await qScope('customer','customer_changes')).status,403);
+    await setKeys(manager,[managerKey]);await managerSave(reviewer,['approvals.customer']);
+    let customerQueue=await qScope('customer','customer_changes');
+    assert.deepEqual(customerQueue.locals.items.map(i=>i.id),[ordinary]);
+    const makeDecision=(item,extra={})=>({approval_scope:item.approvalScope,approval_revision:item.approvalRevision,delegated_approval_csrf:token,confirm_approval:'yes',decision:'approve',comment:'Verified independent source evidence',...extra});
+    const cItem=customerQueue.locals.items[0],cBody=makeDecision(cItem);
+    assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:{...cBody,delegated_approval_csrf:'bad'}})).status,403);
+    assert.equal((await invoke(scopedDecision,{id:protectedRequest,user:reviewer,body:cBody})).status,403);
+    assert.equal((await invoke(scopedDecision,{id:ownRequest,user:reviewer,body:cBody})).status,403);
+    assert.equal((await invoke(scopedDecision,{id:wrongRequest,user:reviewer,body:cBody})).status,403);
+    failAudit=true;assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:cBody})).status,409);failAudit=false;
+    assert.equal(await status(ordinary),'pending_manager');assert.equal((await fixture.execute('SELECT email FROM clients WHERE id=3'))[0][0].email,null);
+    await fixture.execute("UPDATE data_change_requests SET reason='Revised synthetic evidence' WHERE id=?",[ordinary]);
+    assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:cBody})).status,409);
+    customerQueue=await qScope('customer','customer_changes');
+    assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:makeDecision(customerQueue.locals.items[0])})).status,200);
+    assert.equal(await status(ordinary),'applied');assert.equal((await fixture.execute('SELECT email FROM clients WHERE id=3'))[0][0].email,'updated@example.invalid');
+    await fixture.query("INSERT INTO clients(id,client_name,is_active,lifecycle_status,line_status) VALUES(30,'Synthetic Provisional',1,'client','active'),(31,'Synthetic Fixed Provisional',1,'client','active')");
+    const provisionalId=await newRequest({type:'assign_account_number',id:30,account:null,proposal:{monthly_import_row_id:1,provisional_line_id:30,client_name:'Synthetic Provisional'}});
+    const fixedProvisional=await newRequest({type:'assign_account_number',id:31,account:null,proposal:{provisional_client_ids:[31],client_name:'Synthetic Fixed Provisional',fixed_service:{branch_name:'Synthetic Branch',order_number:'QA-ORDER-31',solution_id:'QA-SOLUTION-31',service_status:'active',package_name:'QA Fixed'}}});
+    assert.equal((await qScope('account','account_changes')).status,403);
+    await managerSave(reviewer,['approvals.account','approvals.customer']);
+    const accountQueue=await qScope('account','account_changes');
+    assert.deepEqual(accountQueue.locals.items.map(i=>i.id).sort((a,b)=>a-b),[provisionalId,fixedProvisional].sort((a,b)=>a-b));
+    const accountItem=accountQueue.locals.items.find(i=>i.id===provisionalId);
+    assert.equal((await invoke(scopedDecision,{id:provisionalId,user:reviewer,body:makeDecision(accountItem,{account_number:'QA-TWO'})})).status,409,'existing unrelated staff ownership');
+    assert.equal((await invoke(scopedDecision,{id:provisionalId,user:reviewer,body:makeDecision(accountItem,{account_number:'QA-NEW-30'})})).status,200);
+    const [[newAccount]]=await fixture.execute("SELECT a.account_number,a.assigned_staff_id,c.account_id FROM clients c JOIN customer_accounts a ON a.id=c.account_id WHERE c.id=30");
+    assert.equal(newAccount.account_number,'QA-NEW-30');assert.equal(Number(newAccount.assigned_staff_id),4);
+    const fixedItem=accountQueue.locals.items.find(i=>i.id===fixedProvisional);
+    assert.equal((await invoke(scopedDecision,{id:fixedProvisional,user:reviewer,body:makeDecision(fixedItem,{account_number:'QA-NEW-31'})})).status,200);
+    const [[fixedProof]]=await fixture.query("SELECT f.account_number,s.solution_id FROM fixed_accounts f JOIN fixed_services s ON s.fixed_account_id=f.id WHERE s.solution_id='QA-SOLUTION-31'");
+    assert.equal(fixedProof.account_number,'QA-NEW-31');
+    assert.equal(await status(fixedProvisional),'applied');
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE staff_id=8 AND action_type='delegated_approval_approve'"))[0][0].n),3);
+    await managerSave(reviewer,[]);assert.equal((await qScope('customer','customer_changes')).status,403);
+    assert.equal((await invoke(scopedDecision,{id:provisionalId,user:reviewer,body:makeDecision(accountItem,{account_number:'QA-NEW-30'})})).status,403);
+    await setKeys(manager,[]);
+    console.log('TK2M_DELEGATED_ROUTINE_APPROVALS_MARIADB_PASS: exact customer, mobile account and fixed service approvals, independent reviewer, stale/CSRF/protected/scope denials, rollback and revocation');
     console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; grant, list, exact authorization, indefinite expiry, revoke for each eligible role');
     // Exercise the mounted route guards against real persisted grants. The
     // report service and full template render are tested by the import validator.
