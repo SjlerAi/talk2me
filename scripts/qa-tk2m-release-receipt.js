@@ -95,3 +95,43 @@ test('revoked Owner and report failure do not expose private errors',async()=>{
  let res=response();await createHandler({...base,db:{execute:async()=>[[]]},read:()=>{throw new Error(secret)}})(request,res);assert.equal(res.code,403);
  res=response();await createHandler({...base,db:{execute:async()=>[[{id:1}]]},read:()=>{throw new Error(secret)}})(request,res);assert.equal(res.code,503);assert(!JSON.stringify(res.body).includes(secret));
 });
+
+test('actual isolated publisher uses fixed inputs, validates HOLD and invalidates on a moved ref',t=>{
+ const {spawnSync}=require('node:child_process');
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'tk2m-report-publisher-'));
+ t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const ops=path.join(home,'crm-live','ops'),bin=path.join(home,'bin');
+ const journalDir=path.join(ops,'release-journals-v2',request);
+ fs.mkdirSync(journalDir,{recursive:true,mode:0o700});
+ fs.mkdirSync(bin,{mode:0o700});
+ const d=fixture(true),actual=Date.now(),at=ms=>new Date(actual+ms).toISOString();
+ d.journal.backup.time=at(-10000);d.journal.verifiedBoot=at(-8000);d.journal.finalizedAt=at(-6000);d.release.workerBootTime=at(-8000);
+ fs.writeFileSync(path.join(ops,'last-verified-release'),request+' '+A+' '+branch+'\n',{mode:0o600});
+ fs.writeFileSync(path.join(journalDir,'journal.json'),JSON.stringify(d.journal),{mode:0o600});
+ const data=path.join(home,'synthetic.json');
+ const manifest={schema:2,environment:'tk2m-production',production_cutover:true,action:'hold',route:'none',owner_approved:false,request_id:holdRequest,release_sha:A,release_branch:branch};
+ fs.writeFileSync(data,JSON.stringify({manifest,release:d.release,health:d.health}),{mode:0o600});
+ const adapter=[
+  '#!'+process.execPath,
+  "const fs=require('node:fs'),path=require('node:path');",
+  "const a=process.argv.slice(2),d=JSON.parse(fs.readFileSync(process.env.SYNTHETIC_DATA,'utf8'));",
+  "if(path.basename(process.argv[1])==='git'){",
+  " if(a[0]!=='-C')process.exit(7);",
+  " if(a[2]==='rev-parse' && a[3]==='HEAD')console.log(a[1].endsWith('tk2m-crm-deploy-control')?process.env.CONTROL_SHA:process.env.RELEASE_SHA);",
+  " else if(a[2]==='show')console.log(JSON.stringify(d.manifest));",
+  " else if(a[2]==='ls-remote')console.log(process.env.REMOTE_SHA+' refs/heads/deploy/tk2m-crm-control');else process.exit(7);",
+  "} else if(path.basename(process.argv[1])==='curl'){",
+  " if(a.at(-1)==='https://crm.tk2m.co.za/api/release')console.log(JSON.stringify(d.release));",
+  " else if(a.at(-1)==='https://crm.tk2m.co.za/api/health')console.log(JSON.stringify(d.health));else process.exit(7);",
+  "}else process.exit(7);"
+ ].join('\n')+'\n';
+ for(const cmd of ['git','curl'])fs.writeFileSync(path.join(bin,cmd),adapter,{mode:0o700});
+ const env={...process.env,HOME:home,PATH:bin+':'+process.env.PATH,SYNTHETIC_DATA:data,CONTROL_SHA:C,RELEASE_SHA:A,REMOTE_SHA:C};
+ const run=(args,override={})=>spawnSync(process.execPath,[require.resolve('../src/services/tk2m-release-receipt'),...args],{env:{...env,...override},encoding:'utf8',timeout:15000});
+ const args=['hold',C,holdRequest,A,branch];
+ const result=run(args);assert.equal(result.status,0,result.stderr);
+ const currentWorker={workerBootCommit:A,workerBootTime:d.release.workerBootTime};
+ const report=loadReport(ops,currentWorker,Date.now());assert.equal(report.hold.controlCommit,C);assert.equal(report.migration.number,'042');assert(!JSON.stringify(report).includes(secret));
+ const moved=run(args,{REMOTE_SHA:B});assert.notEqual(moved.status,0);assert.equal(moved.stderr.trim(),'TK2M_RELEASE_REPORT_UNAVAILABLE');assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+ assert.equal(run(args).status,0);assert.equal(run(['invalidate']).status,0);assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+});
