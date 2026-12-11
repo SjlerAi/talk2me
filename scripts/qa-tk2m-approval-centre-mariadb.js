@@ -116,7 +116,7 @@ async function run(){
     assert.equal(card.actionUrl,'/client-claims/1/owner-decision');assert.equal(card.ownershipConflict,true);assert.equal(card.canReview,true);
     assert.equal(queue.locals.items.find(x=>x.id===6).canReview,false);
     const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner,appVersion:'synthetic-ci'});
-    assert.match(html,/action="\/approvals\/client-claims\/resolve"/);assert.match(html,/Assign selected accounts &amp; resolve conflicts/);assert.match(html,/name="request_ids\[\]" value="1"/);
+    assert.match(html,/action="\/approvals\/client-claims\/resolve"/);assert.match(html,/Assign selected accounts &amp; resolve conflicts/);assert.match(html,/name="request_ids\[\]" value="1"/);assert.match(html,/assignment-centre\?view=review/);
     const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canResolveOwnership,true);
@@ -223,7 +223,7 @@ async function run(){
       assert.deepEqual(scoped.locals.tabs,[['client_claims','Manage Conflicts']]);
       assert.ok(scoped.locals.items.every(i=>i.canResolveOwnership&&!i.canReview));
       const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...scoped.locals,basePath:'',panelMode:false,currentUser:actor,appVersion:'synthetic-ci'});
-      assert.match(html,/Manage Conflicts/);assert.doesNotMatch(html,/Staff Requests|Task Approvals/);
+      assert.match(html,/Manage Conflicts/);assert.match(html,/assignment-centre\?view=review/);assert.doesNotMatch(html,/Staff Requests|Task Approvals/);
     }
     assert.equal((await invoke(get,{user:reviewer,query:{tab:'all'}})).status,403);
     assert.equal((await invoke(decide,{id:fresh.conflictId,user:reviewer,body:{decision:'approve'}})).status,403);

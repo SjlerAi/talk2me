@@ -1798,7 +1798,15 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM fixed_services WHERE id=1969 AND service_status='cancelled' AND cancellation_date='2026-10-01'"),1);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE staff_id=10 AND action_type IN ('delegated_fixed_account_details','delegated_fixed_service_details')"),2);
   await setFixed([]);assert.equal(await code(staff.c,base+fixedServicePath),403);assert.equal(await code(other.c,base+maintPath),403);
-  await goto(manager.p,fixedContactPath);await manager.p.locator('select[name=assigned_staff_id]').waitFor();await goto(manager.p,'/fixed/services/1968/edit');await manager.p.locator('select[name=service_status]').waitFor();
+  await goto(manager.p,fixedContactPath);
+  await manager.p.getByRole('link',{name:'Manage account ownership'}).waitFor();
+  assert.equal(await manager.p.locator('[name=assigned_staff_id]').count(),0);
+  const managerFixedForm=manager.p.locator('form[action$="/fixed/accounts/1967"]');
+  const managerFixedFields=await managerFixedForm.evaluate(f=>Object.fromEntries(new FormData(f)));
+  const managerFixedSave=await manager.c.request.post(base+'/fixed/accounts/1967',{form:{...managerFixedFields,assigned_staff_id:'10'},maxRedirects:0});
+  assert.equal(managerFixedSave.status(),302);
+  assert.equal(await count("SELECT COUNT(*) n FROM fixed_accounts WHERE id=1967 AND assigned_staff_id=20 AND account_id=987 AND linked_mobile_account_number='QA-DETAILS'"),1,'legacy contact save cannot change account ownership');
+  await goto(manager.p,'/fixed/services/1968/edit');await manager.p.locator('select[name=service_status]').waitFor();
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_FIXED_MAINTENANCE_BROWSER_PASS: canonical contact and service forms, exact grants, stale and forged protected fields denied, active record only, independently scoped report, actor audit and preserved identities, links, assignment and cancelled service');
   // Independent open team inquiry coordination and resolution, no owner note or customer reassignment.
