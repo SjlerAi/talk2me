@@ -91,7 +91,7 @@ publish_receipt(){
   local helper="$STATE/tk2m-release-receipt-v1.js"
   [[ -f "$helper" && ! -L "$helper" && "$(realpath "$helper")" == "$helper" &&
      "$(stat -c '%u:%a:%h' "$helper")" == "$(id -u):700:1" &&
-     "$(git -C "$CONTROL" hash-object --no-filters "$helper")" == "f7f87746b1c77d2ca575a12fc5e6adb89c077ee9" ]] || {
+     "$(git -C "$CONTROL" hash-object --no-filters "$helper")" == "efc9f3c5a28f65a6dd5bbcfbbc7a14666221e082" ]] || {
     printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2; return 0; }
   timeout -k 2s 35s node "$helper" "$@" >/dev/null 2>&1 ||
     printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2
@@ -169,6 +169,8 @@ if [[ "$current" == "$sha" && "$last" == "$request $sha $branch" ]]; then
     fail "receipt exists but driver finalization not proven"
   prove_live "$sha" "$branch" >/dev/null ||
     fail "previously accepted release does not match hosted production"
+  # Refresh the read-only finalization evidence, without replaying any writes.
+  publish_receipt committed "$head" "$request" "$sha" "$branch"
   exit 0
 fi
 [[ "$status" == TK2M_DRIVER_V2_NEW ]] ||
@@ -247,6 +249,8 @@ finalize_candidate(){
     fail "final receipt/status mismatch; reconcile without replay"
   prove_live "$sha" "$branch" "$baseline_boot" >/dev/null ||
     fail "post-finalization worker proof failed; incident review required"
+  # Only after durable COMMITTED, exact receipt and new-worker health proof.
+  publish_receipt committed "$head" "$request" "$sha" "$branch"
   printf 'TK2M_PRODUCTION_DEPLOY_PROVEN request=%s sha=%s\n' "$request" "$sha"
   printf 'TK2M_PRODUCTION_DEPLOY_REQUIRES_CONTROL_HOLD\n'
 }

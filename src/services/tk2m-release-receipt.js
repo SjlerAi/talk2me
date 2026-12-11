@@ -70,9 +70,18 @@ function scanJournals(ops, baseline) {
   check(date(selected.finalizedAt) && rolledBackMigrations.every(v=>Date.parse(v)<=Date.parse(selected.finalizedAt)));
   return selected;
 }
-function makeReport({baseline,journal:j,hold,sourceCommit,release,health,observedAt}) {
+function makeReport({baseline,journal:j,hold,approval,sourceCommit,release,health,observedAt}) {
   check(match(REQUEST,baseline?.request) && match(SHA,baseline.commit) && branchOk(baseline.branch));
-  check(match(SHA,hold?.controlCommit) && match(REQUEST,hold.request) && hold.releaseCommit===baseline.commit && hold.branch===baseline.branch);
+  // Exactly one observed phase. Never describe a committed DEPLOY as acknowledged HOLD.
+  check(Boolean(hold)!==Boolean(approval));
+  const observation=hold||approval;
+  check(match(SHA,observation?.controlCommit) && match(REQUEST,observation.request) &&
+    observation.releaseCommit===baseline.commit && observation.branch===baseline.branch);
+  if(approval) check(approval.request===baseline.request &&
+    approval.controlCommit===j?.plan?.controlCommit &&
+    match(SHA,approval.previousCommit) && approval.previousCommit!==baseline.commit &&
+    approval.previousCommit===j?.plan?.prior?.sha &&
+    ['automatic','manual'].includes(approval.route));
   check(sourceCommit===baseline.commit && release?.commit===baseline.commit && release.workerBootCommit===baseline.commit &&
     release.sourceBranch===baseline.branch && release.environment==='production' && release.productionCutover===true && release.stagingOnly===false &&
     date(release.workerBootTime) && health?.environment==='production' && health.status==='ok' && health.database==='connected');
@@ -96,16 +105,18 @@ function makeReport({baseline,journal:j,hold,sourceCommit,release,health,observe
       Array.isArray(rehearsal.preservationSha256) && rehearsal.preservationSha256.length>0 && rehearsal.preservationSha256.length<=16 && rehearsal.preservationSha256.every(v=>match(DIGEST,v)));
     migration={status:'applied_and_rehearsed',number:m.file.split('_')[0],sqlSha256:m.sha256,planSha256:m.plan_sha256,preservationVerified:true};
   } else check(r.migration===null && !j.migrationStarted && !j.migrationVerified && !j.migrationReceipt);
-  return {schema:1,environment:'tk2m-production',status:'verified_at_observation',observedAt,
+  const phase=hold?{status:'verified_at_observation',hold:{controlCommit:hold.controlCommit,request:hold.request,acknowledged:true}}:
+    {status:'committed_awaiting_hold',approval:{controlCommit:approval.controlCommit,request:approval.request,previousCommit:approval.previousCommit,route:approval.route},hold:{acknowledged:false}};
+  return {schema:1,environment:'tk2m-production',...phase,observedAt,
     release:{request:baseline.request,commit:baseline.commit,controlCommit:j.plan.controlCommit,finalizedAt:j.finalizedAt,workerBootTime:release.workerBootTime,journalState:'COMMITTED',sourceVerified:true,workerVerified:true,healthVerified:true},
     backup:{sha256:b.sha256,bytes:b.size,createdAt:b.time,integrityVerified:true},
     recovery:{tables:r.tableCount,views:r.viewCount,triggers:r.triggerCount,rowCountsVerified:true,viewsVerified:true,triggersVerified:true,cleanupVerified:true},
-    migration,hold:{controlCommit:hold.controlCommit,request:hold.request,acknowledged:true},unresolvedTransactionsChecked:true};
+    migration,unresolvedTransactionsChecked:true};
 }
 // The serving application reprojects the snapshot a second time; extra fields
 // (including secrets or customer data in a malformed snapshot) never escape.
 function validateReport(v,worker,now=Date.now()) {
-  check(v?.schema===1 && v.environment==='tk2m-production' && v.status==='verified_at_observation' &&
+  check(v?.schema===1 && v.environment==='tk2m-production' && ['verified_at_observation','committed_awaiting_hold'].includes(v.status) &&
     date(v.observedAt) && now>=Date.parse(v.observedAt) && now-Date.parse(v.observedAt)<=MAX_AGE_MS && v.unresolvedTransactionsChecked===true);
   const a=v.release,b=v.backup,r=v.recovery,m=v.migration,h=v.hold;
   check(match(REQUEST,a?.request) && match(SHA,a.commit) && match(SHA,a.controlCommit) &&
@@ -116,14 +127,24 @@ function validateReport(v,worker,now=Date.now()) {
     Date.parse(b.createdAt)<=Date.parse(a.finalizedAt) && b.integrityVerified===true);
   check(integer(r?.tables,1,1000) && integer(r.views,0,1000) && integer(r.triggers,0,1024) &&
     r.rowCountsVerified===true && r.viewsVerified===true && r.triggersVerified===true && r.cleanupVerified===true);
-  check(match(SHA,h?.controlCommit) && match(REQUEST,h.request) && h.acknowledged===true);
+  let phase;
+  if(v.status==='verified_at_observation') {
+    check(!Object.hasOwn(v,'approval') && match(SHA,h?.controlCommit) && match(REQUEST,h.request) && h.acknowledged===true);
+    phase={status:v.status,hold:{controlCommit:h.controlCommit,request:h.request,acknowledged:true}};
+  } else {
+    const p=v.approval;
+    check(h?.acknowledged===false && !Object.hasOwn(h,'controlCommit') && !Object.hasOwn(h,'request') &&
+      p?.controlCommit===a.controlCommit && p?.request===a.request &&
+      match(SHA,p.previousCommit) && p.previousCommit!==a.commit && ['automatic','manual'].includes(p.route));
+    phase={status:v.status,approval:{controlCommit:p.controlCommit,request:p.request,previousCommit:p.previousCommit,route:p.route},hold:{acknowledged:false}};
+  }
   check(m?.status==='not_required' || (m?.status==='applied_and_rehearsed' && match(/^\d{3,6}$/,m.number) && match(DIGEST,m.sqlSha256) && match(DIGEST,m.planSha256) && m.preservationVerified===true));
-  return {schema:1,environment:'tk2m-production',status:'verified_at_observation',observedAt:v.observedAt,
+  return {schema:1,environment:'tk2m-production',...phase,observedAt:v.observedAt,
     release:{request:a.request,commit:a.commit,controlCommit:a.controlCommit,finalizedAt:a.finalizedAt,workerBootTime:a.workerBootTime,journalState:'COMMITTED',sourceVerified:true,workerVerified:true,healthVerified:true},
     backup:{sha256:b.sha256,bytes:b.bytes,createdAt:b.createdAt,integrityVerified:true},
     recovery:{tables:r.tables,views:r.views,triggers:r.triggers,rowCountsVerified:true,viewsVerified:true,triggersVerified:true,cleanupVerified:true},
     migration:m.status==='not_required'?{status:'not_required'}:{status:'applied_and_rehearsed',number:m.number,sqlSha256:m.sqlSha256,planSha256:m.planSha256,preservationVerified:true},
-    hold:{controlCommit:h.controlCommit,request:h.request,acknowledged:true},unresolvedTransactionsChecked:true};
+    unresolvedTransactionsChecked:true};
 }
 function saveReport(ops,report) {
   privateDir(ops);
@@ -142,7 +163,7 @@ module.exports={OPS,REPORT,MAX_AGE_MS,readBaseline,scanJournals,makeReport,valid
 
 // Host-side publisher only. The HTTPS route below never calls this entry point.
 // The installed poller invokes it under its existing exclusive lock, after
-// validating the exact GitHub control manifest and acknowledging natural HOLD.
+// validating the exact GitHub control manifest, after COMMITTED proof or natural HOLD.
 function publishFromPoller(args) {
   const {execFileSync}=require('node:child_process');
   const run=(bin,argv)=>execFileSync(bin,argv,{encoding:'utf8',timeout:8000,maxBuffer:16384,stdio:['ignore','pipe','ignore']}).trim();
@@ -153,23 +174,36 @@ function publishFromPoller(args) {
     return;
   }
   try {
-    check(mode==='hold' && args.length===5 && match(SHA,controlCommit) && match(REQUEST,request) && match(SHA,releaseCommit) && branchOk(branch));
+    check(['hold','committed'].includes(mode) && args.length===5 && match(SHA,controlCommit) && match(REQUEST,request) && match(SHA,releaseCommit) && branchOk(branch));
     const home=os.homedir();
     const control=path.join(home,'tk2m-crm-deploy-control');
     const app=path.join(home,'repositories','talk2me-crm-stage');
     const ref=run('git',['-C',control,'rev-parse','HEAD']);
     check(ref===controlCommit);
     const m=JSON.parse(run('git',['-C',control,'show',controlCommit+':deploy/tk2m-crm-live-control.json']));
-    check(m.schema===2 && m.environment==='tk2m-production' && m.production_cutover===true && m.action==='hold' && m.route==='none' &&
-      m.owner_approved===false && m.request_id===request && m.release_sha===releaseCommit && m.release_branch===branch);
+    check(m.schema===2 && m.environment==='tk2m-production' && m.production_cutover===true &&
+      m.request_id===request && m.release_sha===releaseCommit && m.release_branch===branch);
+    if(mode==='hold') check(m.action==='hold' && m.route==='none' && m.owner_approved===false &&
+      m.expected_previous_sha===releaseCommit && !m.migration && !m.adoption);
+    else check(m.action==='deploy' && ['automatic','manual'].includes(m.route) && m.owner_approved===true &&
+      match(SHA,m.expected_previous_sha) && m.expected_previous_sha!==releaseCommit && !m.adoption);
     const baseline=readBaseline(OPS);
     const journal=scanJournals(OPS,baseline);
+    if(mode==='committed') {
+      check(journal.plan?.controlCommit===controlCommit && journal.plan?.prior?.sha===m.expected_previous_sha && baseline.request===request);
+      const mig=journal.plan?.migration;
+      if(mig) check(m.migration?.owner_approved===true && m.migration.file===mig.file &&
+        m.migration.sha256===mig.sha256 && m.migration.plan_sha256===mig.plan_sha256);
+      else check(!m.migration);
+    }
     const sourceCommit=run('git',['-C',app,'rev-parse','HEAD']);
     const release=json('https://crm.tk2m.co.za/api/release');
     const health=json('https://crm.tk2m.co.za/api/health');
     const remote=run('git',['-C',control,'ls-remote','https://github.com/SjlerAi/talk2me.git','refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
     check(remote===controlCommit);
-    const report=makeReport({baseline,journal,hold:{controlCommit,request,releaseCommit,branch},sourceCommit,release,health,observedAt:new Date().toISOString()});
+    const observation={controlCommit,request,releaseCommit,branch};
+    const phase=mode==='hold'?{hold:observation}:{approval:{...observation,previousCommit:m.expected_previous_sha,route:m.route}};
+    const report=makeReport({baseline,journal,...phase,sourceCommit,release,health,observedAt:new Date().toISOString()});
     saveReport(OPS,report);
   } catch (_) {
     saveReport(OPS,{schema:1,status:'unavailable'});

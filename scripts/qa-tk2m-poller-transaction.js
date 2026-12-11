@@ -56,7 +56,7 @@ function exercise(scenario,options={}){
   const manifest={schema:options.legacy?1:2,action:options.hold?'hold':'deploy',...(options.legacy?{}:{route:options.hold?'none':options.manual?'manual':'automatic'}),environment:'tk2m-production',request_id:req,release_branch:branch,release_sha:next,expected_previous_sha:options.wrongBaseline?'d'.repeat(40):old,production_cutover:true,owner_approved:!options.unapproved};
   fs.writeFileSync(root+'/control/deploy/tk2m-crm-live-control.json',JSON.stringify(manifest));
   fs.writeFileSync(root+'/committed-manifest.json',JSON.stringify(manifest));
-  const initial={scenario,origin:options.foreignOrigin?root+'/foreign-origin':root+'/origin',old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[]};
+  const initial={scenario,origin:options.foreignOrigin?root+'/foreign-origin':root+'/origin',old,next,control,oldBranch,branch,req,oldReceipt,newReceipt,current:old,worker:old,sourceBranch:oldBranch,oldBoot:'2026-11-27T06:00:00.000Z',newBoot:'2026-11-27T06:01:00.000Z',boot:'2026-11-27T06:00:00.000Z',healthy:!options.unhealthy,dependencies:'old',status:'NEW',trace:[],reportTrace:[]};
   fs.writeFileSync(state,JSON.stringify(initial));
   fs.writeFileSync(ops+'/production-poller.lock','',{mode:0o600});
   fs.writeFileSync(ops+'/last-verified-release',(options.drift?oldReq+' '+'d'.repeat(40)+' '+oldBranch:oldReceipt)+'\n',{mode:0o600});
@@ -72,6 +72,27 @@ function exercise(scenario,options={}){
     .replaceAll('/usr/sbin/cloudlinux-selector',bin+'/cloudlinux-selector')
     .replaceAll('https://crm.tk2m.co.za/','https://tk2m-fixture.invalid/')
     .replace('kill -TERM "$current_pid"','exit 97 # real process operation forbidden in QA');
+  if(options.reporter) {
+    // Exercise the real poller's invocation boundary with a synthetic reporter.
+    // The actual reporter has separate file/manifest/HTTP adapter tests.
+    const helper=[
+      "'use strict';",
+      "const fs=require('node:fs');",
+      "const stateFile=process.env.QA_STATE,s=JSON.parse(fs.readFileSync(stateFile,'utf8'));",
+      "const a=process.argv.slice(2);s.reportTrace.push(a);fs.writeFileSync(stateFile,JSON.stringify(s));",
+      "if(a[0]==='invalidate'&&a.length===1)process.exit(0);",
+      "if(a.length!==5||a[1]!==s.control||a[2]!==s.req||a[3]!==s.next||a[4]!==s.branch)process.exit(2);",
+      "if(a[0]==='hold')process.exit(0);",
+      "if(a[0]!=='committed'||s.status!=='COMMITTED'||s.current!==s.next||s.worker!==s.next||!s.healthy)process.exit(3);",
+      "if(fs.readFileSync(process.env.QA_ROOT+'/crm-live/ops/last-verified-release','utf8').trim()!==s.newReceipt)process.exit(4);"
+    ].join('\n')+'\n';
+    const file=ops+'/tk2m-release-receipt-v1.js';
+    fs.writeFileSync(file,helper,{mode:0o700});
+    const hash=require('node:crypto').createHash('sha1').update('blob '+Buffer.byteLength(helper)+'\0').update(helper).digest('hex');
+    const pinned='efc9f3c5a28f65a6dd5bbcfbbc7a14666221e082';
+    assert.equal(script.split(pinned).length,2);
+    script=script.replace(pinned,hash);
+  }
   assert.ok(script.includes('export PATH="'+bin+':'));
   assert.doesNotMatch(script,/\/home\/talk|\/usr\/sbin\/cloudlinux-selector|https:\/\/crm\.tk2m\.co\.za|kill -TERM/);
   const scriptPath=root+'/poller.sh';
@@ -106,4 +127,17 @@ for(const c of ['activation-failure','stale-worker','restart-refused','early-rec
 }
 r=exercise('rollback-failure',{replay:true});failed(r);assert.equal(r.state.status,'INCIDENT');assert.equal(r.receipt,oldReceipt);failed(r.replay);assert.equal(r.replay.state.trace.filter(x=>x==='run').length,1);
 r=exercise('finalize-failure',{replay:true});failed(r);assert.equal(r.state.status,'INCIDENT');assert.equal(r.receipt,oldReceipt);failed(r.replay);assert.equal(r.replay.state.trace.filter(x=>x==='finalize').length,1);
+// No COMMITTED report before actual durable transaction, and no replay.
+r=exercise('success',{reporter:true,replay:true});success(r);
+assert.deepEqual(r.state.reportTrace,[['invalidate'],['committed',control,req,next,branch]]);
+assert.deepEqual(r.replay.state.reportTrace,[['invalidate'],['committed',control,req,next,branch],['invalidate'],['committed',control,req,next,branch]]);
+assert.doesNotMatch(r.output,/REPORT_UNAVAILABLE/);
+assert.doesNotMatch(r.replay.output,/REPORT_UNAVAILABLE/);
+for(const scenario of ['preflight-failure','activation-failure','stale-worker','finalize-failure','early-receipt','rollback-failure']){
+ const f=exercise(scenario,{reporter:true});failed(f);assert.deepEqual(f.state.reportTrace,[['invalidate']]);
+}
+r=exercise('success',{reporter:true,hold:true,unapproved:true});
+assert.equal(r.status,0);assert.deepEqual(r.state.reportTrace,[['hold',control,req,next,branch]]);assert.deepEqual(r.state.trace,[]);
+r=exercise('success',{reporter:true,busy:true});assert.deepEqual(r.state.reportTrace,[]);
+r=exercise('success',{reporter:true,manual:true});assert.deepEqual(r.state.reportTrace,[['invalidate']]);assert.deepEqual(r.state.trace,[]);
 console.log('TK2M_POLLER_V2_ISOLATED_TRANSACTION_PASS (mock driver; not installed host acceptance)');

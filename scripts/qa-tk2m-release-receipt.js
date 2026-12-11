@@ -13,7 +13,7 @@ function fixture(migration=false){
  const backup={name:'synthetic.sql.gz',size:1024,sha256:D,time:date(-4000)};
  const m=migration?{file:'042_synthetic.sql',sha256:E,plan_sha256:F,descriptorSha256:G}:null;
  const r={request,release:A,backup:backup.name,sha256:D,size:1024,tableCount:3,viewCount:1,triggerCount:1,rowCountsVerified:true,viewsVerified:true,triggersVerified:true,cleaned:true,priorPlanSha256:null,migration:m?{file:m.file,status:'applied',sha256:E,planSha256:F,descriptorSha256:G,preservationSha256:[D]}:null,privateContent:secret};
- const j={request,sha:A,branch,state:'COMMITTED',kind:'release',finalizedAt:date(-1000),verifiedBoot:date(-2000),backup,recovery:r,plan:{controlCommit:B,migration:m,priorPlanSha256:null,privatePath:secret}};
+ const j={request,sha:A,branch,state:'COMMITTED',kind:'release',finalizedAt:date(-1000),verifiedBoot:date(-2000),backup,recovery:r,plan:{controlCommit:B,prior:{sha:C},migration:m,priorPlanSha256:null,privatePath:secret}};
  if(m){j.migrationStarted=true;j.migrationVerified=true;j.migrationReceipt={status:'applied',migration:m.file,checksum:E,planSha256:F,descriptorSha256:G,private:secret};}
  return {baseline:{request,commit:A,branch},journal:j,hold:{controlCommit:C,request:holdRequest,releaseCommit:A,branch},sourceCommit:A,release:{commit:A,workerBootCommit:A,sourceBranch:branch,workerBootTime:date(-2000),environment:'production',productionCutover:true,stagingOnly:false},health:{environment:'production',status:'ok',database:'connected'},observedAt:date(0)};
 }
@@ -109,7 +109,7 @@ test('actual isolated publisher uses fixed inputs, validates HOLD and invalidate
  fs.writeFileSync(path.join(ops,'last-verified-release'),request+' '+A+' '+branch+'\n',{mode:0o600});
  fs.writeFileSync(path.join(journalDir,'journal.json'),JSON.stringify(d.journal),{mode:0o600});
  const data=path.join(home,'synthetic.json');
- const manifest={schema:2,environment:'tk2m-production',production_cutover:true,action:'hold',route:'none',owner_approved:false,request_id:holdRequest,release_sha:A,release_branch:branch};
+ const manifest={schema:2,environment:'tk2m-production',production_cutover:true,action:'hold',route:'none',owner_approved:false,request_id:holdRequest,release_sha:A,release_branch:branch,expected_previous_sha:A};
  fs.writeFileSync(data,JSON.stringify({manifest,release:d.release,health:d.health}),{mode:0o600});
  const adapter=[
   '#!'+process.execPath,
@@ -134,4 +134,38 @@ test('actual isolated publisher uses fixed inputs, validates HOLD and invalidate
  const report=loadReport(ops,currentWorker,Date.now());assert.equal(report.hold.controlCommit,C);assert.equal(report.migration.number,'042');assert(!JSON.stringify(report).includes(secret));
  const moved=run(args,{REMOTE_SHA:B});assert.notEqual(moved.status,0);assert.equal(moved.stderr.trim(),'TK2M_RELEASE_REPORT_UNAVAILABLE');assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
  assert.equal(run(args).status,0);assert.equal(run(['invalidate']).status,0);assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+ const deploy={...manifest,action:'deploy',route:'automatic',owner_approved:true,request_id:request,expected_previous_sha:C,migration:{owner_approved:true,file:'042_synthetic.sql',sha256:E,plan_sha256:F}};
+ const setManifest=m=>fs.writeFileSync(data,JSON.stringify({manifest:m,release:d.release,health:d.health}),{mode:0o600});
+ const pending=['committed',B,request,A,branch], matchControl={CONTROL_SHA:B,REMOTE_SHA:B};
+ setManifest(deploy);
+ assert.equal(run(pending,matchControl).status,0);
+ const pre=loadReport(ops,currentWorker,Date.now());assert.equal(pre.status,'committed_awaiting_hold');assert.deepEqual(pre.hold,{acknowledged:false});
+ assert.deepEqual(pre.approval,{controlCommit:B,request,previousCommit:C,route:'automatic'});assert.equal(pre.migration.number,'042');
+ for(const wrong of [{...deploy,expected_previous_sha:D.slice(0,40)},{...deploy,owner_approved:false},{...deploy,request_id:holdRequest},{...deploy,migration:{...deploy.migration,sha256:D}},{...deploy,migration:undefined},manifest]){
+   setManifest(wrong);assert.notEqual(run(pending,matchControl).status,0);assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+ }
+ setManifest(deploy);assert.notEqual(run(pending,{...matchControl,REMOTE_SHA:C}).status,0);assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+ fs.writeFileSync(path.join(journalDir,'journal.json'),JSON.stringify({...d.journal,state:'FINALIZING'}),{mode:0o600});
+ assert.notEqual(run(pending,matchControl).status,0);assert.throws(()=>loadReport(ops,currentWorker,Date.now()));
+ fs.writeFileSync(path.join(journalDir,'journal.json'),JSON.stringify(d.journal),{mode:0o600});
+ assert.equal(run(pending,matchControl).status,0);
+ setManifest(manifest);assert.equal(run(args).status,0);assert.equal(loadReport(ops,currentWorker,Date.now()).hold.acknowledged,true);
+});
+
+test('COMMITTED-awaiting-HOLD is distinct, exact and never implies HOLD acknowledgement',()=>{
+ const x=fixture(true);const approval={controlCommit:B,request,previousCommit:C,route:'automatic',releaseCommit:A,branch};
+ delete x.hold;x.approval=approval;
+ const r=makeReport(x);
+ assert.equal(r.status,'committed_awaiting_hold');assert.deepEqual(r.hold,{acknowledged:false});assert.equal(r.approval.previousCommit,C);
+ assert.deepEqual(validateReport(r,worker,now),r);
+ assert(!JSON.stringify(r).includes(secret));
+ for(const mutation of [
+  y=>y.hold.acknowledged=true,y=>y.hold.controlCommit=C,y=>y.status='verified_at_observation',
+  y=>y.approval.controlCommit=C,y=>y.approval.request=holdRequest,y=>y.approval.previousCommit=A,y=>y.approval.route='none',
+  y=>y.release.journalState='FINALIZING'
+ ]){const v=structuredClone(r);mutation(v);assert.throws(()=>validateReport(v,worker,now));}
+ for(const mutation of [
+  y=>y.journal.state='ACTIVATED',y=>y.journal.plan.controlCommit=C,y=>y.approval.previousCommit=A,
+  y=>y.approval.request=holdRequest,y=>y.approval.previousCommit=B,y=>y.hold=fixture().hold
+ ]){const v=structuredClone(x);mutation(v);assert.throws(()=>makeReport(v));}
 });

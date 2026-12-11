@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Validate private incoming mailbox identity and Tasks sender isolation
+        run: node scripts/validate-b4s-mail.js
       - name: Validate owner-only release receipt reporting and fail-closed evidence
         run: node --test scripts/qa-tk2m-release-receipt.js
       - name: Verify actual Approval Centre browser asset and decision refresh
