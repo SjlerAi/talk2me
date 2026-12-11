@@ -11,12 +11,16 @@
 <% if(bulk.error){ %><div class="warning-box"><%= bulk.error %></div><% } %>
 <% if(bulk.complete){ %><div class="success-box bulk-claim-result"><strong>Bulk claim complete.</strong> <span><%= bulk.claimed %> claimed immediately<% if(bulk.alreadyMine){ %>, <%= bulk.alreadyMine %> already in My Accounts<% } %><% if(bulk.conflicts){ %>, <%= bulk.conflicts %> conflict<%= bulk.conflicts===1?'':'s' %> sent to management<% } %><% if(bulk.resolvedConflicts){ %>, <%= bulk.resolvedConflicts %> previously resolved — no new notification<% } %><% if(bulk.failed){ %>, <%= bulk.failed %> could not be claimed<% } %>.</span> <a href="<%= viewUrl('mine') %>">Open My Accounts</a></div><% } %>
 <% if(reviewed){ %><div class="<%= reviewed==='conflict'?'warning-box':'success-box' %>"><%= reviewed==='conflict'?'Ownership conflict - review required':(reviewed==='rejected'?'The account claim was rejected.':'The legacy claim decision was completed safely.') %></div><% } %>
+<% if(typeof reassigned!=='undefined'&&reassigned){ %><div class="success-box" role="status">Account and linked lines reassigned.</div><% } %>
+<% if(typeof assignmentError!=='undefined'&&assignmentError){ %><div class="warning-box" role="alert"><%= assignmentError %></div><% } %>
 <nav class="assignment-centre-tabs" aria-label="Client assignment views">
   <a class="<%= view==='unassigned'?'active':'' %>" href="<%= viewUrl('unassigned') %>">Unassigned Accounts <b><%= counts.unassigned_count||0 %></b></a>
   <a class="<%= view==='mine'?'active':'' %>" href="<%= viewUrl('mine') %>">My Accounts <b><%= counts.mine_count||0 %></b></a>
   <a class="<%= view==='requests'?'active':'' %>" href="<%= viewUrl('requests') %>">My Claim History <b><%= counts.requests_count||0 %></b></a>
   <% if(isManagement){ %><a class="<%= counts.pending_count?'has-alert':'' %>" href="<%= basePath %>/approvals?tab=client_claims<%= panel %>">Ownership Conflicts <b><%= counts.pending_count||0 %></b></a><a class="<%= view==='all'?'active':'' %>" href="<%= viewUrl('all') %>">All Assigned Accounts <b><%= counts.assigned_count||0 %></b></a><% } %>
+  <% if(typeof canAssign!=='undefined'&&canAssign){ %><a class="<%= view==='manage'?'active':'' %>" href="<%= viewUrl('manage') %>">Reallocate Accounts</a><% } %>
 </nav>
+<% if(view==='manage'){ %><p>Search for an account before selecting another staff member. All linked active mobile lines move together; pending claims, conflicting links, fixed services and outstanding upgrade work block reassignment. No customer data or contract dates are deleted or changed.</p><% } %>
 <% if(!['requests','pending'].includes(view)){ %>
 <section class="panel assignment-centre-filter"><form method="get"><input type="hidden" name="view" value="<%= view %>"><% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %><label>Search this account list<input type="search" name="q" value="<%= q %>" placeholder="Name, cellphone, email, unique account or town"></label><button class="btn primary" type="submit">Search</button></form></section>
 <% if(view==='unassigned'){ %><form method="post" action="<%= basePath %>/clients/bulk-claim" class="bulk-claim-form" data-bulk-claim-form>
@@ -31,6 +35,14 @@
     <% if(view==='unassigned'){ %><label class="bulk-account-choice <%= c.pending_claim_id?'disabled':'' %>" for="bulk-claim-<%= c.id %>"><input id="bulk-claim-<%= c.id %>" type="checkbox" name="client_ids[]" value="<%= c.id %>" data-bulk-claim-checkbox <%= c.pending_claim_id?'disabled':'' %>><span class="sr-only">Select <%= c.client_name||'account '+c.id %></span></label><% } %>
     <div class="assignment-client-main"><div class="assignment-client-title"><strong><%= c.client_name||'Unnamed client' %></strong><span class="client-status <%= c.lifecycle_status||'client' %>"><%= c.lifecycle_status||'client' %></span></div><p><%= [c.cell_number,c.email,c.account_number,c.city_town].filter(Boolean).join(' · ')||'No contact details captured' %></p><div class="assignment-client-meta"><span>Assignment: <b><%= c.assigned_staff_name||'Unassigned' %></b></span><span>Linked lines: <b><%= c.linked_line_count||1 %></b></span><span>Main record: #<%= c.id %></span><span>Added: <%= new Date(c.created_at).toLocaleDateString('en-ZA') %></span><% if(c.next_upgrade_date){ %><span>Upgrade: <%= new Date(c.next_upgrade_date).toLocaleDateString('en-ZA') %></span><% } %></div><% if((c.linked_mobile_numbers||[]).length>1){ %><small class="assignment-linked-lines">Linked mobile numbers: <%= c.linked_mobile_numbers.join(' · ') %></small><% } %></div>
     <div class="assignment-client-actions"><a class="btn" href="<%= basePath %>/customers/<%= c.id %>/360<%= panelMode?'?panel=1':'' %>">Open Main Account</a>
+      <% if(view==='manage'&&canAssign&&!c.pending_claim_id){ %><details><summary>Reassign all linked lines</summary>
+      <form method="post" action="<%= basePath %>/clients/<%= c.id %>/reassign" style="display:grid;gap:8px;min-width:0">
+        <input type="hidden" name="csrf" value="<%= assignmentCsrf %>"><input type="hidden" name="expected_client_ids" value="<%= c.linked_client_ids.join(',') %>"><input type="hidden" name="expected_account" value="<%= c.account_number||'' %>"><input type="hidden" name="expected_owner" value="<%= c.assigned_staff_id||'' %>"><input type="hidden" name="q" value="<%= q %>"><input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
+        <label>Assign to <select name="staff_id" required><option value="">Select staff</option><% assignmentStaff.filter(x=>Number(x.id)!==Number(c.assigned_staff_id)).forEach(x=>{ %><option value="<%= x.id %>"><%= x.full_name %></option><% }) %></select></label>
+        <label>Reason <input name="reason" maxlength="500" required></label>
+        <label><input type="checkbox" name="confirm" value="1" required> Confirm reassignment of <%= c.linked_client_ids.length %> linked line(s)</label>
+        <button type="submit" class="btn primary">Save account assignment</button>
+      </form></details><% } %>
       <% if(!c.assigned_staff_id){ %><% if(c.pending_claim_id){ %><span class="assignment-pending-label">Ownership conflict awaiting management decision: <%= c.pending_requested_by_name %></span><% } else if(view==='unassigned'){ %><span class="bulk-account-hint">Tick to include</span><% } %><% } %>
     </div>
   </article><% }) %>

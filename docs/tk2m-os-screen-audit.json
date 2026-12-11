@@ -365,6 +365,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/customer-account-details.ejs",
+      "group": "customers and source evidence",
+      "kind": "screen-or-state",
+      "route": "GET /customers/account-details",
+      "purpose": "Focused active-customer lookup for individual account-details responsibility",
+      "scope": "Search up to 50 active non-archived records; canonical existing customer edit route is the sole write path",
+      "roles": "Owner/Manager/Admin or exact customers.account_details grant",
+      "disposition": "New focused entry, not a duplicate edit form",
+      "evidence": "Actual route and browser fixture",
+      "functionalAcceptance": "pending CI",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/customer-details.ejs",
       "group": "customers and source evidence",
       "kind": "screen-or-state",
@@ -855,6 +869,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/my-responsibilities.ejs",
+      "group": "daily workspace",
+      "kind": "screen-or-state",
+      "route": "/my-responsibilities",
+      "purpose": "Current individually delegated operational functions, second staff workspace",
+      "roles": "Authenticated staff, Admin and Manager; only current active grants listed",
+      "scope": "Existing canonical destination routes; no role spoofing or permissions administration",
+      "disposition": "Single OS page; normal role and My Day unchanged",
+      "evidence": "Candidate source; CI and live acceptance outstanding",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/my-upgrades.ejs",
       "group": "upgrades",
       "kind": "screen-or-state",
@@ -1032,6 +1060,20 @@
       "roles": null,
       "disposition": "unclassified; inspect actual entry points and behavior",
       "evidence": "source inventory only; no acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/partials/monthly-import-upload.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": "Single shared supplier staging upload form",
+      "scope": "Monthly Import and upload-only responsibility",
+      "roles": "Original management roles or imports.upload",
+      "disposition": "shared partial, not a standalone screen",
+      "evidence": "Source inventory; real XLSX browser validation required",
       "functionalAcceptance": "outstanding",
       "liveRoleAcceptance": "outstanding",
       "mobileAcceptance": "outstanding"

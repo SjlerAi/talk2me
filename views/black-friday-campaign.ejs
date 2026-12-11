@@ -42,20 +42,21 @@
 .bfc a{color:#285d98}
 @media(max-width:800px){.bfc{padding:12px}.bfc .stats{grid-template-columns:repeat(2,1fr)}.bfc .mini-grid{grid-template-columns:1fr}.bfc .panel{padding:12px}}
 </style>
+<% const extra=typeof delegatedMode!=='undefined'&&delegatedMode?delegatedMode:null;const extraQuery=extra?'&view='+extra:'';const allowAllocate=manager&&extra!=='team';const allowImport=manager&&!extra; %>
 <section class="bfc">
   <div class="hero">
     <div><div class="eyebrow">Talk2Me / Calling campaign</div><h1>Black Friday 2026</h1>
       <div class="muted">Match upgrades to existing CRM clients, verify staff ownership, review open work, then delegate individual calls.</div>
-      <% if(manager){ %><p style="margin:8px 0 0"><a href="<%= basePath %>/grouped-upgrade-accounts<%= panelMode?'?panel=1':'' %>">View imported business accounts and all linked telephone lines</a></p><% } %>
+      <% if(manager&&!extra){ %><p style="margin:8px 0 0"><a href="<%= basePath %>/grouped-upgrade-accounts<%= panelMode?'?panel=1':'' %>">View imported business accounts and all linked telephone lines</a></p><% } %>
     </div>
-    <a class="btn btn-light" href="<%= basePath %>/workspace" target="_top">Back to My Day</a>
+    <a class="btn btn-light" href="<%= basePath %><%= extra?'/my-responsibilities':'/workspace' %>" target="_top"><%= extra?'My Responsibilities':'Back to My Day' %></a>
   </div>
   <% if(flash){ %><div class="alert <%= kind==='success'?'success':'' %>" role="status"><%= flash %></div><% } %>
   <% if(!batch){ %>
     <div class="panel">
       <h2>Start with the eligible-upgrade list</h2>
       <p class="muted">Import <strong>Eligible for Upgrade Combined.xls</strong>. This creates a separate campaign, not duplicate CRM customers. The existing customer database is never overwritten.</p>
-      <% if(manager){ %>
+      <% if(allowImport){ %>
       <form method="post" action="<%= basePath %>/black-friday/import" enctype="multipart/form-data" class="toolbar">
         <label>Excel file (.xls / .xlsx)<input type="file" name="upgrade_file" accept=".xls,.xlsx" required></label>
         <input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
@@ -70,6 +71,7 @@
       <div class="eyebrow">Step 1 / Choose the person first</div>
       <h2 style="font-size:20px;margin-top:5px">Who must phone the customers?</h2>
       <form method="get" action="<%= basePath %>/black-friday" class="toolbar">
+        <% if(extra){ %><input type="hidden" name="view" value="<%= extra %>"><% } %>
         <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
         <label style="font-size:14px;min-width:min(100%,350px)">Staff member
           <select name="staff" required style="font-size:16px;padding:12px" onchange="this.form.requestSubmit()">
@@ -86,14 +88,14 @@
         <p class="muted" style="margin-bottom:0">Choose a staff member above. Their eligible campaign customers will appear for review and assignment as follow-up tasks. Nothing is assigned automatically.</p>
       <% }else{ %>
         <div class="toolbar" style="margin-top:14px">
-          <a class="btn <%= data.options.pool==='own'?'':'btn-light' %>" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=own<%= panelMode?'&panel=1':'' %>">
+          <a class="btn <%= data.options.pool==='own'?'':'btn-light' %>" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=own<%= extraQuery %><%= panelMode?'&panel=1':'' %>">
             Their existing clients (<%= Number(data.staffCounts[selectedStaff.id]||0) %>)
           </a>
-          <a class="btn <%= data.options.pool==='unassigned'?'':'btn-light' %>" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=unassigned<%= panelMode?'&panel=1':'' %>">
-            Allocate from unassigned pool (<%= data.queueCounts.unassigned||0 %>)
-          </a>
+          <% if(extra!=='allocation'){ %><a class="btn <%= data.options.pool==='unassigned'?'':'btn-light' %>" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=unassigned<%= extraQuery %><%= panelMode?'&panel=1':'' %>">
+            <%= extra==='team'?'Review unassigned pool':'Allocate from unassigned pool' %> (<%= data.queueCounts.unassigned||0 %>)
+          </a><% } %>
         </div>
-        <p class="muted" style="margin:8px 0 0">You are allocating Black Friday calling tasks to <strong><%= selectedStaff.full_name %></strong>, not changing any permanent CRM account owner.</p>
+        <p class="muted" style="margin:8px 0 0"><%= extra==='team'?'Reviewing calling progress for':'You are allocating Black Friday calling tasks to' %> <strong><%= selectedStaff.full_name %></strong>. No permanent CRM account owner is changed.</p>
       <% } %>
     </section>
     <% } %>
@@ -114,6 +116,7 @@
       <p class="muted">Use the staff selector above to switch between staff members or their unassigned allocation pool. The campaign does not create any customer duplicates.</p>
     </div>
     <form method="get" action="<%= basePath %>/black-friday" class="panel toolbar" aria-label="Filter selected staff's Black Friday customers">
+      <% if(extra){ %><input type="hidden" name="view" value="<%= extra %>"><% } %>
       <% if(panelMode){ %><input name="panel" type="hidden" value="1"><% } %>
       <% if(manager){ %><input name="staff" type="hidden" value="<%= selectedStaff.id %>"><input name="pool" type="hidden" value="<%= data.options.pool||'own' %>"><% } %>
       <label>Search name / number / email<input name="q" type="search" value="<%= data.options.q||'' %>" placeholder="Search customers"></label>
@@ -131,9 +134,9 @@
         <% } %>
       </select></label><% } %>
       <button type="submit">Apply filters</button>
-      <a class="btn btn-light" href="<%= basePath %>/black-friday?<%= manager?'staff='+selectedStaff.id+'&pool='+data.options.pool:'' %><%= panelMode?'&panel=1':'' %>">Clear filters</a>
+      <a class="btn btn-light" href="<%= basePath %>/black-friday?<%= manager?'staff='+selectedStaff.id+'&pool='+data.options.pool:'' %><%= extraQuery %><%= panelMode?'&panel=1':'' %>">Clear filters</a>
     </form>
-    <% if(manager&&data.rows.some(r=>r.can_select_for_dispatch)){ %>
+    <% if(allowAllocate&&data.rows.some(r=>r.can_select_for_dispatch)){ %>
     <div class="panel" id="bfc-dispatch" style="border:2px solid #c4d4e2">
       <div class="eyebrow">Step 3 / Select & send</div>
       <h2 style="font-size:20px;margin-top:5px">Tick clients to send to <%= selectedStaff.full_name %></h2>
@@ -151,6 +154,7 @@
         <input type="hidden" name="mode" value="<%= data.options.pool==='unassigned'?'staff':'owner' %>">
         <input type="hidden" name="pool" value="<%= data.options.pool||'own' %>">
         <input type="hidden" name="bulk_staff_id" value="<%= selectedStaff.id %>">
+        <% if(extra==='allocation'){ %><input type="hidden" name="delegated_campaign_token" value="<%= delegatedCampaignToken %>"><label class="check"><input type="checkbox" name="confirm_verified" value="yes" required> I verified the current exact due lines and existing staff owner (maximum 25 per confirmation).</label><% } %>
         <label>Follow-up deadline<input type="datetime-local" name="due_at" required></label>
         <label>Instructions to <%= selectedStaff.full_name %><textarea name="note" maxlength="750" placeholder="Contact the selected clients; confirm upgrade and approved deal"></textarea></label>
         <% if(data.options.pool==='unassigned'){ %>
@@ -166,16 +170,17 @@
       <% if(data.options.staffFilter && data.options.staffFilter!=='unassigned'){ const person=data.staff.find(s=>String(s.id)===String(data.options.staffFilter)); %>
         <p><%= person?.full_name||'This staff member' %> has <strong><%= Number(data.staffCounts[data.options.staffFilter]||0) %></strong> customers in the overall campaign. The CRM match or campaign-stage filter may be narrowing the result.</p>
       <% } %>
-      <a class="btn btn-light" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=<%= data.options.pool||'own' %><%= panelMode?'&panel=1':'' %>">Clear filters for <%= selectedStaff.full_name %></a>
+      <% if(selectedStaff){ %><a class="btn btn-light" href="<%= basePath %>/black-friday?staff=<%= selectedStaff.id %>&pool=<%= data.options.pool||'own' %><%= extraQuery %><%= panelMode?'&panel=1':'' %>">Clear filters for <%= selectedStaff.full_name %></a><% }else{ %><a class="btn btn-light" href="<%= basePath %>/black-friday">Clear filters</a><% } %>
     </div><% } %>
     <% data.rows.forEach(row=>{ %>
       <article class="contact">
         <div class="contact-top">
           <div class="contact-summary">
-            <% if(manager&&row.can_select_for_dispatch){ %>
+            <% if(allowAllocate&&row.can_select_for_dispatch){ %>
               <label class="check" style="display:inline-flex;flex-direction:row;align-items:center;margin-bottom:6px">
                 <input class="bfc-pick" type="checkbox" name="contacts" form="bfc-bulk" value="<%= row.id %>"> Send follow-up to <%= selectedStaff.full_name %>
               </label>
+            <% }else if(extra==='team'&&!row.task_id&&row.ready){ %><span class="pill ok">Ready for existing owner — read only</span>
             <% }else if(manager&&!row.task_id){ %>
               <span class="pill warning"><%= !row.is_due?'Not marked Due / verify eligibility':row.review_flags?'Review multiple source lines':row.outstanding.length?'Existing CRM work to review':'Customer matching or ownership needs review' %></span>
             <% } %>
@@ -198,14 +203,14 @@
             <div><strong>CRM account:</strong> <%= row.crm?.account_number||'Not linked' %></div>
             <% if(row.grouped_account){ %>
             <div><strong>Imported account:</strong> <%= row.grouped_account.account_number||'Account number missing' %> ·
-              <a href="<%= basePath %>/grouped-upgrade-accounts?q=<%= encodeURIComponent(row.grouped_account.account_number||row.msisdn) %>&panel=1">View all <%= row.grouped_account.line_count %> lines</a>
+              <% if(!extra){ %><a href="<%= basePath %>/grouped-upgrade-accounts?q=<%= encodeURIComponent(row.grouped_account.account_number||row.msisdn) %>&panel=1">View all <%= row.grouped_account.line_count %> lines</a><% }else{ %><%= row.grouped_account.line_count %> lines<% } %>
             </div>
             <% } %>
           </div>
         </div>
         <div class="mini-grid">
           <div><strong>Existing CRM customer</strong><%= row.crm?.client_name||'No verified CRM link' %>
-            <% if(row.crm){ %> · <a href="<%= basePath %>/customers/<%= row.crm.id %>/360?panel=1">Open CRM snapshot</a><% } %>
+            <% if(row.crm&&!extra){ %> · <a href="<%= basePath %>/customers/<%= row.crm.id %>/360?panel=1">Open CRM snapshot</a><% } %>
           </div>
           <div><strong>Current CRM owner</strong><%= row.owner.staff_name %>
             <% if(row.owner.review){ %><div class="pill warning"><%= row.owner.reason %></div><% } %>
@@ -236,8 +241,8 @@
         </details>
         <div class="actions">
           <% if(row.task_id){ %>
-            <p class="muted"><strong>Assigned task:</strong> <a href="<%= basePath %>/tasks/<%= row.task_id %>?panel=1">Open CRM task #<%= row.task_id %></a> · Recorded outcome: <%= row.call_status||'assigned' %></p>
-            <% if(manager||Number(row.action_staff_id)===Number(currentUser.id)){ %>
+            <p class="muted"><strong>Assigned task:</strong> <% if(!extra){ %><a href="<%= basePath %>/tasks/<%= row.task_id %>?panel=1">Open CRM task #<%= row.task_id %></a><% }else{ %>CRM task #<%= row.task_id %><% } %> · Recorded outcome: <%= row.call_status||'assigned' %></p>
+            <% if(!extra&&(manager||Number(row.action_staff_id)===Number(currentUser.id))){ %>
             <form method="post" action="<%= basePath %>/black-friday/outcome">
               <input name="panel" type="hidden" value="<%= panelMode?'1':'0' %>">
               <input name="staff_target" type="hidden" value="<%= manager&&selectedStaff?selectedStaff.id:currentUser.id %>">
@@ -258,13 +263,13 @@
         </div>
       </article>
     <% }) %>
-    <% const pageUrl=n=>basePath+'/black-friday?'+new URLSearchParams({...(panelMode?{panel:'1'}:{}),...(manager&&selectedStaff?{staff:String(selectedStaff.id),pool:data.options.pool||'own'}:{}),...(data.options.q?{q:data.options.q}:{}),...(data.options.match?{match:data.options.match}:{}),...(manager&&data.options.queue?{queue:data.options.queue}:{}),page:String(n)}).toString(); %>
+    <% const pageUrl=n=>basePath+'/black-friday?'+new URLSearchParams({...(extra?{view:extra}:{}),...(panelMode?{panel:'1'}:{}),...(manager&&selectedStaff?{staff:String(selectedStaff.id),pool:data.options.pool||'own'}:{}),...(data.options.q?{q:data.options.q}:{}),...(data.options.match?{match:data.options.match}:{}),...(manager&&data.options.queue?{queue:data.options.queue}:{}),page:String(n)}).toString(); %>
     <div class="pagination">
       <% if(data.page>1){ %><a class="btn btn-light" href="<%= pageUrl(data.page-1) %>">Previous page</a><% }else{ %><span></span><% } %>
       <strong>Page <%= data.page %> of <%= data.pages %></strong>
       <% if(data.page<data.pages){ %><a class="btn" href="<%= pageUrl(data.page+1) %>">Next page</a><% }else{ %><span></span><% } %>
     </div>
-    <% if(manager&&data.rows.some(r=>r.can_select_for_dispatch)){ %>
+    <% if(allowAllocate&&data.rows.some(r=>r.can_select_for_dispatch)){ %>
       <div class="selection-bar" id="bfc-selection-bar" hidden>
         <strong id="bfc-selection-count">0 customers selected</strong>
         <button type="submit" form="bfc-bulk" id="bfc-bottom-send">Send selected to <%= selectedStaff.full_name %></button>

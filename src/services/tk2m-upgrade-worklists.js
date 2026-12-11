@@ -165,10 +165,16 @@ async function taskWorklistId(db,task){
  const [[r]]=await db.execute('SELECT id FROM tk2m_upgrade_worklists WHERE task_id=?',[id(task.id)]);
  return id(r?.id);
 }
-async function listHeader(db,user,worklistId){
+async function teamVisibility(db,user,allowDelegated=false){
+ if(manager(user))return true;
+ if(!allowDelegated)return false;
+ try{return await require('./tk2m-staff-delegations').allowed(db,user,'upgrades.oversight');}
+ catch(e){if(e.code==='ER_NO_SUCH_TABLE')return false;throw e;}
+}
+async function listHeader(db,user,worklistId,teamRead=false){
  const [[r]]=await db.execute("SELECT w.*,s.full_name staff_name,m.full_name creator_name,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day FROM tk2m_upgrade_worklists w LEFT JOIN staff_users s ON s.id=w.recipient_staff_id LEFT JOIN staff_users m ON m.id=w.created_by WHERE w.id=?",[id(worklistId)]);
  if(!r)throw fail(404,'Worklist not found.');
- if(!manager(user)&&id(r.recipient_staff_id)!==id(user.id))throw fail(403,'This worklist is not assigned to you.');
+ if(!manager(user)&&!teamRead&&id(r.recipient_staff_id)!==id(user.id))throw fail(403,'This worklist is not assigned to you.');
  return r;
 }
 async function markOpened(db,user,list){
@@ -182,22 +188,23 @@ async function markOpened(db,user,list){
   }
  });
 }
-async function readWorklist(db,user,worklistId){
- const list=await listHeader(db,user,worklistId);
+async function readWorklist(db,user,worklistId,{allowDelegated=false}={}){
+ const teamRead=await teamVisibility(db,user,allowDelegated);
+ const list=await listHeader(db,user,worklistId,teamRead);
  const [items]=await db.execute("SELECT i.*,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.actual_upgrade_date,'%Y-%m-%d') actual_day,DATE_FORMAT(i.new_next_date,'%Y-%m-%d') next_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.worklist_id=? ORDER BY i.account_name,i.account_key,i.opportunity_date,i.id",[id(list.id)]);
  if(new Set(items.map(r=>id(r.id))).size!==items.length)throw fail(409,'Conflicting upgrade rows require review.');
  const groups=new Map();
  const rows=items.map(r=>{
   const assigned=Number(r.is_active)&&id(r.current_staff_id)===id(list.recipient_staff_id);
   const review=!closed(r.status)&&(!assigned||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next));
-  if(!manager(user)&&!assigned)return {id:r.id,status:r.status,review:true,restricted:true,account_key:'restricted',account_name:'Assignment changed — management review'};
+  if(!teamRead&&!assigned)return {id:r.id,status:r.status,review:true,restricted:true,account_key:'restricted',account_name:'Assignment changed — management review'};
   return {...r,review,canEdit:id(user.id)===id(list.recipient_staff_id)&&!closed(r.status)&&!review};
  });
  for(const r of rows){if(!groups.has(r.account_key))groups.set(r.account_key,{name:r.account_name,account:r.account_reference,contact:r.contact_name,phone:r.contact_phone,email:r.contact_email,evidence:r.contact_evidence,items:[]});groups.get(r.account_key).items.push(r);}
- return {list:{...list,period_label:recordedPeriodLabel(list.window_filter)},groups:[...groups.values()],counts:counts(rows)};
+ return {list:{...list,period_label:recordedPeriodLabel(list.window_filter)},groups:[...groups.values()],counts:counts(rows),teamRead};
 }
-async function dashboard(db,user){
- const all=manager(user),params=all?[]:[id(user.id)];
+async function dashboard(db,user,{allowDelegated=false}={}){
+ const all=await teamVisibility(db,user,allowDelegated),params=all?[]:[id(user.id)];
  const [lists]=await db.execute("SELECT w.id,w.task_id,w.recipient_staff_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,s.full_name staff_name,t.status task_status,t.seen_at,COUNT(i.id) total,SUM(i.status='upgraded') completed,SUM(i.status='declined') declined,SUM(i.status NOT IN ('upgraded','declined')) outstanding,SUM(i.status='upgraded' AND DATE(i.completed_at)=CURRENT_DATE()) completed_today FROM tk2m_upgrade_worklists w JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id LEFT JOIN staff_users s ON s.id=w.recipient_staff_id LEFT JOIN staff_tasks t ON t.id=w.task_id "+(all?'':'WHERE w.recipient_staff_id=? ')+"GROUP BY w.id,w.task_id,w.recipient_staff_id,w.report_date,w.window_filter,s.full_name,t.status,t.seen_at ORDER BY w.id DESC",params);
  const byStaff=new Map();
  function staff(k,name){const key=id(k)||0;if(!byStaff.has(key))byStaff.set(key,{id:key,name:name||'Unassigned',actionable:0,overdue:0,total:0,completed:0,declined:0,outstanding:0,completed_today:0,not_sent:0,overdue_not_sent:0,review:0});return byStaff.get(key);}
@@ -213,8 +220,8 @@ async function dashboard(db,user){
 // Read the immutable outcome ledger, not just the latest status of a line.
 // Use the same recording calendar as NOW()/CURRENT_DATE() in the CRM database.
 // A repeated contact is another recorded action, not another unique customer line.
-async function dailyActivity(db,user,{day,page}={}){
- if(!manager(user))throw fail(403,'Management access is required.');
+async function dailyActivity(db,user,{day,page,allowDelegated=false}={}){
+ if(!await teamVisibility(db,user,allowDelegated))throw fail(403,'Management access is required.');
  const conn=await db.getConnection();
  const pageSize=50;
  try{
@@ -302,4 +309,4 @@ async function upgradeFollowUpEvents(db,user,{start,end,team=false,basePath=''})
  }
  return events;
 }
-module.exports={PREFIX,manager,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity,closed,myUpgradeSummary,personalQueue,upgradeFollowUpEvents};
+module.exports={PREFIX,manager,teamVisibility,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity,closed,myUpgradeSummary,personalQueue,upgradeFollowUpEvents};

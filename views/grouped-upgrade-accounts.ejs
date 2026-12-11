@@ -1,3 +1,4 @@
+<% const reportOnly=typeof readOnly!=='undefined'&&readOnly; const verifyLines=typeof canVerify!=='undefined'&&canVerify;const exportReport=typeof canReport==='undefined'||canReport; %>
 <style>
 .gua{max-width:1400px;margin:0 auto;padding:24px;color:#233449;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .gua *{box-sizing:border-box}.gua h1{font-size:25px;margin:0 0 5px}.gua h2{font-size:19px;margin:0 0 8px}
@@ -35,9 +36,9 @@
 <section class="gua">
   <div class="top">
     <div><div class="eyebrow">Talk2Me / Grouped upgrade accounts</div><h1>Accounts and all their telephone lines</h1>
-      <p class="muted">Review grouped accounts, verify associated telephone lines and resolve exceptions without creating duplicate customers.</p>
+      <p class="muted"><%= reportOnly?(verifyLines?'Verify current telephone-line evidence without changing account identity or merging customer records.':'Read-only report of grouped accounts, all telephone lines and pending review cases.'):'Review grouped accounts, verify associated telephone lines and resolve exceptions without creating duplicate customers.' %></p>
     </div>
-    <a class="btn secondary" href="<%= basePath %>/black-friday<%= panelMode?'?panel=1':'' %>">Back to Deals</a>
+    <% if(reportOnly){ %><a class="btn secondary" href="<%= basePath %>/my-responsibilities<%= panelMode?'?panel=1':'' %>">My Responsibilities</a><% }else{ %><a class="btn secondary" href="<%= basePath %>/black-friday<%= panelMode?'?panel=1':'' %>">Back to Deals</a><% } %>
   </div>
   <% if(flash){ %><div class="panel" style="border-left:5px solid #3b8bc9;background:#f0f7ff;font-weight:750" role="status"><%= flash %></div><% } %>
   <% if(!batch){ %>
@@ -51,12 +52,12 @@
       <div class="stat"><strong><%= stats.review_lines||0 %></strong><small>Telephone numbers held for review</small></div>
     </div>
     <div class="panel" style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-      <div><strong>Resolve exceptions:</strong> <%= stats.review_lines||0 %> telephone numbers still need individual checking. Use the review button beside the exact number. Original CRM records are preserved.</div>
+      <div><strong><%= reportOnly?'Pending review:':'Resolve exceptions:' %></strong> <%= stats.review_lines||0 %> telephone numbers still need individual checking. <%= reportOnly&&!verifyLines?'This permission does not allow correction.':'Use the review button beside the exact number.' %> Original CRM records are preserved.</div>
       <div class="toolbar">
         <a class="btn review" href="<%= basePath %>/grouped-upgrade-accounts?mode=review<%= panelMode?'&panel=1':'' %>">Review flagged lines in CRM</a>
-        <a class="btn secondary" href="<%= basePath %>/master-register<%= panelMode?'?panel=1':'' %>">One Master Customer Register</a>
-        <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/master-review<%= panelMode?'?panel=1':'' %>">Master CRM — remaining review cases</a>
-        <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/review.csv">Download review list (CSV)</a>
+        <% if(!reportOnly){ %><a class="btn secondary" href="<%= basePath %>/master-register<%= panelMode?'?panel=1':'' %>">One Master Customer Register</a>
+        <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/master-review<%= panelMode?'?panel=1':'' %>">Master CRM — remaining review cases</a><% } %>
+        <% if(exportReport){ %><a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/review.csv">Download review list (CSV)</a><% } %>
       </div>
     </div>
     <details class="panel" style="padding:10px 14px">
@@ -94,9 +95,9 @@
             <% if(a.review_status==='missing_account_number'){ %><span class="pill warn">Missing account number</span><% } %>
           </div>
         </div>
-        <a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/account/<%= a.id %>/customer<%= panelMode?'?panel=1':'' %>">
+        <% if(!reportOnly){ %><a class="btn secondary" href="<%= basePath %>/grouped-upgrade-accounts/account/<%= a.id %>/customer<%= panelMode?'?panel=1':'' %>">
           <%= Number(a.line_count_actual)===0?'Add customer / telephone number':'Find / create / link customer' %>
-        </a>
+        </a><% } %>
       </div>
       <% if(a.review_status==='conflicting_account_names'){ %><div class="issue" style="margin-top:8px">Source names differ: <%= JSON.parse(a.source_names_json).join(' / ') %>. Do not merge these automatically.</div><% } %>
       <% if(a.pending_lines.length){ %>
@@ -107,7 +108,7 @@
           <div><strong><%= line.phone %></strong><span class="pill warn"><%= String(line.line_status).replaceAll('_',' ') %></span>
             <% if(line.review_state==='needs_info'||line.review_state==='needs_correction'){ %><span class="pill warn"><%= String(line.review_state).replaceAll('_',' ') %></span><% } %>
           </div>
-          <a class="btn review sm" href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review this line</a>
+          <% if(!reportOnly||verifyLines){ %><a class="btn review sm" href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review this line</a><% }else{ %><span class="muted">Management review pending</span><% } %>
         </div>
         <% }) %>
       </div>
@@ -121,23 +122,23 @@
               <tr class="<%= line.review_required&&['pending','needs_info','needs_correction'].includes(line.review_state)?'needs-review':'' %>">
                 <td><strong><%= line.phone %></strong></td>
                 <td><span class="<%= line.review_required?'issue':'' %>"><%= String(line.line_status||'').replaceAll('_',' ') %></span>
-                  <% if(line.crm_client_id){ %><div><a href="<%= basePath %>/customers/<%= line.crm_client_id %>/360?panel=1">Open existing CRM customer</a></div><% } %>
+                  <% if(!reportOnly&&line.crm_client_id){ %><div><a href="<%= basePath %>/customers/<%= line.crm_client_id %>/360?panel=1">Open existing CRM customer</a></div><% } %>
                   <% if(line.notes){ %><div class="issue"><%= line.notes %></div><% } %>
                 </td>
                 <td><%= String(line.base_status||'').replaceAll('_',' ') %>
-                  <% if(line.base_line_id){ %><div><a href="<%= basePath %>/mobile-base/<%= line.base_line_id %>?panel=1">View base line</a></div><% } %>
+                  <% if(!reportOnly&&line.base_line_id){ %><div><a href="<%= basePath %>/mobile-base/<%= line.base_line_id %>?panel=1">View base line</a></div><% } %>
                 </td>
                 <td><%= line.source_upgrade_label||'Not supplied' %></td>
-                <td><% if(line.task_id){ %><a href="<%= basePath %>/tasks/<%= line.task_id %>?panel=1">Task #<%= line.task_id %></a><% }else{ %><span class="muted">No Black Friday task</span><% } %></td>
+                <td><% if(line.task_id){ %><% if(!reportOnly){ %><a href="<%= basePath %>/tasks/<%= line.task_id %>?panel=1">Task #<%= line.task_id %></a><% }else{ %>Task #<%= line.task_id %><% } %><% }else{ %><span class="muted">No Black Friday task</span><% } %></td>
                 <td>
                   <% if(line.review_required&&['pending','needs_info','needs_correction'].includes(line.review_state)){ %>
-                    <a class="btn review sm" href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review this line</a>
+                    <% if(!reportOnly||verifyLines){ %><a class="btn review sm" href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review this line</a><% }else{ %><span class="muted">Management review pending</span><% } %>
                   <% }else if(line.review_state==='other_service_confirmed'){ %>
                     <span class="pill reviewed">Reviewed: other service</span>
-                    <div><a href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">View decision</a></div>
+                    <% if(!reportOnly||verifyLines){ %><div><a href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">View decision</a></div><% } %>
                   <% }else if(line.review_state==='mobile_approved'){ %>
                     <span class="pill reviewed">Approved</span>
-                    <div><a href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review history</a></div>
+                    <% if(!reportOnly||verifyLines){ %><div><a href="<%= basePath %>/grouped-upgrade-accounts/line/<%= line.id %>/review<%= panelMode?'?panel=1':'' %>">Review history</a></div><% } %>
                   <% }else{ %><span class="muted">No review required</span><% } %>
                 </td>
               </tr>

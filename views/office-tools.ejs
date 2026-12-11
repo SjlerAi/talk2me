@@ -1,9 +1,10 @@
+<% const onlyDocuments=typeof documentsOnly!=='undefined'&&documentsOnly; %>
 <section class="page-head">
   <div>
-    <h1>Office Communications &amp; Documents</h1>
-    <p>Word and Excel files, controlled email, and secure downloads — all in the live TK2M CRM.</p>
+    <h1><%= onlyDocuments?'Office Documents':'Office Communications & Documents' %></h1>
+    <p><%= onlyDocuments?'Generate and download your own private Word and Excel files. Email and inbox access are not included.':'Word and Excel files, controlled email, and secure downloads — all in the live TK2M CRM.' %></p>
   </div>
-  <a class="btn" href="<%= basePath %>/backoffice">← Back Office</a>
+  <a class="btn" href="<%= basePath %><%= onlyDocuments?'/my-responsibilities':'/backoffice' %>"><%= onlyDocuments?'My Responsibilities':'← Back Office' %></a>
 </section>
 <% if(message){ %><div class="alert" role="status"><%= message %></div><% } %>
 <div class="module-grid" style="align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:16px">
@@ -25,7 +26,7 @@
       <button class="btn primary" type="submit">Generate document</button>
     </form>
   </section>
-  <section class="module-card" style="display:block">
+  <% if(!onlyDocuments){ %><section class="module-card" style="display:block">
     <h2>Send email from Back Office</h2>
     <% if(emailAllowed){ %>
       <p><strong>From:</strong> <%= senderIdentity.from %><br><strong>Reply-To:</strong> <%= senderIdentity.replyTo %></p>
@@ -50,9 +51,9 @@
     <% }else{ %>
       <p>Email is restricted to the corresponding verified CRM Owner login. You may still generate your own documents here.</p>
     <% } %>
-  </section>
+  </section><% } %>
 </div>
-<% if(inboxStatus){ %>
+<% if(!onlyDocuments&&inboxStatus){ %>
 <section class="module-card" style="display:block;margin-top:16px" aria-label="B4S incoming email">
   <h2>Stephan's B4S Inbox — incoming email</h2>
   <p><strong>Account:</strong> info@b4s.co.za</p>

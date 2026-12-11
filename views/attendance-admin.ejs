@@ -2,16 +2,19 @@
 <% const fmtDate = value => value ? new Date(value).toLocaleDateString('en-ZA',{timeZone:settings.timezone,dateStyle:'medium'}) : '—'; %>
 <% const inputDateTime = value => value ? new Date(value).toLocaleString('sv-SE',{timeZone:settings.timezone}).replace(' ','T').slice(0,16) : ''; %>
 <% const savedKey = typeof saved === 'undefined' ? '' : String(saved || ''); %>
-<% const initialTab = savedKey === 'settings' ? 'hours' : savedKey.startsWith('leave') ? 'leave' : ['manual','adjustment'].includes(savedKey) ? 'time' : 'live'; %>
+<% const extra=typeof delegatedAttendance!=='undefined'&&delegatedAttendance, leaveAllowed=typeof canManageLeave==='undefined'||canManageLeave, timeAllowed=typeof canManageTime==='undefined'||canManageTime, configureAllowed=typeof canConfigure==='undefined'||canConfigure; const requested=typeof requestedTab==='undefined'?'':requestedTab; const preferred=savedKey === 'settings' ? 'hours' : savedKey.startsWith('leave') ? 'leave' : ['manual','adjustment'].includes(savedKey) ? 'time' : requested||'live'; const initialTab=preferred==='hours'&&!configureAllowed||preferred==='leave'&&!leaveAllowed||preferred==='time'&&!timeAllowed?'live':preferred; %>
 
 <div class="attendance-admin-shell" data-initial-tab="<%= initialTab %>">
   <section class="page-head attendance-page-head">
     <div>
       <div class="eyebrow">Back office</div>
       <h1>Attendance Register</h1>
-      <p>Use one section at a time to manage today’s register, working hours, leave and time corrections.</p>
+      <p><%= extra?'Manage only the responsibilities granted to you. Your own records, Owner records and system settings remain protected.':'Use one section at a time to manage today’s register, working hours, leave and time corrections.' %></p>
     </div>
-    <a class="btn" href="<%= basePath %>/attendance/my">My Attendance</a>
+    <div class="hero-actions">
+      <% if(typeof currentUser!=='undefined' && ['owner','manager'].includes(currentUser?.role)){ %><a class="btn" href="<%= basePath %>/backoffice/attendance/login-report">Login &amp; Attendance Report</a><% } %>
+      <a class="btn" href="<%= basePath %>/attendance/my">My Attendance</a>
+    </div>
   </section>
 
   <% if(savedKey){ %><div class="success-box">Attendance changes saved successfully.</div><% } %>
@@ -20,16 +23,16 @@
     <button type="button" role="tab" data-attendance-tab="live" aria-selected="<%= initialTab==='live' %>">
       <span>◷</span><strong>Live Register</strong><small>Today’s attendance</small>
     </button>
-    <button type="button" role="tab" data-attendance-tab="hours" aria-selected="<%= initialTab==='hours' %>">
+    <% if(configureAllowed){ %><button type="button" role="tab" data-attendance-tab="hours" aria-selected="<%= initialTab==='hours' %>">
       <span>⌚</span><strong>Working Hours</strong><small>Schedule and rules</small>
     </button>
-    <button type="button" role="tab" data-attendance-tab="leave" aria-selected="<%= initialTab==='leave' %>">
+    <% } if(leaveAllowed){ %><button type="button" role="tab" data-attendance-tab="leave" aria-selected="<%= initialTab==='leave' %>">
       <span>▣</span><strong>Leave Management</strong><small>Capture and review leave</small>
     </button>
-    <button type="button" role="tab" data-attendance-tab="time" aria-selected="<%= initialTab==='time' %>">
+    <% } if(timeAllowed){ %><button type="button" role="tab" data-attendance-tab="time" aria-selected="<%= initialTab==='time' %>">
       <span>↻</span><strong>Time Management</strong><small>Missing and corrected time</small>
     </button>
-  </nav>
+  <% } %></nav>
 
   <section class="attendance-tab-panel" data-attendance-panel="live" <%= initialTab==='live'?'':'hidden' %>>
     <div class="attendance-summary-grid attendance-admin-summary">
@@ -64,7 +67,7 @@
     </article>
   </section>
 
-  <section class="attendance-tab-panel" data-attendance-panel="hours" <%= initialTab==='hours'?'':'hidden' %>>
+  <% if(configureAllowed){ %><section class="attendance-tab-panel" data-attendance-panel="hours" <%= initialTab==='hours'?'':'hidden' %>>
     <article class="card attendance-card attendance-section-card">
       <div class="attendance-section-heading">
         <div><div class="eyebrow">Configuration</div><h2>Working Hours and Attendance Rules</h2></div>
@@ -104,16 +107,17 @@
     </article>
   </section>
 
-  <section class="attendance-tab-panel" data-attendance-panel="leave" <%= initialTab==='leave'?'':'hidden' %>>
+  <% } if(leaveAllowed){ %><section class="attendance-tab-panel" data-attendance-panel="leave" <%= initialTab==='leave'?'':'hidden' %>>
     <div class="attendance-panel-grid">
       <article class="card attendance-card attendance-section-card">
         <div class="attendance-section-heading"><div><div class="eyebrow">Leave management</div><h2>Add Staff Leave</h2></div><p>Approved leave is reflected in the live attendance register.</p></div>
         <form method="post" action="<%= basePath %>/backoffice/attendance/leave" class="attendance-form">
+          <% if(extra){ %><input type="hidden" name="attendance_csrf" value="<%= attendanceCsrf %>"><% } %>
           <label>Staff member<select name="staff_id" required><option value="">Select staff</option><% staff.forEach(s=>{ %><option value="<%= s.id %>"><%= s.full_name %></option><% }) %></select></label>
           <label>Leave type<select name="leave_type_id" required><% leaveTypes.forEach(t=>{ %><option value="<%= t.id %>"><%= t.name %></option><% }) %></select></label>
           <div class="attendance-form-grid"><label>Start date<input type="date" name="start_date" required></label><label>End date<input type="date" name="end_date" required></label></div>
           <label>Days override <small>Leave blank to calculate configured working days.</small><input type="number" name="leave_days" min="0.5" step="0.5"></label>
-          <label>Reason / notes<textarea name="reason" rows="3"></textarea></label>
+          <label>Reason / notes<textarea name="reason" rows="3" <%= extra?'required':'' %>></textarea></label>
           <button class="btn primary" type="submit">Add Leave</button>
         </form>
       </article>
@@ -132,7 +136,7 @@
                   <td data-label="Dates"><%= fmtDate(row.start_date) %> – <%= fmtDate(row.end_date) %></td>
                   <td data-label="Days"><%= Number(row.leave_days).toFixed(1) %></td>
                   <td data-label="Status"><span class="attendance-pill <%= row.status %>"><%= row.status %></span></td>
-                  <td data-label="Action"><% if(row.status!=='cancelled'){ %><form method="post" action="<%= basePath %>/backoffice/attendance/leave/<%= row.id %>/cancel"><button class="btn tiny" type="submit">Cancel</button></form><% } else { %>—<% } %></td>
+                  <td data-label="Action"><% if(row.status!=='cancelled'){ %><form method="post" action="<%= basePath %>/backoffice/attendance/leave/<%= row.id %>/cancel"><% if(extra){ %><input type="hidden" name="attendance_csrf" value="<%= attendanceCsrf %>"><% } %><button class="btn tiny" type="submit">Cancel</button></form><% } else { %>—<% } %></td>
                 </tr>
               <% }) %>
             </tbody>
@@ -142,11 +146,12 @@
     </div>
   </section>
 
-  <section class="attendance-tab-panel" data-attendance-panel="time" <%= initialTab==='time'?'':'hidden' %>>
+  <% } if(timeAllowed){ %><section class="attendance-tab-panel" data-attendance-panel="time" <%= initialTab==='time'?'':'hidden' %>>
     <div class="attendance-time-actions">
       <article class="card attendance-card attendance-section-card">
         <div class="attendance-section-heading"><div><div class="eyebrow">Missing record</div><h2>Add Manual Attendance</h2></div><p>Use this only where a clock-in or clock-out record was missed.</p></div>
         <form method="post" action="<%= basePath %>/backoffice/attendance/manual-entry" class="attendance-form">
+          <% if(extra){ %><input type="hidden" name="attendance_csrf" value="<%= attendanceCsrf %>"><% } %>
           <label>Staff member<select name="staff_id" required><option value="">Select staff</option><% staff.forEach(s=>{ %><option value="<%= s.id %>"><%= s.full_name %></option><% }) %></select></label>
           <div class="attendance-form-grid"><label>Clock in<input type="datetime-local" name="clock_in_at" required></label><label>Clock out<input type="datetime-local" name="clock_out_at" required></label></div>
           <label>Reason<textarea name="reason" rows="3" required placeholder="Why was this entry added manually?"></textarea></label>
@@ -157,6 +162,7 @@
       <article class="card attendance-card attendance-section-card">
         <div class="attendance-section-heading"><div><div class="eyebrow">Audit protected</div><h2>Correct Existing Time</h2></div><p>The original times remain in the audit trail.</p></div>
         <form method="post" action="<%= basePath %>/backoffice/attendance/adjust" class="attendance-form">
+          <% if(extra){ %><input type="hidden" name="attendance_csrf" value="<%= attendanceCsrf %>"><% } %>
           <label>Attendance record<select name="session_id" required id="attendance-session-select"><option value="">Select record</option><% recentSessions.forEach(row=>{ %><option value="<%= row.id %>" data-in="<%= inputDateTime(row.clock_in_at) %>" data-out="<%= inputDateTime(row.clock_out_at) %>"><%= row.full_name %> · <%= fmtDate(row.work_date) %> · <%= fmt(row.clock_in_at) %></option><% }) %></select></label>
           <div class="attendance-form-grid"><label>Corrected clock in<input id="adjusted-clock-in" type="datetime-local" name="adjusted_clock_in_at" required></label><label>Corrected clock out<input id="adjusted-clock-out" type="datetime-local" name="adjusted_clock_out_at" required></label></div>
           <label>Adjustment reason<textarea name="reason" rows="3" required placeholder="Explain why this time is being corrected."></textarea></label>
@@ -202,7 +208,7 @@
         </table>
       </div>
     </details>
-  </section>
+  </section><% } %>
 </div>
 
 <script>

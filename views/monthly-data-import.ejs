@@ -1,4 +1,23 @@
 <div class="import-centre">
+<% if (typeof processOnly!=='undefined'&&processOnly) { %>
+  <header class="import-header"><div><span class="eyebrow">My Responsibilities</span><h1>Monthly Import — Process Files</h1><p>Match all confirmed staging rows. Only deterministic unique exact matches are automatically approved; manual decisions and finalisation remain separate.</p></div></header>
+  <% if (notice) { %><div class="flash success" role="status"><%= notice %></div><% } %>
+  <% if (error) { %><div class="flash error" role="alert"><%= error %></div><% } %>
+  <section id="process" class="workflow-card"><div><h2>Process staged reports</h2><p><strong><%= pending %></strong> staged or confirmed batches. Reprocessing preserves independent recorded decisions and existing CRM records.</p>
+    <% if(!schemaReady){ %><p class="phase-notice warning">Required matching components are unavailable.</p><% } %>
+    <form method="post" action="<%= basePath %>/backoffice/data-import/process?view=process<%= panelMode?'&panel=1':'' %>">
+      <input type="hidden" name="import_process_csrf" value="<%= processCsrf %>">
+      <label><input type="checkbox" name="confirm_process" value="1" required> Confirm processing and deterministic exact-match approvals only.</label>
+      <button <%= !schemaReady?'disabled':'' %>>Process Monthly Import</button>
+    </form>
+  </div></section>
+<% } else if (typeof uploadOnly!=='undefined'&&uploadOnly) { %>
+  <header class="import-header"><div><span class="eyebrow">My Responsibilities</span><h1>Monthly Import — Upload Files</h1><p>Stage supplier reports for processing by authorised staff. This responsibility does not grant access to other import records, matching or finalisation.</p></div></header>
+  <% if (notice) { %><div class="flash success" role="status"><%= notice %></div><% } %>
+  <% if (error) { %><div class="flash error" role="alert"><%= error %></div><% } %>
+  <% if (!schemaReady) { %><div class="phase-notice warning">Monthly Import setup is required. Contact the system administrator.</div><% } %>
+  <%- include('partials/monthly-import-upload') %>
+<% } else { %>
   <header class="import-header">
     <div>
       <span class="eyebrow">Administration</span>
@@ -109,19 +128,7 @@
       <a href="#finalise"><span>4</span><strong>Import History</strong></a>
     </nav>
 
-    <section id="upload" class="workflow-card">
-      <div class="step-number">1</div>
-      <div class="workflow-content">
-        <span class="eyebrow">Upload Files</span>
-        <h2>Add this month’s reports</h2>
-        <p>Select one or more B12, Siebel, or Fixed Base spreadsheets. Recognised rows are confirmed for processing automatically; exact duplicate files and source rows are not imported twice.</p>
-        <form class="upload-form" action="<%= basePath %>/backoffice/data-import/upload<%= panelMode?'?panel=1':'' %>" method="post" enctype="multipart/form-data">
-          <input type="file" name="dealer_reports" accept=".xls,.xlsx" multiple required>
-          <button <%= !schemaReady?'disabled':'' %>>Upload Files</button>
-        </form>
-        <small>Up to 10 files per upload, 12 MB each. Uploading does not change customer records.</small>
-      </div>
-    </section>
+    <%- include('partials/monthly-import-upload') %>
 
     <section id="process" class="workflow-card">
       <div class="step-number">2</div>
@@ -245,6 +252,7 @@
       </div>
     </details>
   <% } %>
+<% } %>
 </div>
 <link rel="stylesheet" href="<%= basePath %>/public/css/monthly-data-import.css?v=<%= encodeURIComponent(appVersion) %>-monthly-import-64">
 <script defer src="<%= basePath %>/public/js/monthly-import-conflict-review.js?v=<%= encodeURIComponent(appVersion) %>-conflict-review-66"></script>

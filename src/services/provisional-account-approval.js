@@ -356,7 +356,7 @@ async function applyProvisionalAccountApproval(connection, context) {
     userAgent: clean(userAgent, 255) || null
   });
 
-  if (['admin', 'manager'].includes(roleOf(user))) {
+  if (context.delegated===true || ['admin', 'manager'].includes(roleOf(user))) {
     const customerName = clean(proposal.client_name || clients[0]?.client_name || account.display_name || 'Customer', 180);
     const completedAt = new Date().toLocaleString('en-ZA', { timeZone: 'Africa/Johannesburg' });
     const message = `${user.full_name || 'A management user'} approved provisional ${provisionalRequestType(proposal)} for ${customerName}. Official account number: ${account.account_number}. Completed: ${completedAt}. History: ${historyUrl}`;

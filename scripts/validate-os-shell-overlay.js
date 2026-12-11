@@ -138,7 +138,8 @@ assert.notEqual(canonical('/master-register/customer/qa%3A1').id,canonical('/mas
 assert.equal(canonical('/master-register/customer/qa%2F1'),null);
 assert.equal(canonical('/backoffice/monthly-import-management').title,'Monthly Import Management');
 assert.equal(canonical('/backoffice/legacy-client-claim-reconciliation').title,'Historical Claim Review');
-assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',requireOwner/);
+assert.match(read('src/routes/grouped-upgrade-accounts.js'),/router\.get\('\/master-register',registerAccess/);
+assert.match(read('src/routes/grouped-upgrade-accounts.js'),/const registerAccess=delegation\.guardAny\(\['register\.read','register\.resolve'\],\['owner','manager'\],requireOwner\)/);
 console.log('TK2M_CUSTOMER_NAVIGATION_PHASE2A_PASS');
 
 

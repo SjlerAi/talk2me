@@ -1,0 +1,13 @@
+<section class="page-head"><div><div class="eyebrow">Customers &amp; assignments</div><h1>Customer Account Details</h1><p>Find an existing active customer and open their normal customer-details form. This responsibility cannot merge, archive or move linked accounts.</p></div><a class="btn" href="<%= basePath %>/my-responsibilities">My Responsibilities</a></section>
+<section class="panel">
+  <form method="get" action="<%= basePath %>/customers/account-details" class="form-grid">
+    <% if (typeof panelMode!=='undefined' && panelMode) { %><input type="hidden" name="panel" value="1"><% } %>
+    <div class="full"><label for="account-detail-search">Customer name, cell or account number</label><input id="account-detail-search" name="q" value="<%= q %>" minlength="3" maxlength="100" required></div>
+    <button class="btn primary" type="submit">Find existing customer</button>
+  </form>
+  <% if(q.length>=3){ %><h2>Matching active records</h2><% if(!customers.length){ %><p>No matching active customer records.</p><% } %>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Customer</th><th>Cell</th><th>Account</th><th></th></tr></thead><tbody>
+    <% customers.forEach(c=>{ %><tr><td><%= c.client_name %></td><td><%= c.cell_number||'—' %></td><td><%= c.account_number||'—' %></td><td><a class="btn" href="<%= basePath %>/customers/<%= c.id %>/details<%= (typeof panelMode!=='undefined'&&panelMode)?'?panel=1':'' %>">Edit details</a></td></tr><% }) %>
+    </tbody></table></div><p class="field-help">Up to 50 matching records. Use a more specific search if necessary.</p>
+  <% } %>
+</section>

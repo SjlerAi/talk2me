@@ -75,7 +75,12 @@ assert(view.includes('data-upload-manuals'), 'Library upload must provide a one-
 assert(view.includes('data-library-manuals-publishers-tab'), 'Manuals grant and revoke UI must live inside Library Management');
 assert(ui.includes("uploadCategory.value='Manuals'"), 'Manuals shortcut must select the Manuals category');
 assert(route.includes('requireLibraryBatchPublisher'), 'Delegated Manuals uploaders must use the central Library batch route');
-assert(route.includes('Delegated publishers may upload Manuals only.'), 'Non-management publishers must not upload other categories');
+assert(route.includes("category==='Deals'?'deals.publish':'library.publish'"), 'Deals and ordinary Library publishing must use separate exact grants');
+assert(route.includes("delegation.inTransaction(req,res,connection,capability)"), 'Delegated publication must recheck the exact grant inside the write transaction');
+assert(route.includes("token!==req.session.libraryPublishToken") && route.includes("action_type='delegated_library_published'"), 'Delegated uploads require a session token and durable one-use receipt');
+assert(route.includes("PUBLICATION_CATEGORIES=CATEGORIES.filter(c=>c!=='Deals'&&c!=='Manuals')"), 'General publication must exclude Deals and Manuals');
+assert(route.includes("isManualsCategory(category)&&!await canEditManuals(req.session.user)"), 'Existing Manuals authority must remain independent');
+assert(route.includes("req.body.access_level!=='all'") && route.includes("req.body.company_favourite!=='0'"), 'Extra grants cannot publish private files or change company favourites');
 assert(view.includes('Library Management'), 'Management UI must exist');
 assert(view.includes('Create month-end snapshot'), 'Month-end snapshot control must exist');
 assert(view.includes('Download original'), 'Original files must remain downloadable');

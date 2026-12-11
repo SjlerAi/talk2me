@@ -1,10 +1,11 @@
+<% const extraEvidence=typeof delegatedEvidence!=='undefined'&&delegatedEvidence; %>
 <section class="page-head">
   <div>
     <span class="eyebrow">Back Office · Monthly Import</span>
     <h1>Refresh Source Evidence</h1>
     <p>Re-read an exact report already stored in Monthly Import so the complete original heading/value row is preserved. This does not re-import the batch or change matching, approvals, applied actions or customer records.</p>
   </div>
-  <a class="btn" href="<%= basePath %>/backoffice/data-import">Back to Data Import Centre</a>
+  <a class="btn" href="<%= basePath %><%= extraEvidence?'/my-responsibilities':'/backoffice/data-import' %>"><%= extraEvidence?'My Responsibilities':'Back to Data Import Centre' %></a>
 </section>
 
 <% if (notice) { %><div class="success-banner"><%= notice %></div><% } %>
@@ -14,6 +15,7 @@
   <h2>Select the exact original report</h2>
   <p>The file SHA-256, report family, source system, row count, source-row numbers and row fingerprints must agree with the existing batch. Any mismatch cancels the entire refresh.</p>
   <form method="post" enctype="multipart/form-data" action="<%= basePath %>/backoffice/data-import/refresh-source-evidence">
+    <% if(typeof sourceEvidenceCsrf!=='undefined'){ %><input type="hidden" name="source_evidence_csrf" value="<%= sourceEvidenceCsrf %>"><% } %>
     <div class="form-grid">
       <div class="full"><label>Original B12 / Siebel / Fixed Base report</label><input type="file" name="source_evidence_report" accept=".xls,.xlsx" required></div>
     </div>

@@ -1,11 +1,13 @@
 <% const panel = panelMode ? '&panel=1' : ''; %>
-<% const tabUrl = key => `${basePath}/approvals?tab=${key}${q ? `&q=${encodeURIComponent(q)}` : ''}${panel}`; %>
+<% const scoped=typeof approvalScope!=='undefined'&&approvalScope; %>
+<% const tabUrl = key => `${basePath}/approvals?tab=${key}${scoped?'&responsibility='+encodeURIComponent(scoped.name):''}${q ? `&q=${encodeURIComponent(q)}` : ''}${panel}`; %>
+<% const delegatedConflicts=typeof conflictsOnly!=='undefined'&&conflictsOnly; %>
 <section class="approval-centre" id="approval-centre" data-base-path="<%= basePath %>">
   <header class="approval-centre-hero">
     <div>
       <div class="eyebrow">Management decision inbox</div>
-      <h1>Approval Centre</h1>
-      <p>Review client claims, account changes, customer requests and completed work from one place.</p>
+      <h1><%= scoped?scoped.label:delegatedConflicts?'Manage Conflicts':'Approval Centre' %></h1>
+      <p><%= scoped?'Review only the routine requests you are authorised to approve. Owner-protected and your own requests are excluded.':delegatedConflicts?'Your delegated responsibility covers client ownership conflicts only. Other approvals and role permissions are unchanged.':'Review client claims, account changes, customer requests and completed work from one place.' %></p>
     </div>
     <div class="approval-centre-total <%= totalPending ? 'has-work' : '' %>">
       <span>Approvals needed</span>
@@ -29,6 +31,7 @@
   <section class="panel approval-centre-filter">
     <form method="get" action="<%= basePath %>/approvals">
       <input type="hidden" name="tab" value="<%= tab %>">
+      <% if(scoped){ %><input type="hidden" name="responsibility" value="<%= scoped.name %>"><% } %>
       <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
       <label>Search approvals
         <input type="search" name="q" value="<%= q %>" placeholder="Customer, account, staff member or request type">
@@ -69,7 +72,7 @@
           <% if(item.kind==='history'){ %>
             <span class="approval-decision <%= String(item.decision||'').toLowerCase().includes('reject')?'rejected':'approved' %>"><%= item.decision %></span>
           <% } else { %>
-            <span class="approval-role"><%= item.canResolveOwnership?'Owner / Manager':item.requiredRole %></span>
+            <span class="approval-role"><%= item.canResolveOwnership?(delegatedConflicts?'Delegated conflict manager':'Owner / Manager'):item.requiredRole %></span>
           <% } %>
         </header>
 
@@ -110,6 +113,13 @@
           <% } else if(item.kind==='change'&&item.canReview){ %>
             <form method="post" action="<%= item.actionUrl %>" class="approval-decision-form" data-approval-action data-return-tab="<%= item.category %>">
               <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
+              <% if(item.approvalScope){ %>
+                <input type="hidden" name="approval_scope" value="<%= item.approvalScope %>">
+                <input type="hidden" name="approval_revision" value="<%= item.approvalRevision %>">
+                <% if(item.customerRevision){ %><input type="hidden" name="approval_customer_revision" value="<%= item.customerRevision %>"><% } %>
+                <input type="hidden" name="delegated_approval_csrf" value="<%= delegatedApprovalCsrf %>">
+                <label><input type="checkbox" name="confirm_approval" value="yes" required> I independently verified this request and confirm my decision.</label>
+              <% } %>
               <% if(item.needsAccountNumber){ %>
                 <div class="approval-reason">
                   <% if(item.provisionalAccountApproval && item.accountNumber){ %>
@@ -122,7 +132,7 @@
                 </div>
                 <label>Official account number<input name="account_number" value="<%= item.provisionalAccountApproval ? (item.accountNumber || '') : '' %>" placeholder="Enter official account number" required maxlength="80" autocomplete="off"></label>
               <% } %>
-              <textarea name="comment" rows="2" placeholder="Optional management comment"></textarea>
+              <textarea name="comment" rows="2" placeholder="<%= item.approvalScope?'Required verification reason':'Optional management comment' %>" <% if(item.approvalScope){ %>required minlength="12" maxlength="2000"<% } %>></textarea>
               <div>
                 <button class="btn primary" type="submit" name="decision" value="approve"><%= item.ownershipConflict?'Assign to claimant':item.needsAccountNumber?(item.provisionalAccountApproval&&item.accountNumber?'Confirm account and approve':'Save account number and approve'):(item.category==='client_claims'?'Approve & Assign Account':'Approve') %></button>
                 <button class="btn danger" type="submit" name="decision" value="reject" formnovalidate><%= item.ownershipConflict?'Keep current assignment':'Reject' %></button>
@@ -133,10 +143,12 @@
           <% } else if(item.kind==='task'){ %>
             <div class="approval-task-actions">
               <form method="post" action="<%= item.acceptUrl %>" data-approval-action data-return-tab="tasks">
+                <% if(scoped&&scoped.name==='tasks'){ %><input type="hidden" name="delegated_task_csrf" value="<%= delegatedTaskReviewCsrf %>"><% } %>
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <button class="btn primary" type="submit">Accept & Archive</button>
               </form>
               <% if(item.returnUrl){ %><form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
+                <% if(scoped&&scoped.name==='tasks'){ %><input type="hidden" name="delegated_task_csrf" value="<%= delegatedTaskReviewCsrf %>"><% } %>
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <input name="reason" placeholder="What still needs to be completed?" required>
                 <button class="btn danger" type="submit">Return for More Work</button>

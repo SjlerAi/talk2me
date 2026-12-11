@@ -2,6 +2,7 @@
 // Owner-confirmed conflict resolution for UENT grouped-upgrade imports.
 // A transaction must be opened by the caller; this module never commits.
 const db=require('../config/db');
+const crypto=require('node:crypto');
 
 class ResolutionBlocked extends Error {
   constructor(message){super(message);this.name='ResolutionBlocked';}
@@ -20,7 +21,7 @@ const ACTIVE_STATES=new Set(['pending','needs_info','needs_correction']);
 function block(condition,msg){if(condition)throw new ResolutionBlocked(msg);}
 async function candidateRows(conn,phone){
   const ns=quotePhone(phoneKey(phone));
-  const [clients]=await conn.query('SELECT id,account_id,account_number,client_name,email,cell_number_normalised,cell_number,is_active,lifecycle_status,package_name,previous_upgrade_date,next_upgrade_date FROM clients WHERE cell_number_normalised IN (?,?,?) OR cell_number IN (?,?,?) ORDER BY id FOR UPDATE',[...ns,...ns]);
+  const [clients]=await conn.query('SELECT id,account_id,account_number,client_name,email,cell_number_normalised,cell_number,is_active,lifecycle_status,line_status,package_name,previous_upgrade_date,next_upgrade_date FROM clients WHERE cell_number_normalised IN (?,?,?) OR cell_number IN (?,?,?) ORDER BY id FOR UPDATE',[...ns,...ns]);
   const [base]=await conn.query('SELECT id,client_id,account_id,account_code,account_code_core,msisdn_normalised FROM mobile_base_current WHERE msisdn_normalised IN (?,?,?) OR msisdn_original IN (?,?,?) ORDER BY id FOR UPDATE',[...ns,...ns]);
   return {clients,base};
 }
@@ -36,8 +37,8 @@ async function account(conn,id){
   block(!a,'Select an existing CRM account. That account could not be found.');
   return a;
 }
-async function saveAudit(conn,{line,userId,action,oldState,nextState,oldFlag,newFlag,description,before,after,ip='',userAgent=''}){
-  const auto='Owner selected '+action+': '+description;
+async function saveAudit(conn,{line,userId,action,oldState,nextState,oldFlag,newFlag,description,before,after,ip='',userAgent='',delegatedReason=''}){
+  const auto='Reviewer selected '+action+': '+description+(delegatedReason?' — Evidence confirmed: '+delegatedReason:'');
   await conn.execute("INSERT INTO ga26_line_review_history(line_id,batch_id,account_id,phone,decision,previous_state,new_state,previous_review_required,new_review_required,reviewer_id,note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     [line.id,line.batch_id,line.ga_account_id,line.phone,action,oldState,nextState,oldFlag,newFlag,userId,auto.slice(0,1500)]);
   await conn.execute("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -351,6 +352,45 @@ async function applyResolution(conn,{lineId,action,values={},userId,ip='',userAg
   if(action==='approve_mobile')return approveMobile(conn,line,actor);
   throw new ResolutionBlocked('Please choose a supported correction.');
 }
+// A bounded staff responsibility. Read and recheck the same locked evidence
+// before a write. Never reuse the broader account-selection/merge controls.
+async function delegatedVerification(conn,lineId){
+  const line=await getCurrentLine(conn,lineId);
+  const phone=phoneKey(line.phone);
+  const {clients,base}=await candidateRows(conn,line.phone);
+  const [accounts]=line.crm_account_id?await conn.execute('SELECT id,account_number,account_number_normalised,display_name,assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[line.crm_account_id]):[[]];
+  const a=accounts[0]||null,ns=quotePhone(phone);
+  const [links]=await conn.execute('SELECT * FROM customer_account_line_links WHERE phone IN (?,?,?) ORDER BY phone FOR UPDATE',ns);
+  const [siblings]=await conn.execute('SELECT id,ga_account_id,phone FROM ga26_lines WHERE batch_id=? AND phone IN (?,?,?) ORDER BY id FOR UPDATE',[line.batch_id,...ns]);
+  const [tasks]=line.bf_contact_id?await conn.execute('SELECT task_id FROM bf26_actions WHERE contact_id=? FOR UPDATE',[line.bf_contact_id]):[[]];
+  const accountNumber=accountKey(line.account_number),accountId=positive(a?.id);
+  const exactAccount=Boolean(accountId&&accountNumber&&accountNumber===accountKey(a.account_number)&&(!a.account_number_normalised||accountKey(a.account_number_normalised)===accountNumber)&&['existing_crm_account','new_account_created'].includes(line.account_review_status));
+  const noAccount=!line.account_number&&!line.crm_account_id&&line.account_review_status==='missing_account_number';
+  const phoneMatches=c=>[c.cell_number,c.cell_number_normalised].filter(Boolean).length>0&&[c.cell_number,c.cell_number_normalised].filter(Boolean).every(x=>phoneKey(x)===phone);
+  const baseMatches=b=>phoneKey(b.msisdn_normalised)===phone&&positive(b.account_id)===accountId&&accountKey(b.account_code_core||b.account_code)===accountNumber&&(!b.account_code||accountKey(b.account_code)===accountNumber)&&(!b.client_id||positive(b.client_id)===positive(clients[0]?.id));
+  const linkedClient=positive(clients[0]?.id),linkedBase=positive(base[0]?.id);
+  const consistentIds=(!line.crm_client_id||positive(line.crm_client_id)===linkedClient)&&(!line.base_line_id||positive(line.base_line_id)===linkedBase);
+  const existingLinksOk=type=>links.length===0||links.length===1&&links[0].phone===line.phone&&positive(links[0].account_id)===accountId&&(!links[0].client_id||positive(links[0].client_id)===linkedClient)&&(!links[0].base_line_id||positive(links[0].base_line_id)===linkedBase)&&(!links[0].service_type||links[0].service_type==='unverified'||links[0].service_type===type);
+  const active=Number(line.review_required)===1&&ACTIVE_STATES.has(line.review_state);
+  const safeNumber=/^0\d{9}$/.test(phone)&&String(line.phone)===phone&&siblings.length===1&&Number(siblings[0].id)===Number(line.id)&&!tasks.some(t=>t.task_id);
+  const sourceConflict=/conflict|duplicate|mismatch|ambig|other_account/i.test(String(line.line_status)+' '+String(line.base_status));
+  const safeMobile=active&&safeNumber&&mobile(phone)&&exactAccount&&!sourceConflict&&consistentIds&&clients.length<=1&&base.length<=1&&(clients.length+base.length)>0&&clients.every(c=>Number(c.is_active)===1&&c.lifecycle_status!=='archived'&&!['cancelled','inactive','suspended','terminated'].includes(String(c.line_status||''))&&positive(c.account_id)===accountId&&accountKey(c.account_number)===accountNumber&&phoneMatches(c))&&base.every(baseMatches)&&existingLinksOk('mobile');
+  const serviceTypes=active&&safeNumber&&!mobile(phone)&&!sourceConflict&&consistentIds&&!clients.length&&!base.length&&(exactAccount||noAccount)&&(!noAccount||!links.length)?['voip','fixed','other'].filter(existingLinksOk):[];
+  const revision=crypto.createHash('sha256').update(JSON.stringify({line,clients,base,a,links,siblings,tasks})).digest('hex');
+  return {line,account:a,clients,base,links,revision,safeMobile,serviceTypes,reason:!active?'This line has already been reviewed.':!safeNumber?'This number has duplicate source evidence, an existing dispatched task, or a noncanonical telephone number.':!safeMobile&&!serviceTypes.length?'A conflicting, incomplete, historical or differently linked record needs a separate management correction. No data can be changed from this responsibility.':''};
+}
+async function applyDelegatedVerification(conn,{lineId,action,values={},userId,ip='',userAgent=''}){
+  const current=await delegatedVerification(conn,lineId);
+  const supplied=String(values.verification_revision||'');
+  if(!/^[a-f0-9]{64}$/.test(supplied)||!crypto.timingSafeEqual(Buffer.from(supplied,'hex'),Buffer.from(current.revision,'hex')))throw Object.assign(Error('The line or matching evidence changed. Review the current record again.'),{status:409});
+  const reason=short(values.verification_reason,500);
+  if(reason.length<8||String(values.confirm_evidence)!=='yes')throw Object.assign(Error('Confirm the current source evidence and enter a reason of at least eight characters.'),{status:400});
+  if(!positive(userId)||String(values.apply_group||'')||!['approve_mobile','service_type'].includes(action))throw Object.assign(Error('This operation is outside the granted line-verification responsibility.'),{status:403});
+  const actor={userId,ip,userAgent,delegatedReason:reason};
+  if(action==='approve_mobile'&&current.safeMobile)return approveMobile(conn,current.line,actor);
+  if(action==='service_type'&&current.serviceTypes.includes(String(values.service_type)))return classifyService(conn,current.line,{service_type:values.service_type},actor);
+  throw Object.assign(Error(current.reason||'The selected service type or account does not pass current verification.'),{status:409});
+}
 function businessNameKey(value){
   return short(value,180).toUpperCase().replace(/[^A-Z0-9]+/g,' ')
     .replace(/\b(?:PTY|LTD|LIMITED|PROPRIETARY|CC)\b/g,' ').replace(/\s+/g,' ').trim();
@@ -382,4 +422,4 @@ async function accountSuggestions(line,matched,search=''){
   }
   return suggestions.slice(0,38);
 }
-module.exports={ResolutionBlocked,applyResolution,accountSuggestions,normalMobile:mobile};
+module.exports={ResolutionBlocked,applyResolution,delegatedVerification,applyDelegatedVerification,accountSuggestions,normalMobile:mobile};

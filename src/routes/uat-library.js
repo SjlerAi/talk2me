@@ -11,6 +11,7 @@ const XLSX = require('xlsx');
 const { writeZip, safeZipPath } = require('../services/library-zip');
 const { trackEvent } = require('../services/usage-telemetry');
 const { hasOwnerLibraryAuthority } = require('../services/tk2m-library-roles');
+const delegation=require('../middleware/tk2m-staff-delegation');
 
 const router = express.Router();
 const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true';
@@ -25,6 +26,20 @@ let schemaPromise;
 
 const CATEGORIES = ['Deals','Manuals','Favourites','Images','Pricing','PDFs','Forms','Promotions','Training','Documents','Presentations','Other'];
 
+const PUBLICATION_CATEGORIES=CATEGORIES.filter(c=>c!=='Deals'&&c!=='Manuals');
+function delegatedCategory(raw){
+  if(typeof raw!=='string')return null;
+  return [...PUBLICATION_CATEGORIES,'Deals'].find(c=>c.toLowerCase()===raw.trim().toLowerCase())||null;
+}
+function publicationCapability(category){return category==='Deals'?'deals.publish':'library.publish';}
+async function publicationGrants(req,res){
+  if(management(req.session.user))return {canPublishLibrary:true,canPublishDeals:true};
+  return {
+    canPublishLibrary:await delegation.has(req,res,'library.publish',{log:false}),
+    canPublishDeals:await delegation.has(req,res,'deals.publish',{log:false})
+  };
+}
+function publicationError(status,message){return Object.assign(new Error(message),{libraryStatus:status});}
 function management(user) {
   return Boolean(user && MANAGEMENT_ROLES.has(String(user.role || '').toLowerCase()));
 }
@@ -66,7 +81,9 @@ async function requireLibraryBatchPublisher(req,res,next) {
   try {
     await ensureSchema();
     if(management(req.session.user) || await canEditManuals(req.session.user))return next();
-    return res.status(403).json({ok:false,error:'Only management or authorised Manuals publishers may upload documents.'});
+    const rights=await publicationGrants(req,res);
+    if(rights.canPublishLibrary||rights.canPublishDeals)return next();
+    return res.status(403).json({ok:false,error:'A current Library publishing responsibility is required.'});
   }catch(error){next(error);}
 }
 function idOf(value) {
@@ -562,6 +579,12 @@ router.get('/api/uat/library/bootstrap',requireAuth,async(req,res,next)=>{
     await ensureSchema();
     const userId=Number(req.session.user.id);
     const canManage=management(req.session.user);
+    const rights=await publicationGrants(req,res);
+    const manuals=await canEditManuals(req.session.user);
+    const extra=!canManage&&(rights.canPublishLibrary||rights.canPublishDeals);
+    if(extra&&!req.session.libraryPublishToken)req.session.libraryPublishToken=crypto.randomBytes(32).toString('hex');
+    if(!extra)delete req.session.libraryPublishToken;
+    res.set('Cache-Control','private, no-store');
     const requestedStatus=clean(req.query.status,20);
     const canRestore=canRestoreArchived(req.session.user);
     const rows=await visibleDocuments(req.session.user,{
@@ -574,7 +597,14 @@ router.get('/api/uat/library/bootstrap',requireAuth,async(req,res,next)=>{
     res.json({
       ok:true,
       canManage,
-      canManageManuals:await canEditManuals(req.session.user),
+      canManageManuals:manuals,
+      ...rights,
+      publishToken:extra?req.session.libraryPublishToken:null,
+      publicationCategories:canManage?CATEGORIES:[
+        ...(rights.canPublishLibrary?PUBLICATION_CATEGORIES:[]),
+        ...(rights.canPublishDeals?['Deals']:[]),
+        ...(manuals?['Manuals']:[])
+      ],
       canRestore,
       archiveSchedule:'7th of every month at 00:00 Africa/Johannesburg',
       user:{id:userId,name:req.session.user.full_name,role:req.session.user.role},
@@ -779,27 +809,47 @@ router.post('/api/uat/manuals/upload',requireAuth,requireManualEditor,uploadBatc
 
 router.post('/api/uat/library/documents/batch',requireAuth,requireLibraryBatchPublisher,uploadBatchMiddleware,async(req,res,next)=>{
   let persisted=false;
-  const connection=await db.getConnection();
+  let connection;
   try{
+    connection=await db.getConnection();
     await ensureSchema();
     const files=Array.isArray(req.files)?req.files:[];
     if(!files.length)return res.status(400).json({ok:false,error:'Choose at least one file.'});
     if(files.length>10){cleanupFiles(files);return res.status(400).json({ok:false,error:'Upload a maximum of 10 files at once.'});}
     const userId=Number(req.session.user.id);
-    const category=safeCategory(req.body.category);
-    if(!management(req.session.user) && !isManualsCategory(category)){
-      cleanupFiles(req.files);
-      return res.status(403).json({ok:false,error:'Delegated publishers may upload Manuals only.'});
+    let category=safeCategory(req.body.category);
+    const manager=management(req.session.user);
+    const extra=!manager&&!isManualsCategory(category);
+    let capability=null,publicationReceipt=null;
+    if(extra){
+      category=delegatedCategory(req.body.category);
+      if(!category)throw publicationError(403,'Delegated publishers may upload Manuals only unless granted the exact standard Library or Deals responsibility.');
+      capability=publicationCapability(category);
+      if((req.body.access_level!==undefined&&req.body.access_level!=='all')||
+         (req.body.company_favourite!==undefined&&req.body.company_favourite!=='0'))
+        throw publicationError(403,'Delegated publication is limited to new all-staff documents without company favourite changes.');
+      const token=req.body.library_publish_token;
+      if(typeof token!=='string'||!(/^[a-f0-9]{64}$/).test(token)||token!==req.session.libraryPublishToken)
+        throw publicationError(403,'Reopen the Library before publishing.');
+      publicationReceipt='Delegated Library publication '+crypto.createHash('sha256').update(token).digest('hex');
     }
     if(isManualsCategory(category)&&!await canEditManuals(req.session.user)){
       cleanupFiles(req.files);
       return res.status(403).json({ok:false,error:'Only authorised publishers can upload manuals.'});
     }
     const description=clean(req.body.description,5000);
-    const accessLevel=isManualsCategory(category)?'all':(clean(req.body.access_level,30)==='management'?'management':'all');
-    const favourite=isManualsCategory(category)?0:(String(req.body.company_favourite||'')==='1'?1:0);
+    const accessLevel=extra||isManualsCategory(category)?'all':(clean(req.body.access_level,30)==='management'?'management':'all');
+    const favourite=extra||isManualsCategory(category)?0:(String(req.body.company_favourite||'')==='1'?1:0);
     const created=[];
     await connection.beginTransaction();
+    if(extra){
+      // Lock the same actor as withdrawal, recheck after multipart parsing and
+      // use a durable one-use receipt even if concurrent requests share a session.
+      if(!await delegation.inTransaction(req,res,connection,capability))
+        throw publicationError(403,'This publishing responsibility has not been granted or was withdrawn.');
+      const [[used]]=await connection.execute("SELECT id FROM audit_log WHERE staff_id=? AND action_type='delegated_library_published' AND description=? LIMIT 1",[userId,publicationReceipt]);
+      if(used)throw publicationError(409,'This publication was already submitted. Reopen the Library.');
+    }
     for(const file of files){
       const ext=extensionOf(file);
       const basename=path.basename(String(file.originalname||'document'),ext);
@@ -824,12 +874,17 @@ router.post('/api/uat/library/documents/batch',requireAuth,requireLibraryBatchPu
       });
       created.push({id:Number(docResult.insertId),title,versionId:Number(versionResult.insertId)});
     }
+    if(extra)await connection.execute(
+      'INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,after_json) VALUES (?,?,?,?,?,?)',
+      [userId,'delegated_library_published','library_document',created[0].id,publicationReceipt,JSON.stringify({capability,category,documents:created})]);
     await connection.commit();
     persisted=true;
+    if(extra)delete req.session.libraryPublishToken;
     res.json({ok:true,count:created.length,documents:created});
   }catch(error){
     try{await connection.rollback();}catch(_){}
     if(!persisted) cleanupFiles(req.files);
+    if(error.libraryStatus)return res.status(error.libraryStatus).json({ok:false,error:error.message});
     next(error);
   }finally{
     try{connection.release();}catch(_){}

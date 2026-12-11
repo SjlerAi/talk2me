@@ -1,10 +1,11 @@
+<% const baseManager=typeof management==='undefined'||management;const allowReconcile=typeof canReconcile==='undefined'||canReconcile;const allowRematch=typeof canRematch==='undefined'||canRematch; %>
 <section class="page-head">
   <div>
     <span class="eyebrow">Back Office</span>
-    <h1>Base Details Centre</h1><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p>
+    <h1>Base Details Centre</h1><% if(baseManager){ %><p><a href="<%= basePath %>/backoffice/account-intelligence/identity-reviews">Review management identity discrepancies (YES / NO)</a></p><% } %>
     <p>Reconcile the Vodacom current mobile base, preserve source history, unify safe account links and maintain activation/upgrade event history.</p>
   </div>
-  <a class="btn" href="<%= basePath %>/backoffice/data-import">Open Data Import Centre</a>
+  <a class="btn" href="<%= basePath %><%= baseManager?'/backoffice/data-import':'/my-responsibilities' %>"><%= baseManager?'Open Data Import Centre':'My Responsibilities' %></a>
 </section>
 
 <% if (notice) { %><div class="success-banner"><%= notice %></div><% } %>
@@ -27,10 +28,10 @@
       <span><strong><%= Number(baseSummary.eligible_upgrades||0) %></strong> upgrade eligible</span>
       <span><strong><%= Number(baseSummary.churn_risk||0) %></strong> churn risk</span>
     </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+    <% if(baseManager){ %><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
       <form method="post" action="<%= basePath %>/backoffice/base-details/unify-accounts"><button class="btn primary">Unify safe account links</button></form>
     </div>
-    <small>Only unique account cores are linked automatically. Genuinely missing Base Details accounts may be created once. Ambiguous legacy aliases are left untouched.</small>
+    <small>Only unique account cores are linked automatically. Genuinely missing Base Details accounts may be created once. Ambiguous legacy aliases are left untouched.</small><% } %>
   </section>
 
   <section class="card" style="margin-top:18px">
@@ -42,9 +43,10 @@
       <span><strong><%= Number(pendingMobileSummary.baseProtected||0) %></strong> already protected by Base Details</span>
       <span><strong><%= Number(pendingMobileSummary.conflicts||0) %></strong> conflicts</span>
     </div>
-    <form method="post" action="<%= basePath %>/backoffice/base-details/rematch-pending-mobile" style="margin-top:14px">
+    <% if(allowRematch){ %><form method="post" action="<%= basePath %>/backoffice/base-details/rematch-pending-mobile" style="margin-top:14px">
+      <% if(!baseManager){ %><input type="hidden" name="base_details_csrf" value="<%= baseDetailsCsrf %>"><label><input type="checkbox" name="confirm_rematch" value="yes" required> Recheck pending, not-applied proposals only.</label><% } %>
       <button class="btn primary">Re-match pending mobile imports</button>
-    </form>
+    </form><% } %>
     <small>Only still-pending, not-applied activation/upgrade decisions are rechecked. Applied or previously decided records are never reset.</small>
   </section>
 
@@ -59,7 +61,7 @@
       <span><strong><%= Number(eventSummary.system_events||0) %></strong> system events</span>
       <span><strong><%= Number(eventSummary.staff_unmapped||0) %></strong> staff code unresolved</span>
     </div>
-    <form method="post" action="<%= basePath %>/backoffice/base-details/sync-events" style="margin-top:14px"><button class="btn">Synchronise activation & upgrade history</button></form>
+    <% if(baseManager){ %><form method="post" action="<%= basePath %>/backoffice/base-details/sync-events" style="margin-top:14px"><button class="btn">Synchronise activation & upgrade history</button></form><% } %>
     <small>Overlapping source records are counted once in the reconciled event totals. Any conflicting details remain available for verification; new imports must be reconciled after synchronising. System activity is kept separate from staff sales.</small>
   </section>
 
@@ -78,8 +80,8 @@
             <p><strong><%= Number(batch.total_rows||0) %></strong> source rows · <strong><%= Number(batch.reconciled_rows||0) %></strong> reconciled · <strong><%= Number(batch.snapshot_rows||0) %></strong> snapshots staged</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <form method="post" action="<%= basePath %>/backoffice/base-details/<%= batch.id %>/reconcile"><button class="btn">Reconcile</button></form>
-            <% if (Number(batch.reconciled_rows||0) === Number(batch.valid_rows||0) && Number(batch.valid_rows||0) > 0) { %>
+            <% if(allowReconcile&&batch.status==='confirmed'){ %><form method="post" action="<%= basePath %>/backoffice/base-details/<%= batch.id %>/reconcile"><% if(!baseManager){ %><input type="hidden" name="base_details_csrf" value="<%= baseDetailsCsrf %>"><label><input type="checkbox" name="confirm_reconcile" value="yes" required> Reconcile pending rows only.</label><% } %><button class="btn">Reconcile</button></form><% } %>
+            <% if (baseManager&&Number(batch.reconciled_rows||0) === Number(batch.valid_rows||0) && Number(batch.valid_rows||0) > 0) { %>
               <form method="post" action="<%= basePath %>/backoffice/base-details/<%= batch.id %>/stage"><button class="btn primary">Stage current mobile base</button></form>
             <% } %>
           </div>

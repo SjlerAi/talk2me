@@ -1,3 +1,19 @@
+<% if(typeof responsibility!=='undefined'&&responsibility){ const r=responsibility; %>
+<section class="hero-row"><div><div class="eyebrow">My Responsibilities</div><h1>Case #<%= inquiry.id %></h1><p><%= inquiry.client_name %> · <%= inquiry.cell_number||'No contact' %> · <%= inquiry.responsible_name %></p></div><a class="btn" href="<%= basePath %>/work-centre?view=all">Back to Work Centre</a></section>
+<% if(saved){ %><p class="save-notice success" role="status">Case updated successfully.</p><% } %>
+<section class="panel"><h2>Current inquiry</h2><p><strong>Customer asked:</strong> <%= inquiry.query_text||'Not captured' %></p><p><strong>Result:</strong> <%= inquiry.result_found||'Not recorded' %></p><p><strong>Action taken:</strong> <%= inquiry.action_taken||'Not captured' %></p><p><strong>Status:</strong> <%= inquiry.status.replaceAll('_',' ') %> · <strong>Follow-up:</strong> <%= inquiry.follow_up_at||'Not set' %></p></section>
+<% if(r.coordinate){ %><form class="panel form-grid" method="post" action="<%= basePath %>/dashboard/inquiries/<%= inquiry.id %>">
+<h2 class="full">Coordinate this inquiry</h2><input type="hidden" name="inquiry_action" value="coordinate"><input type="hidden" name="inquiry_csrf" value="<%= r.csrf %>"><input type="hidden" name="inquiry_revision" value="<%= r.revision %>">
+<label>Category<select name="category_id"><option value="">Uncategorised</option><% r.categories.forEach(c=>{ %><option value="<%= c.id %>" <%= Number(c.id)===Number(inquiry.category_id)?'selected':'' %>><%= c.category_name %></option><% }) %></select></label>
+<label>Status<select name="status"><% ['open','follow_up','waiting_customer','waiting_network','waiting_supplier'].forEach(s=>{ %><option value="<%= s %>" <%= inquiry.status===s?'selected':'' %>><%= s.replaceAll('_',' ') %></option><% }) %></select></label>
+<label>Priority<select name="priority"><% ['normal','urgent'].forEach(s=>{ %><option value="<%= s %>" <%= (inquiry.priority==='urgent'?'urgent':'normal')===s?'selected':'' %>><%= s %></option><% }) %></select></label>
+<label>Follow-up date and time<input type="datetime-local" name="follow_up_at" value="<%= inquiry.follow_up_at||'' %>"></label>
+<label>Responsible staff<select name="assigned_staff_id" required><option value="">Choose staff member</option><% r.staff.filter(s=>Number(s.id)!==Number(currentUser.id)||Number(s.id)===Number(inquiry.responsible_staff_id)).forEach(s=>{ %><option value="<%= s.id %>" <%= Number(s.id)===Number(inquiry.responsible_staff_id)?'selected':'' %>><%= s.full_name %></option><% }) %></select></label>
+<label class="full">Reason / evidence<textarea name="reason" minlength="12" maxlength="1000" required></textarea></label>
+<p class="full">This changes the inquiry assignment, not customer account ownership or contract records.</p><button type="submit" class="btn primary">Save inquiry coordination</button></form><% } %>
+<% if(r.resolve){ %><form class="panel form-grid" method="post" action="<%= basePath %>/dashboard/inquiries/<%= inquiry.id %>"><h2 class="full">Resolve this inquiry</h2><input type="hidden" name="inquiry_action" value="resolve"><input type="hidden" name="inquiry_csrf" value="<%= r.csrf %>"><input type="hidden" name="inquiry_revision" value="<%= r.revision %>"><label class="full">Verified result<textarea name="result_found" required minlength="12" maxlength="4000"><%= inquiry.result_found||'' %></textarea></label><label class="full">Action taken<textarea name="action_taken" required minlength="12" maxlength="4000"><%= inquiry.action_taken||'' %></textarea></label><label class="full">Resolution evidence<textarea name="reason" minlength="12" maxlength="1000" required></textarea></label><p class="full">The current employee is recorded as the resolver. No cancellation or reopening is authorised.</p><button class="btn primary" type="submit">Resolve inquiry</button></form><% } %>
+<section class="panel"><h2>Case notes</h2><% r.notes.forEach(n=>{ %><div class="note-row"><strong><%= n.staff_member||'Staff' %></strong><small><%= new Date(n.created_at).toLocaleString('en-ZA') %></small><p><%= n.note %></p></div><% }) %><% if(!r.notes.length){ %><p>No notes yet.</p><% } %></section>
+<% }else{ %>
 <section class="hero-row">
   <div>
     <h1>Case #<%= inquiry.id %></h1>
@@ -89,3 +105,5 @@
     <% }) %>
   </div>
 </section>
+
+<% } %>

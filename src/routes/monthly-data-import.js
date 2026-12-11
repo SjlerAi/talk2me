@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const staffDelegation = require('../middleware/tk2m-staff-delegation');
 const { parse } = require('../services/monthly-import-parser');
 const { runMatching } = require('../services/monthly-import-matcher');
 const {
@@ -42,6 +43,33 @@ function managementOnly(req, res, next) {
     return res.status(403).render('error', { title: 'Access denied', message: 'Management access is required.' });
   }
   next();
+}
+const uploadAccess = staffDelegation.guard('imports.upload',[...roles],managementOnly);
+const processAccess = staffDelegation.guard('imports.process',[...roles],managementOnly);
+function processCsrf(req){if(!req.session.monthlyImportProcessCsrf)req.session.monthlyImportProcessCsrf=crypto.randomBytes(32).toString('hex');return req.session.monthlyImportProcessCsrf;}
+function processTokenValid(req){const a=req.body?.import_process_csrf,b=req.session.monthlyImportProcessCsrf;return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));}
+async function renderProcess(req,res,{notice='',error=''}={},status=200){
+  res.set('Cache-Control','private, no-store');
+  const schemaReady=await ready()&&await matchingReady();
+  let pending=0;
+  if(schemaReady){const [[r]]=await db.query("SELECT COUNT(*) n FROM monthly_import_batches WHERE status IN ('preview','confirmed')");pending=Number(r.n);}
+  return res.status(status).render('monthly-data-import',{title:'Monthly Import — Process Files',processOnly:true,schemaReady,processCsrf:processCsrf(req),pending,notice,error});
+}
+const delegatedUpload = req => !roles.has(String(req.session.user?.role || '').toLowerCase());
+function uploadCsrf(req) {
+  if (!req.session.monthlyImportUploadCsrf) req.session.monthlyImportUploadCsrf=crypto.randomBytes(32).toString('hex');
+  return req.session.monthlyImportUploadCsrf;
+}
+function uploadTokenValid(req) {
+  const a=req.body?.import_upload_csrf,b=req.session.monthlyImportUploadCsrf;
+  return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
+}
+function uploadError(status,message) {return Object.assign(new Error(message),{status});}
+async function renderUpload(req,res,{notice='',error=''}={},status=200) {
+  return res.status(status).render('monthly-data-import',{
+    title:'Monthly Import — Upload Files',uploadOnly:true,schemaReady:await ready(),
+    importUploadCsrf:uploadCsrf(req),notice,error
+  });
 }
 function managerOwnerOnly(req, res, next) {
   if (!finaliserRoles.has(String(req.session.user?.role || '').toLowerCase())) {
@@ -146,7 +174,7 @@ async function render(req, res, extra = {}, status = 200) {
     ? await dashboard(matchingSchemaReady)
     : { batches: [], summary: {}, workflow: {}, exceptions: [], conflicts: [] };
   return res.status(status).render('monthly-data-import', {
-    title: 'Data Import Centre', schemaReady, matchingSchemaReady,
+    title: 'Data Import Centre', uploadOnly:false, importUploadCsrf:uploadCsrf(req), schemaReady, matchingSchemaReady,
     batches: data.batches, summary: data.summary, workflow: data.workflow,
     exceptions: data.exceptions, conflicts: data.conflicts, selectedBatch: null, batchRows: [],
     reviewRows: [], reviewSummary: {}, reviewFilter: 'all', reviewMode: false,
@@ -242,11 +270,22 @@ router.get('/backoffice/data-import/batches/:id/review', requireAuth, management
     });
   } catch (error) { next(error); }
 });
-router.post('/backoffice/data-import/upload', requireAuth, managementOnly, upload.fields([
-  { name: 'dealer_reports', maxCount: 10 },
-  { name: 'dealer_report', maxCount: 1 }
-]), async (req, res, next) => {
+router.get('/backoffice/data-import/upload',requireAuth,uploadAccess,async(req,res,next)=>{
+  try { await renderUpload(req,res); } catch(error) { next(error); }
+});
+router.post('/backoffice/data-import/upload', requireAuth, uploadAccess, (req,res,next)=>{
+  upload.fields([
+    { name: 'dealer_reports', maxCount: 10 },
+    { name: 'dealer_report', maxCount: 1 }
+  ])(req,res,error=>{
+    if(!error)return next();
+    if(delegatedUpload(req))return renderUpload(req,res,{error:'Select up to 10 valid spreadsheet reports, 12 MB each.'},400).catch(next);
+    next(error);
+  });
+}, async (req, res, next) => {
+  const delegated=delegatedUpload(req);
   try {
+    if(delegated&&!uploadTokenValid(req))throw uploadError(403,'This upload form has expired. Reopen your responsibility and try again.');
     if (!await ready()) throw new Error('Apply the reviewed one-off import SQL before uploading reports.');
     const files = [...(req.files?.dealer_reports || []), ...(req.files?.dealer_report || [])];
     if (!files.length) throw new Error('Select one or more .xls or .xlsx reports.');
@@ -258,6 +297,7 @@ router.post('/backoffice/data-import/upload', requireAuth, managementOnly, uploa
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
+      if(delegated&&!await staffDelegation.inTransaction(req,res,connection,'imports.upload'))throw uploadError(403,'This responsibility has been withdrawn.');
       let uploaded = 0;
       let skipped = 0;
       let totalRows = 0;
@@ -320,6 +360,7 @@ router.post('/backoffice/data-import/upload', requireAuth, managementOnly, uploa
           SET valid_rows=:valid,duplicate_rows=:duplicates,exception_rows=:exceptions
           WHERE id=:id
         `, { valid, duplicates, exceptions, id: batch.insertId });
+        if(delegated)await connection.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,after_json) VALUES (?,?,?,?,?,?)',[req.session.user.id,'delegated_monthly_import_uploaded','monthly_import_batch',batch.insertId,'Supplier report staged by delegated staff',JSON.stringify({total:parsed.rows.length,valid,duplicates,exceptions})]);
         uploaded += 1;
         totalRows += parsed.rows.length;
       }
@@ -327,10 +368,19 @@ router.post('/backoffice/data-import/upload', requireAuth, managementOnly, uploa
       const notice = uploaded
         ? `${uploaded} report(s) uploaded and confirmed (${totalRows} rows). ${skipped ? `${skipped} exact duplicate file(s) skipped. ` : ''}Select Process Monthly Import when all files are ready.`
         : 'Every selected file was already uploaded; no duplicate batches were created.';
+      if(delegated||String(req.query.view||'')==='upload'){
+        const receipt=uploaded
+          ? `${uploaded} report(s) uploaded into staging (${totalRows} rows). ${skipped?skipped+' exact duplicate file(s) skipped. ':''}No customer records were changed.`
+          : 'Every selected file was already uploaded; no duplicate batches were created.';
+        return renderUpload(req,res,{notice:receipt});
+      }
       return res.redirect(`${res.locals.basePath}/backoffice/data-import?notice=${encodeURIComponent(notice)}${panelQuery(req)}`);
     } catch (error) { await connection.rollback(); throw error; } finally { connection.release(); }
   } catch (error) {
-    try { await render(req, res, { activeTab: 'upload', error: error.message }, 400); } catch (renderError) { next(renderError); }
+    try {
+      if(delegated||String(req.query.view||'')==='upload')return await renderUpload(req,res,{error:error.status===403?error.message:'Upload failed. Check the report format and try again.'},error.status===403?403:400);
+      await render(req, res, { activeTab: 'upload', error: error.message }, 400);
+    } catch (renderError) { next(renderError); }
   }
 });
 router.post('/backoffice/data-import/batches/:id/confirm', requireAuth, managementOnly, async (req, res, next) => {
@@ -357,11 +407,18 @@ router.post('/backoffice/data-import/batches/:id/match', requireAuth, management
   } catch (error) { next(error); }
 });
 
-router.post('/backoffice/data-import/process', requireAuth, managementOnly, async (req, res, next) => {
+router.get('/backoffice/data-import/process',requireAuth,processAccess,async(req,res,next)=>{
+  try{await renderProcess(req,res);}catch(e){next(e);}
+});
+router.post('/backoffice/data-import/process', requireAuth, processAccess, async (req, res, next) => {
+  const delegated=!roles.has(String(req.session.user?.role||'').toLowerCase());
+  const focused=delegated||String(req.query.view||'')==='process';
+  if(focused&&(!processTokenValid(req)||String(req.body.confirm_process||'')!=='1'))return res.status(403).render('error',{title:'Access denied',message:'Reopen the processing form and confirm the operation.'});
   const connection = await db.getConnection();
   try {
     if (!await matchingReady()) throw new Error('Apply the reviewed matching one-off SQL before processing the Monthly Import.');
     await connection.beginTransaction();
+    if(delegated&&!await staffDelegation.inTransaction(req,res,connection,'imports.process'))throw uploadError(403,'Processing responsibility was withdrawn.');
     const [previewBatches] = await connection.execute(`
       SELECT id FROM monthly_import_batches WHERE status='preview' FOR UPDATE
     `);
@@ -378,14 +435,19 @@ router.post('/backoffice/data-import/process', requireAuth, managementOnly, asyn
         WHERE status='preview'
       `, { userId: req.session.user.id });
     }
-    await connection.commit();
-    const summary = await runMatching();
+    if(!delegated)await connection.commit();
+    const summary = await runMatching(delegated?{connection}:{});
     const context = {
       userId: req.session.user.id,
       ip: req.ip,
       userAgent: req.headers['user-agent']
     };
-    const autoApproved = await autoApproveDeterministicMatches(context);
+    const autoApproved = await autoApproveDeterministicMatches(context,delegated?{connection}:{});
+    if(delegated){
+      await connection.execute('INSERT INTO audit_log (staff_id,action_type,entity_type,entity_id,description,after_json) VALUES (?,?,?,?,?,?)',[context.userId,'delegated_monthly_import_processed','monthly_import_batches',null,'Delegated staging processing and deterministic approvals',JSON.stringify({...summary,autoApproved,confirmedLegacyBatches:previewBatches.length})]);
+      await connection.commit();
+      return renderProcess(req,res,{notice:'Monthly Import processed '+summary.total+' rows. '+autoApproved+' deterministic exact match(es) were approved; conflicts remain for review. No customer records were finalised.'});
+    }
     await audit(req, {
       actionType: 'monthly_import_processed',
       entityType: 'monthly_import_batches',
@@ -393,11 +455,13 @@ router.post('/backoffice/data-import/process', requireAuth, managementOnly, asyn
       description: `Monthly Import processed ${summary.total} eligible rows and auto-approved ${autoApproved} deterministic exact matches.`,
       after: { ...summary, autoApproved, confirmedLegacyBatches: previewBatches.length }
     });
+    if(focused)return renderProcess(req,res,{notice:'Monthly Import processed '+summary.total+' rows. '+autoApproved+' deterministic exact match(es) were approved; conflicts remain for review.'});
     return res.redirect(`${res.locals.basePath}/backoffice/data-import?notice=${encodeURIComponent(
       `Monthly Import processed ${summary.total} rows. ${autoApproved} deterministic exact match(es) were approved; conflicts remain for review.`
     )}${panelQuery(req)}`);
   } catch (error) {
     if (connection) await connection.rollback();
+    if(focused){try{return await renderProcess(req,res,{error:error.status===403?'Processing responsibility was withdrawn.':'Processing could not be completed. No delegated transaction was committed.'},error.status===403?403:400);}catch(e){return next(e);}}
     try { await render(req, res, { activeTab: 'overview', error: error.message }, 400); } catch (renderError) { next(renderError); }
   } finally {
     connection.release();

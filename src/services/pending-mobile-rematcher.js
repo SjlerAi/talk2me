@@ -28,10 +28,11 @@ async function loadPendingMobileSummary(connection = db) {
   };
 }
 
-async function rematchPendingMobileImports() {
+async function rematchPendingMobileImports({authorize=null,userId=null}={}) {
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
+    if(authorize&&!await authorize(connection))throw Object.assign(Error('Mobile re-match responsibility was withdrawn.'),{status:403});
 
     const [[base]] = await connection.query('SELECT COUNT(*) current_lines FROM mobile_base_current');
     if (Number(base?.current_lines || 0) < 1) {
@@ -81,6 +82,7 @@ async function rematchPendingMobileImports() {
       else if (result.classification === 'conflict') summary.conflict += 1;
     }
 
+    if(authorize)await connection.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,description,after_json) VALUES(?,?,?,?,?)',[userId,'delegated_pending_mobile_imports_rematched','monthly_import_actions','Re-matched only still-pending not-applied mobile proposals',JSON.stringify(summary)]);
     await connection.commit();
     return summary;
   } catch (error) {

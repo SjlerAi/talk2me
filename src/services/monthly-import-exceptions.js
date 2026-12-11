@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../config/db');
+const crypto=require('node:crypto');
 const {isResolvedIdentityRejection}=require('./crm-import-identity-review');
 const historical=require('./tk2m-import-evidence-reconciliation');
 const { normaliseSouthAfricanMobile, MOBILE_PHONE_FIELDS } = require('./sa-phone-normalisation');
@@ -134,7 +135,7 @@ async function searchLiveTargets(connection, term, domain) {
   return rows;
 }
 
-async function loadExceptionQueue(input, { connection = db, panelMode = false } = {}) {
+async function loadExceptionQueue(input, { connection = db, panelMode = false, eligibleRow=()=>true, allowLiveSearch=true, candidateOnly=false } = {}) {
   const filters = exceptionFilters(input);
   const scope = Object.fromEntries(MANAGEMENT_SCOPE_KEYS
     .filter(key => input[key] !== '' && input[key] != null)
@@ -144,15 +145,16 @@ async function loadExceptionQueue(input, { connection = db, panelMode = false } 
   const outstanding = preview.rows
     .filter(row => !row.safe && !['completed','evidence_only'].includes(row.category))
     .map(decorateException)
-    .filter(row => matchesQueueFilter(row, filters));
+    .filter(row => eligibleRow(row)&&matchesQueueFilter(row, filters));
   const pages = Math.max(1, Math.ceil(outstanding.length / filters.page_size));
   filters.page = Math.min(filters.page, pages);
   const start = (filters.page - 1) * filters.page_size;
   const rows = outstanding.slice(start, start + filters.page_size);
   const focused = rows.find(row => Number(row.row_id) === Number(filters.focus_row));
-  const liveMatches = focused && filters.live_search
+  const found = focused && filters.live_search && (typeof allowLiveSearch==='function'?allowLiveSearch(focused):allowLiveSearch)
     ? await searchLiveTargets(connection, filters.live_search, focused.match_domain)
     : [];
+  const liveMatches=candidateOnly?found.filter(item=>candidateIds(focused.candidate_json,item.kind==='client'?'clients':'accounts').includes(Number(item.id))):found;
   return {
     filters,
     scope,
@@ -165,9 +167,21 @@ async function loadExceptionQueue(input, { connection = db, panelMode = false } 
   };
 }
 
+// Compare precisely the same state in the displayed queue and locked row.
+function exceptionRevision(row){
+  const keys=['batch_id','batch_status','imported_by','row_fingerprint','import_status','customer_name','phone_original','phone_normalised','account_number','match_id','classification','match_domain','review_status','candidate_json','proposed_client_id','proposed_account_id','proposed_fixed_account_id','proposed_fixed_service_id','action_id','action_type','target_entity_type','target_entity_id','approval_status','applied_status','proposed_json'];
+  return crypto.createHash('sha256').update(JSON.stringify([String(row.row_id??row.id),...keys.map(k=>row[k]==null?null:typeof row[k]==='object'?JSON.stringify(row[k]):String(row[k]))])).digest('hex');
+}
+function delegatedExceptionEligible(row,{review=false,actor=null}={}){
+  if(row.batch_status!=='confirmed'||!['exception','confirmed'].includes(row.import_status)||row.applied_status&&!['not_applied'].includes(row.applied_status)||row.review_status&&row.review_status!=='pending'||row.approval_status&&row.approval_status!=='pending'||historical.historicalWriteHeld(row))return false;
+  let candidates={};try{candidates=typeof row.candidate_json==='string'?JSON.parse(row.candidate_json):row.candidate_json||{};}catch{return false;}
+  if(candidates.identityReview?.blocksImport||row.import_type==='base_details')return false;
+  if(review&&(!row.match_id||!row.action_id||!row.imported_by||Number(row.imported_by)===Number(actor)||row.action_type==='create_fixed_account_and_service'))return false;
+  return true;
+}
 async function loadLockedRow(connection, rowId) {
   const [[row]] = await connection.execute(`
-    SELECT r.*,b.import_type,b.original_filename,
+    SELECT r.*,b.import_type,b.original_filename,b.status batch_status,b.imported_by,
       m.id match_id,m.classification,m.match_domain,m.review_status,m.candidate_json,
       m.proposed_client_id,m.proposed_account_id,m.proposed_fixed_account_id,m.proposed_fixed_service_id,
       a.id action_id,a.action_type,a.target_entity_type,a.target_entity_id,
@@ -196,10 +210,11 @@ async function rematchLockedRow(connection, row) {
   return classifyRowInCurrentScope(connection, row.id);
 }
 
-async function withTransaction(work, { connectionFactory = () => db.getConnection() } = {}) {
+async function withTransaction(work, { connectionFactory = () => db.getConnection(), authorize = null } = {}) {
   const connection = await connectionFactory();
   try {
     await connection.beginTransaction();
+    if(authorize)await authorize(connection);
     const result = await work(connection);
     await connection.commit();
     return result;
@@ -219,6 +234,7 @@ async function correctExceptionRow(rowIdInput, fields, context, options = {}) {
   if (!supplied.length) throw new Error('Enter a correction before saving.');
   return withTransaction(async connection => {
     const row = await loadLockedRow(connection, rowId);
+    if(options.validateRow)await options.validateRow(connection,row);
     const before = {
       ...Object.fromEntries(supplied.map(key => [key, row[key] || null])),
       import_status: row.import_status
@@ -267,6 +283,7 @@ async function linkExistingTarget(rowIdInput, targetType, targetIdInput, context
   if (!['client', 'customer_account'].includes(targetType)) throw new Error('This live record type cannot be linked.');
   return withTransaction(async connection => {
     const row = await loadLockedRow(connection, rowId);
+    if(options.validateRow)await options.validateRow(connection,row);
     const isClient = targetType === 'client';
     if ((isClient && row.match_domain !== 'mobile') || (!isClient && row.match_domain !== 'fixed')) {
       throw new Error('The selected live record does not match this import type.');
@@ -327,6 +344,7 @@ async function decideException(rowIdInput, decisionInput, reasonInput, context, 
   if (['defer', 'reject'].includes(decision) && !reason) throw new Error('Enter a reason before deferring or rejecting.');
   return withTransaction(async connection => {
     const row = await loadLockedRow(connection, rowId);
+    if(options.validateRow)await options.validateRow(connection,row);
     if (decision === 'approve_fixed' && row.action_type !== 'create_fixed_account_and_service') {
       throw new Error('Only a proposed fixed creation can be approved here.');
     }
@@ -352,6 +370,7 @@ async function decideException(rowIdInput, decisionInput, reasonInput, context, 
 }
 
 module.exports = {
+  exceptionRevision,delegatedExceptionEligible,
   EXCEPTION_FILTERS,
   MANAGEMENT_SCOPE_KEYS,
   exceptionFilters,

@@ -7,6 +7,7 @@ const makeQuery = (changes = {}, remove = []) => {
   if (panelMode) params.set('panel', '1');
   return params.toString();
 };
+const delegated = typeof manager!=='undefined'&&!manager;
 const managementParams = new URLSearchParams(scope);
 if (panelMode) managementParams.set('panel', '1');
 const managementUrl = `${basePath}/backoffice/monthly-import-management${managementParams.toString()?'?'+managementParams.toString():''}`;
@@ -18,7 +19,7 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
       <h1>Resolve exceptions</h1>
       <p>Fix missing information, recheck the record, and send safe records back to bulk approval.</p>
     </div>
-    <nav><a class="btn" href="<%= managementUrl %>">Back to Monthly Import Management</a></nav>
+    <nav><a class="btn" href="<%= delegated?basePath+'/my-responsibilities':managementUrl %>"><%= delegated?'My Responsibilities':'Back to Monthly Import Management' %></a></nav>
   </header>
 
   <% if(notice){ %><div class="notice success"><%= notice %></div><% } %>
@@ -48,7 +49,7 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
   </section>
 
   <section class="mie-list" aria-label="Monthly Import exception records">
-    <% rows.forEach(row => { const formQuery=makeQuery({}, ['focus_row','live_search','page']); %>
+    <% rows.forEach(row => { const formQuery=makeQuery({}, ['focus_row','live_search','page']); const canCorrect=!delegated||row.canCorrect;const canReview=!delegated||row.canReview; %>
       <article class="panel mie-card <%= row.exception_kind %>">
         <header>
           <div>
@@ -69,16 +70,17 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
         <% if(row.identityRejectionResolved){ %>
           <p class="notice success">Management NO is recorded. Current CRM details retained. This original supplier row is history only; materially different evidence can be reviewed as a new proposal.</p>
         <% } else if(row.applied_status!=='failed'){ %>
-          <form class="mie-correction" method="post" action="<%= basePath %>/backoffice/monthly-import-management/exceptions/<%= row.row_id %>/correct<%= panelMode?'?panel=1':'' %>">
+          <% if(canCorrect){ %><form class="mie-correction" method="post" action="<%= basePath %>/backoffice/monthly-import-management/exceptions/<%= row.row_id %>/correct<%= panelMode?'?panel=1':'' %>">
             <input type="hidden" name="return_query" value="<%= formQuery %>">
+            <% if(delegated){ %><input type="hidden" name="exception_csrf" value="<%= exceptionCsrf %>"><input type="hidden" name="exception_revision" value="<%= row.exceptionRevision %>"><% } %>
             <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
             <label>Customer or business name<input name="customer_name" value="<%= row.customer_name||'' %>" placeholder="Enter the correct name"></label>
             <label>Phone number<input name="phone_original" value="<%= row.phone_original||'' %>" placeholder="e.g. 082 123 4567"></label>
             <label>Account number<input name="account_number" value="<%= row.account_number||'' %>" placeholder="Enter account number"></label>
             <button class="btn primary">Save and recheck</button>
-          </form>
+          </form><% } %>
 
-          <section class="mie-link">
+          <% if(canReview){ %><section class="mie-link">
             <form method="get" action="<%= basePath %>/backoffice/monthly-import-management/exceptions">
               <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
               <% Object.entries(scope).forEach(item=>{ if(item[0]!=='batch'){ %><input type="hidden" name="<%= item[0] %>" value="<%= item[1] %>"><% }}); %>
@@ -98,6 +100,7 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
                 <% liveMatches.forEach(match=>{ %>
                   <form method="post" action="<%= basePath %>/backoffice/monthly-import-management/exceptions/<%= row.row_id %>/link<%= panelMode?'?panel=1':'' %>">
                     <input type="hidden" name="return_query" value="<%= formQuery %>">
+            <% if(delegated){ %><input type="hidden" name="exception_csrf" value="<%= exceptionCsrf %>"><input type="hidden" name="exception_revision" value="<%= row.exceptionRevision %>"><% } %>
                     <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                     <input type="hidden" name="target_type" value="<%= match.kind %>">
                     <input type="hidden" name="target_id" value="<%= match.id %>">
@@ -112,16 +115,18 @@ const managementUrl = `${basePath}/backoffice/monthly-import-management${managem
 
           <form class="mie-decisions" method="post" action="<%= basePath %>/backoffice/monthly-import-management/exceptions/<%= row.row_id %>/decision<%= panelMode?'?panel=1':'' %>">
             <input type="hidden" name="return_query" value="<%= formQuery %>">
+            <% if(delegated){ %><input type="hidden" name="exception_csrf" value="<%= exceptionCsrf %>"><input type="hidden" name="exception_revision" value="<%= row.exceptionRevision %>"><% } %>
             <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
             <label>Reason required for defer or reject<input name="reason" placeholder="Explain what still needs attention"></label>
-            <% if(row.exception_kind==='fixed_approval'){ %><button class="btn primary" name="decision" value="approve_fixed">Approve fixed creation</button><% } %>
+            <% if(!delegated&&row.exception_kind==='fixed_approval'){ %><button class="btn primary" name="decision" value="approve_fixed">Approve fixed creation</button><% } %>
             <button class="btn" name="decision" value="defer">Defer</button>
             <button class="btn danger" name="decision" value="reject">Reject</button>
-          </form>
-        <% } else { %>
+          </form><% } %>
+        <% } else if(!delegated) { %>
           <form method="post" action="<%= basePath %>/backoffice/monthly-import-management/actions/<%= row.action_id %>/retry<%= panelMode?'?panel=1':'' %>">
             <input type="hidden" name="return_to" value="exceptions">
             <input type="hidden" name="return_query" value="<%= formQuery %>">
+            <% if(delegated){ %><input type="hidden" name="exception_csrf" value="<%= exceptionCsrf %>"><input type="hidden" name="exception_revision" value="<%= row.exceptionRevision %>"><% } %>
             <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
             <button class="btn primary">Retry supported failed action</button>
           </form>

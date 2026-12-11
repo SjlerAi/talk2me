@@ -335,10 +335,10 @@ async function matchSingleRow(connection, row, { references = null, resetDecisio
   return { ...result, matchId };
 }
 
-async function runMatching({ batchId = null } = {}) {
-  const connection = await db.getConnection();
+async function runMatching({ batchId = null, connection: existingConnection = null } = {}) {
+  const connection = existingConnection || await db.getConnection();
   try {
-    await connection.beginTransaction();
+    if (!existingConnection) await connection.beginTransaction();
     const params = {};
     let filter = '';
     if (batchId !== null) {
@@ -364,13 +364,13 @@ async function runMatching({ batchId = null } = {}) {
       summary.total += 1;
       summary[result.classification] = (summary[result.classification] || 0) + 1;
     }
-    await connection.commit();
+    if (!existingConnection) await connection.commit();
     return summary;
   } catch (error) {
-    await connection.rollback();
+    if (!existingConnection) await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (!existingConnection) connection.release();
   }
 }
 

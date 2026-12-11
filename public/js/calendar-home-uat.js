@@ -238,10 +238,13 @@
     // the exact server-resolved additional capabilities; destination guards are
     // authoritative even when an old workspace still contains an expired link.
     const tools=Array.isArray(config.delegatedTools)?config.delegatedTools:[];
+    if(tk2mPreview&&config.user?.role!=='owner'){
+      const entry=document.createElement('button');entry.type='button';entry.dataset.osRoute=basePath+'/my-responsibilities';entry.dataset.routeTitle='My Responsibilities';entry.dataset.routeIcon='◆';entry.setAttribute('aria-label','My Responsibilities');entry.innerHTML='<span>◆</span><strong>My Responsibilities</strong>';section.appendChild(entry);
+    }
     if(tools.length){
       const heading=document.createElement('span');heading.className='t2m-os-sidebar-label';heading.textContent='Delegated responsibilities';section.appendChild(heading);
       tools.forEach(tool=>{
-        if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||tool.path==='/upgrade-centre'))return;
+        if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||['/upgrade-centre','/upgrade-worklists','/approvals?tab=client_claims'].includes(tool.path)))return;
         const button=document.createElement('button');button.type='button';button.dataset.osRoute=basePath+tool.path;button.dataset.routeTitle=tool.label;button.dataset.routeIcon=tool.icon;button.dataset.delegatedCapability=tool.key;button.title=tool.label;button.setAttribute('aria-label',tool.label);
         const icon=document.createElement('span');icon.textContent=tool.icon;const label=document.createElement('strong');label.textContent=tool.label;button.append(icon,label);section.appendChild(button);
       });

@@ -1,35 +1,54 @@
 <section class="card form-card" id="staff-responsibilities" aria-labelledby="staff-responsibilities-title" style="margin-top:16px">
+  <style>
+  #staff-responsibilities{min-width:0}
+  .responsibility-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:10px;align-items:start}
+  .responsibility-grid fieldset{min-width:0;max-width:100%;margin:0!important;box-sizing:border-box;overflow-wrap:anywhere}
+  .responsibility-grid legend{max-width:100%;white-space:normal;line-height:1.35}
+  .responsibility-grid label{min-height:44px}
+  .responsibility-grid input[type=checkbox]{width:24px!important;height:24px!important;flex:0 0 24px;accent-color:#1b67b1}
+  .responsibility-grid details summary{cursor:pointer;padding:9px 0}
+  .responsibility-grid .form-grid{grid-template-columns:minmax(0,1fr)}
+  .responsibility-grid input[type=date]{max-width:100%;min-width:0;box-sizing:border-box}
+  .responsibility-save{position:sticky;bottom:0;z-index:2;background:var(--card-bg,#fff);color:var(--text,#152638);border-top:1px solid #ccd8e5;padding:12px 0}
+  .responsibility-save button{min-height:44px}
+  @media(max-width:600px){.responsibility-save button{width:100%}}
+  </style>
   <h2 id="staff-responsibilities-title">Permissions &amp; Responsibilities — <%= staff.full_name %></h2>
-  <p>Existing role permissions remain unchanged. Select only additional responsibilities for this individual.</p>
+  <p>Tick an additional responsibility and save. New grants start immediately and stay active until you withdraw them. Existing role permissions remain unchanged.</p>
   <% if (!delegationPanel.available) { %>
     <p role="status"><%= delegationPanel.reason %></p>
   <% } else { %>
     <% if (delegationsSaved) { %><p class="success-banner" role="status">Additional responsibilities saved.</p><% } %>
-    <form method="post" action="<%= basePath %>/backoffice/staff/<%= staff.id %>/delegations<%= panelMode?'?panel=1':'' %>">
+    <form method="post" action="<%= basePath+(delegationPanel.action||('/backoffice/staff/'+staff.id+'/delegations')) %><%= panelMode?'?panel=1':'' %>">
       <input type="hidden" name="csrf" value="<%= delegationPanel.csrf %>">
       <input type="hidden" name="revision" value="<%= delegationPanel.revision %>">
       <input type="hidden" name="role" value="<%= delegationPanel.role %>">
       <input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
-      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked additional permission is withdrawn on save.</p>
+      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked editable additional permission is withdrawn on save.</p>
+      <% if(delegationPanel.manager){ %><p>You may grant and withdraw your own routine Manager responsibilities. Grants from the Owner or another Manager are read-only here. You cannot delegate delegation itself or Owner-only functions.</p><% } %>
       <% [...new Set(delegationPanel.rows.map(row=>row.group))].forEach(group=>{ %>
       <h3 style="margin:14px 0 5px"><%= group %></h3>
+      <div class="responsibility-grid">
       <% delegationPanel.rows.filter(row=>row.group===group).forEach(row=>{ %>
         <fieldset style="border:1px solid #ccd8e5;border-radius:8px;padding:10px;margin:8px 0">
           <legend style="font-weight:600"><%= row.label %></legend>
           <% if(row.inherited){ %>
             <p>Included in the existing role — no additional grant is needed.</p>
+          <% } else if(!row.editable){ %>
+            <p><%= row.lockedByOther?'Granted by another authorised person — only that grantor or the Owner may change it.':'Not available to this staff role.' %></p>
+            <% if(row.lockedByOther){ %><p><strong>Status:</strong> <%= row.status %></p><% } %>
           <% } else { %>
             <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Grant this responsibility</label>
             <p><strong>Status:</strong> <%= row.status %></p>
-            <div class="form-grid">
+            <details <%= row.ends_on || row.starts_on>delegationPanel.day ? 'open' : '' %>><summary>Optional dates</summary><div class="form-grid">
               <label>Start date (SAST)<input type="date" name="starts[<%= row.key %>]" value="<%= row.starts_on %>"></label>
               <label>Last authorised day (blank = until withdrawn)<input type="date" name="ends[<%= row.key %>]" value="<%= row.ends_on %>"></label>
-            </div>
+            </div></details>
           <% } %>
         </fieldset>
-      <% }) %><% }) %>
-      <p>Dates use South African business days. Expired or withdrawn grants cannot authorise a new request.</p>
-      <button class="btn primary" type="submit">Save responsibilities</button>
+      <% }) %></div><% }) %>
+      <p>No expiry date is required. Existing dated grants retain their dates unless edited. Untick and save to withdraw an additional responsibility.</p>
+      <div class="responsibility-save"><button class="btn primary" type="submit">Save responsibilities</button></div>
     </form>
     <details style="margin-top:12px"><summary>Protected Owner responsibilities — not grantable here</summary><ul><% delegationPanel.protected.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>
     <details style="margin-top:12px"><summary>Remaining responsibilities — awaiting route and workflow validation</summary><ul><% delegationPanel.pending.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>

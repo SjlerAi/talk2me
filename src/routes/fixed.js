@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
+const staffDelegation=require('../middleware/tk2m-staff-delegation');
+const maintenance=require('../services/tk2m-fixed-maintenance');
 
 const router = express.Router();
 const managerRoles = ['owner', 'admin', 'manager'];
@@ -15,6 +17,12 @@ function requireManager(req, res, next) {
   next();
 }
 
+const manager=req=>managerRoles.includes(req.session?.user?.role);
+const contactAccess=staffDelegation.guard('fixed.contact_details',managerRoles,requireManager);
+const serviceAccess=staffDelegation.guard('fixed.service_details',managerRoles,requireManager);
+const centreAccess=staffDelegation.guardAny(['fixed.report','fixed.contact_details','fixed.service_details'],managerRoles,requireManager);
+function maintenanceError(res,e,next){if([400,403,404,409].includes(e.status))return res.status(e.status).render('error',{title:'Fixed details',message:e.message});return next(e);}
+function maintenanceReturn(req,res,result){return res.redirect(303,res.locals.basePath+'/fixed-centre?view=maintenance&q='+encodeURIComponent(result.account.account_number)+'&saved=1');}
 function phone(value) {
   const digits = String(value || '').replace(/\D/g, '');
   if (/^0\d{9}$/.test(digits)) return `27${digits.slice(1)}`;
@@ -150,22 +158,28 @@ router.post('/fixed/services', requireAuth, requireManager, async (req,res,next)
 
 router.get('/fixed/services/:id/edit', requireAuth, async (req,res,next)=>{
   try{
+    if(!manager(req)&&req.query.responsibility==='1'){
+      const snapshot=await maintenance.read(req,res,'service',req.params.id);
+      res.set('Cache-Control','private,no-store');
+      return res.render('fixed-service-edit',{title:'Maintain Fixed Service',account:{id:snapshot.account.account_id,account_number:snapshot.account.account_number,display_name:snapshot.account.customer_name},service:snapshot.service,error:null,isRequest:false,isEdit:true,returnClientId:null,maintenance:snapshot});
+    }
     const [[service]]=await db.execute(`SELECT fs.*,fa.account_number,fa.customer_name,fa.account_id FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id WHERE fs.id=:id`,{id:Number(req.params.id)});
     if(!service)return res.status(404).render('error',{title:'Service not found',message:'The fixed service could not be found.'});
     const account={id:service.account_id,account_number:service.account_number,display_name:service.customer_name};
     res.render('fixed-service-edit',{title:req.session.user.role==='staff'?'Request Fixed Service Change':'Edit Fixed Service',account,service,error:null,isRequest:req.session.user.role==='staff',isEdit:true,returnClientId:null});
-  }catch(e){next(e)}
+  }catch(e){return maintenanceError(res,e,next)}
 });
 
-router.post('/fixed/services/:id', requireAuth, requireManager, async (req,res,next)=>{
+router.post('/fixed/services/:id', requireAuth, serviceAccess, async (req,res,next)=>{
   try{
+    if(!manager(req))return maintenanceReturn(req,res,await maintenance.save(req,res,'service',req.params.id));
     const id=Number(req.params.id);const [[before]]=await db.execute('SELECT * FROM fixed_services WHERE id=:id',{id});
     if(!before)return res.status(404).render('error',{title:'Service not found',message:'The fixed service could not be found.'});
     const payload=fixedServicePayload(req.body);
     await db.execute(`UPDATE fixed_services SET branch_name=:branch_name,order_number=:order_number,solution_id=:solution_id,router_model=:router_model,mac_address=:mac_address,mac_address_normalised=UPPER(REPLACE(REPLACE(:mac_address,':',''),'-','')),sim_number=:sim_number,package_name=:package_name,package_name_normalised=UPPER(TRIM(:package_name)),activation_date=:activation_date,service_status=:service_status,cancellation_date=:cancellation_date,installation_address=:installation_address,technical_notes=:technical_notes,updated_at=NOW() WHERE id=:id`,{id,...payload});
     await audit(req,{actionType:'fixed_service_updated',entityType:'fixed_services',entityId:id,description:`Fixed service ${before.solution_id||before.order_number||id} updated`,before,after:payload});
     res.redirect(`${res.locals.basePath}/fixed/accounts/${before.fixed_account_id}?service_saved=1#service-${id}`);
-  }catch(e){next(e)}
+  }catch(e){return maintenanceError(res,e,next)}
 });
 
 router.post('/fixed/services/:id/request-change', requireAuth, async (req,res,next)=>{
@@ -235,19 +249,25 @@ router.get('/fixed/accounts/:id/json', requireAuth, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.get('/fixed/accounts/:id/edit', requireAuth, requireManager, async (req, res, next) => {
+router.get('/fixed/accounts/:id/edit', requireAuth, contactAccess, async (req, res, next) => {
   try {
+    if(!manager(req)){
+      const snapshot=await maintenance.read(req,res,'account',req.params.id);
+      res.set('Cache-Control','private,no-store');
+      return res.render('fixed-account-edit',{title:'Maintain Fixed Contact',account:snapshot.account,maintenance:snapshot});
+    }
     const id = Number(req.params.id);
     const [[account]] = await db.execute('SELECT * FROM fixed_accounts WHERE id=:id', { id });
     const [staff] = await db.query('SELECT id,full_name,role FROM staff_users WHERE is_active=1 ORDER BY full_name');
     const [mobileAccounts] = await db.query(`SELECT account_number, MAX(client_name) client_name, COUNT(*) line_count FROM clients WHERE account_number IS NOT NULL AND account_number<>'' GROUP BY account_number ORDER BY client_name LIMIT 5000`);
     if (!account) return res.status(404).render('error', { title: 'Not found', message: 'Fixed account not found.' });
     res.render('fixed-account-edit', { title: 'Edit Fixed Account', account, staff, mobileAccounts });
-  } catch (e) { next(e); }
+  } catch (e) { return maintenanceError(res,e,next); }
 });
 
-router.post('/fixed/accounts/:id', requireAuth, requireManager, async (req, res, next) => {
+router.post('/fixed/accounts/:id', requireAuth, contactAccess, async (req, res, next) => {
   try {
+    if(!manager(req))return maintenanceReturn(req,res,await maintenance.save(req,res,'account',req.params.id));
     const id = Number(req.params.id);
     const b = req.body;
     await db.execute(`UPDATE fixed_accounts SET customer_name=:customer_name,contact_name=:contact_name,
@@ -267,26 +287,41 @@ router.post('/fixed/accounts/:id', requireAuth, requireManager, async (req, res,
       notes: String(b.notes || '').trim() || null
     });
     res.redirect(`${res.locals.basePath}/fixed/accounts/${id}?saved=1`);
-  } catch (e) { next(e); }
+  } catch (e) { return maintenanceError(res,e,next); }
 });
 
-router.get('/fixed-centre', requireAuth, requireManager, async (req, res, next) => {
+router.get('/fixed-centre', requireAuth, centreAccess, async (req, res, next) => {
   try {
+    const canReport=await staffDelegation.has(req,res,'fixed.report',{log:false});
+    const canContact=await staffDelegation.has(req,res,'fixed.contact_details',{log:false});
+    const canService=await staffDelegation.has(req,res,'fixed.service_details',{log:false});
+    if(req.query.view==='maintenance'||!canReport){
+      if(!canContact&&!canService)return res.status(403).render('error',{title:'Access denied',message:'Fixed maintenance is a separate responsibility.'});
+      const q=String(req.query.q||'').trim().slice(0,100);
+      let accounts=[],services=[];
+      if(q.length>=3){
+        const like='%'+q+'%';
+        if(canContact)[accounts]=await db.execute("SELECT id,account_number,customer_name,contact_name FROM fixed_accounts WHERE account_status='active' AND (account_number LIKE ? OR customer_name LIKE ?) ORDER BY account_number,id LIMIT 51",[like,like]);
+        if(canService)[services]=await db.execute("SELECT fs.id,fa.account_number,fa.customer_name,fs.branch_name,fs.order_number,fs.solution_id,fs.package_name FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id WHERE fa.account_status='active' AND fs.service_status IN ('active','pending','suspended') AND fs.cancellation_date IS NULL AND (fa.account_number LIKE ? OR fa.customer_name LIKE ? OR fs.branch_name LIKE ? OR fs.order_number LIKE ? OR fs.solution_id LIKE ?) ORDER BY fa.account_number,fs.id LIMIT 51",[like,like,like,like,like]);
+      }
+      res.set('Cache-Control','private,no-store');
+      return res.render('fixed-centre',{title:'Fixed Services Centre',maintenance:{q,accounts:accounts.slice(0,50),services:services.slice(0,50),truncated:accounts.length>50||services.length>50,canContact,canService,canReport,saved:req.query.saved==='1'}});
+    }
     const [[stats]] = await db.query(`SELECT COUNT(*) total_services, SUM(service_status='active') active_services,
       SUM(activation_date IS NULL) missing_activation, SUM(sim_number IS NULL OR sim_number='') missing_sim,
       COUNT(DISTINCT fixed_account_id) total_accounts FROM fixed_services`);
     const [byPackage] = await db.query(`SELECT package_name,COUNT(*) total FROM fixed_services GROUP BY package_name ORDER BY total DESC,package_name`);
     const [byAccount] = await db.query(`SELECT fa.id,fa.customer_name,fa.account_number,COUNT(fs.id) total,SUM(fs.service_status='active') active
       FROM fixed_accounts fa LEFT JOIN fixed_services fs ON fs.fixed_account_id=fa.id GROUP BY fa.id ORDER BY total DESC,fa.customer_name`);
-    res.render('fixed-centre', { title: 'Fixed Services Centre', stats, byPackage, byAccount });
+    res.render('fixed-centre', { title: 'Fixed Services Centre', stats, byPackage, byAccount,canMaintain:canContact||canService });
   } catch (e) { next(e); }
 });
 
-router.get('/fixed-centre.csv', requireAuth, requireManager, async (req, res, next) => {
+router.get('/fixed-centre.csv', requireAuth, staffDelegation.guard('fixed.report',managerRoles,requireManager), async (req, res, next) => {
   try {
     const [rows] = await db.query(`SELECT fa.customer_name,fa.account_number,fs.branch_name,fs.order_number,fs.solution_id,fs.sim_number,fs.router_model,fs.mac_address,fs.package_name,fs.activation_date,fs.service_status
       FROM fixed_services fs JOIN fixed_accounts fa ON fa.id=fs.fixed_account_id ORDER BY fa.customer_name,fs.branch_name`);
-    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const esc = v => {let s=String(v??'');if(/^[\s\u0000-\u001f]*[=+@-]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
     const headers = ['Customer','Account','Branch','Order','Solution ID','SIM','Router','MAC','Package','Activation Date','Status'];
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="talk2me-fixed-services.csv"');

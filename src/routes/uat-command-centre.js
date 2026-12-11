@@ -3,6 +3,10 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const staffDelegation=require('../middleware/tk2m-staff-delegation');
+const {renderDelegatedCommand}=require('../services/tk2m-delegated-command-report');
+const roles=['owner','manager','admin'];
+const commandAccess=staffDelegation.guard('work.command_report',roles,(req,res,next)=>roles.includes(req.session?.user?.role)?next():res.status(403).render('error',{title:'Access denied',message:'Command Centre access is not granted.'}));
 const { decodeProposal, isClientClaim } = require('../services/approval-proposal');
 const { canAccessGeneralApprovals } = require('../services/provisional-account-approval');
 
@@ -12,6 +16,7 @@ const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true
 router.get('/command-centre', requireAuth, async (req, res, next) => {
   if (!IS_UAT) return next();
   try {
+    if(staffDelegation.enabled(res)&&!roles.includes(req.session.user.role))return commandAccess(req,res,()=>renderDelegatedCommand(req,res).catch(next));
     const openStatuses = "('open','follow_up','waiting_customer','waiting_network','waiting_supplier')";
     const [[stats]] = await db.query(`SELECT
       (SELECT COUNT(*) FROM inquiries WHERE status IN ${openStatuses}) open_inquiries,

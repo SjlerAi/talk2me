@@ -4,6 +4,11 @@ const masterResolver=require('../services/master-service-conflict-resolver');
 const express=require('express');
 const db=require('../config/db');
 const {requireOwner}=require('../middleware/auth');
+const delegation=require('../middleware/tk2m-staff-delegation');
+const registerAccess=delegation.guardAny(['register.read','register.resolve'],['owner','manager'],requireOwner);
+const resolveAccess=delegation.guard('register.resolve',['owner','manager'],requireOwner);
+const groupedReportAccess=delegation.guard('upgrades.grouped_report',['owner','manager'],requireOwner);
+const groupedViewAccess=delegation.guardAny(['upgrades.grouped_report','upgrades.grouped_verify'],['owner','manager'],requireOwner);
 const router=express.Router();
 const n=v=>Number.isInteger(Number(v))&&Number(v)>0?Number(v):null;
 const text=(v,max=100)=>String(v||'').trim().slice(0,max);
@@ -17,7 +22,7 @@ function validCsrf(req){
  return /^[a-f0-9]{48}$/.test(got)&&/^[a-f0-9]{48}$/.test(correct)&&
   crypto.timingSafeEqual(Buffer.from(got,'hex'),Buffer.from(correct,'hex'));
 }
-router.get('/grouped-upgrade-accounts/review.csv',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts/review.csv',groupedReportAccess,async(req,res,next)=>{
  try{
   const [[batch]]=await db.query('SELECT id FROM ga26_batches ORDER BY id DESC LIMIT 1');
   if(!batch)return res.status(404).send('No grouped upgrade import staged.');
@@ -42,10 +47,13 @@ router.get('/grouped-upgrade-accounts/review.csv',requireOwner,async(req,res,nex
  }catch(error){next(error)}
 });
 
-router.get('/grouped-upgrade-accounts',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts',groupedViewAccess,async(req,res,next)=>{
  try{
+  const readOnly=!['owner','manager'].includes(req.session.user.role);
+  const canVerify=readOnly&&await delegation.has(req,res,'upgrades.grouped_verify',{log:false});
+  const canReport=await delegation.has(req,res,'upgrades.grouped_report',{log:false});
   const [[batch]]=await db.query("SELECT * FROM ga26_batches ORDER BY id DESC LIMIT 1");
-  if(!batch)return res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch:null,stats:{},accounts:[],q:'',mode:'all',page:1,pages:1,total:0,flash:''});
+  if(!batch)return res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch:null,readOnly,canVerify,canReport,stats:{},accounts:[],q:'',mode:'all',page:1,pages:1,total:0,flash:''});
   const q=text(req.query.q,80),mode=['all','review','new','existing'].includes(req.query.mode)?req.query.mode:'all',requested=n(req.query.page)||1;
   const where=['g.batch_id=?'],params=[batch.id];
   if(q){
@@ -87,13 +95,13 @@ router.get('/grouped-upgrade-accounts',requireOwner,async(req,res,next)=>{
    "(SELECT COUNT(*) FROM ga26_lines WHERE batch_id=? AND base_line_id IS NOT NULL) base_links,"+
    "(SELECT COUNT(*) FROM bf26_actions) sent_tasks",
    [batch.id,batch.id,batch.id,batch.id,batch.id,batch.id]);
-  res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch,stats,accounts,q,mode,page,pages,total,flash:text(req.query.message,350)});
+  res.render('grouped-upgrade-accounts',{title:'Grouped Upgrade Accounts',batch,readOnly,canVerify,canReport,stats,accounts,q,mode,page,pages,total,flash:text(req.query.message,350)});
  }catch(error){next(error)}
 });
 // Read-only owner handoff for cases left after safe automatic reconciliation.
 // Keeps Gerda's original grouped-account workflow intact and links to
 // existing correction screens where those screens already support the case.
-router.get('/grouped-upgrade-accounts/master-review',requireOwner,async(req,res,next)=>{
+router.get('/grouped-upgrade-accounts/master-review',registerAccess,async(req,res,next)=>{
  try{
   const [[run]]=await db.query("SELECT id,version,state,completed_at,source_counts_json,result_counts_json FROM crm_recon_runs WHERE state='ready_for_review' ORDER BY id DESC LIMIT 1");
   if(!run)return res.status(404).render('error',{title:'Reconciliation not yet prepared',message:'No completed master-CRM comparison is available.'});
@@ -194,7 +202,7 @@ async function currentRegisterAccount(customer){
 // One canonical customer/account/service register.
 // Read-only management view: every provider line and every CRM record is
 // represented here; raw source tables are retained for evidence only.
-router.get('/master-register',requireOwner,async(req,res,next)=>{
+router.get('/master-register',registerAccess,async(req,res,next)=>{
  try{
   const [[active]]=await db.query(
    "SELECT a.run_id,a.switched_at,r.completed_at,r.version,r.source_counts_json,r.result_counts_json "+
@@ -231,7 +239,7 @@ router.get('/master-register',requireOwner,async(req,res,next)=>{
    active,customers,stats:statesCount,total,page,pages,q,filter:state});
  }catch(e){next(e)}
 });
-router.get('/master-register/customer/:key',requireOwner,async(req,res,next)=>{
+router.get('/master-register/customer/:key',registerAccess,async(req,res,next)=>{
  try{
   const key=text(req.params.key,100);
   const [[active]]=await db.query(
@@ -251,7 +259,7 @@ router.get('/master-register/customer/:key',requireOwner,async(req,res,next)=>{
   return res.render('master-customer-register-detail',{title:'Master customer services',active,customer:currentAccountDisplay(customer,account),services:await overlayRegisterServices(services,account),sources});
  }catch(e){next(e)}
 });
-router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
+router.get('/master-register/service/:key',registerAccess,async(req,res,next)=>{
  try{
   const key=text(req.params.key,100);
   const [[active]]=await db.query(
@@ -279,7 +287,7 @@ router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
   res.set('Cache-Control','private, no-store');
   return res.render('master-customer-service-detail',{title:'Resolve master CRM service conflict',
    active,service:(await overlayRegisterServices([service],await currentRegisterAccount(customer)))[0],customer:currentAccountDisplay(customer,await currentRegisterAccount(customer))||null,sources,resolution,
-   recordedDecision:recordedDecision||null,
+   recordedDecision:recordedDecision||null,canResolve:await delegation.has(req,res,'register.resolve',{log:false}),
    csrfToken:csrfFor(req),flash:text(req.query.message,250),
    error:text(req.query.error,450),
    evidence:JSON.parse(service.evidence_json||'{}')});
@@ -289,7 +297,7 @@ router.get('/master-register/service/:key',requireOwner,async(req,res,next)=>{
 // It is restricted to the signed-in Owner or Manager (requireOwner handles
 // both), CSRF-protected, stale-source checked, automatically audited and
 // applies to one verified service number at a time.
-router.post('/master-register/service/:key/resolve',requireOwner,async(req,res,next)=>{
+router.post('/master-register/service/:key/resolve',resolveAccess,async(req,res,next)=>{
  const serviceKey=text(req.params.key,100);
  const root=(res.locals.basePath??'/talk2me');
  if(!validCsrf(req))return res.status(403).render('error',{
@@ -300,6 +308,7 @@ router.post('/master-register/service/:key/resolve',requireOwner,async(req,res,n
  const conn=await db.getConnection();
  try{
   await conn.beginTransaction();
+  if(!await delegation.inTransaction(req,res,conn,'register.resolve')){await conn.rollback();return res.status(403).render('error',{title:'Access denied',message:'Your service conflict responsibility is no longer authorised.'});}
   const result=await masterResolver.applyDecision(conn,{
    serviceKey,mode,expectedSourceHash:text(req.body?.source_hash,64),
    reviewedBy:req.session.user?.id,ip:req.ip||'',userAgent:req.get('user-agent')||''
@@ -323,7 +332,7 @@ router.post('/master-register/service/:key/resolve',requireOwner,async(req,res,n
 
 // Unified, owner-only upgrade exceptions: never send work to staff using
 // a date superseded by a performed upgrade or an unresolved customer match.
-router.get('/master-register/upgrade-holds',requireOwner,async(req,res,next)=>{
+router.get('/master-register/upgrade-holds',registerAccess,async(req,res,next)=>{
  try{
   const reason=text(req.query.reason,75);
   const q=text(req.query.q,70);

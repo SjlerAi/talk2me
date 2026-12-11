@@ -21,11 +21,13 @@ function managementOnly(req, res, next) {
   next();
 }
 
+const historyAccess=require('../middleware/tk2m-staff-delegation').guard('claims.history',['owner','manager','admin'],managementOnly);
+
 function isPanelRequest(req) {
   return String(req.query.panel || '') === '1';
 }
 
-router.get('/backoffice/legacy-client-claim-reconciliation', requireAuth, managementOnly, async (req, res, next) => {
+router.get('/backoffice/legacy-client-claim-reconciliation', requireAuth, historyAccess, async (req, res, next) => {
   try {
     const report = await loadLegacyClaimReconciliation(req.query, {
       basePath: res.locals.basePath,
@@ -38,7 +40,7 @@ router.get('/backoffice/legacy-client-claim-reconciliation', requireAuth, manage
   } catch (error) { next(error); }
 });
 
-router.get('/backoffice/legacy-client-claim-reconciliation.csv', requireAuth, managementOnly, async (req, res, next) => {
+router.get('/backoffice/legacy-client-claim-reconciliation.csv', requireAuth, historyAccess, async (req, res, next) => {
   try {
     const report = await loadLegacyClaimReconciliation(req.query, {
       basePath: res.locals.basePath,

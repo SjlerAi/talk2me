@@ -60,7 +60,7 @@ async function loadScopeRows(filtersInput, connection = db, { historicalOnly=fal
       r.phone_original,r.phone_normalised,r.account_number,r.customer_name,r.order_number,
       r.solution_id,r.mac_address,r.sim_number,r.package_name,r.raw_data_json,
       DATE_FORMAT(r.transaction_date,'%Y-%m-%d') transaction_day,
-      b.original_filename,b.import_type,b.source_system,
+      b.original_filename,b.import_type,b.source_system,b.status batch_status,b.imported_by,
       m.id match_id,m.classification,m.match_domain,m.review_status,m.candidate_json,
       m.proposed_client_id,m.proposed_account_id,m.proposed_fixed_account_id,m.proposed_fixed_service_id,
       a.id action_id,a.action_type,a.target_entity_type,a.target_entity_id,
