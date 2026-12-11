@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "manual",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr398-staff-priorities-20261211-01",
-  "release_branch": "release/tk2m-pr398-staff-priorities-20261211",
-  "release_sha": "cb0c72f665083be51f3dc406320c1d6338b214d6",
+  "request_id": "tk2m-pr400-priority-review-20261211-01",
+  "release_branch": "release/tk2m-pr400-priority-review-20261211",
+  "release_sha": "799559124cc4a0c7574f70f35f9ec5c83c097716",
   "expected_previous_sha": "cb0c72f665083be51f3dc406320c1d6338b214d6",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
