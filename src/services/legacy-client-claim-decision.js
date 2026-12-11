@@ -134,6 +134,12 @@ function classify(scope, request, proposal) {
   if (scope.accounts.some(row => ['inactive', 'cancelled'].includes(clean(row.account_status, 40).toLowerCase()))) problems.push('The canonical account is inactive.');
   const proposedClaimant = positiveId(proposal?.claimant_id || proposal?.assigned_staff_id);
   if (proposedClaimant && proposedClaimant !== Number(request.requested_by)) problems.push('The proposal names a different claimant.');
+  const identity=ownership.inspect({clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber});
+  problems.push(...identity.issues);
+  const linkedIds=new Set((scope.clients||scope.activeClients).map(c=>Number(c.id)));
+  if(scope.pendingClaims.some(r=>(r.client_id&&!linkedIds.has(Number(r.client_id)))||
+    (r.request_type==='claim_account'&&r.record_id&&scope.accounts.length===1&&Number(r.record_id)!==Number(scope.accounts[0].id))))
+    problems.push('A pending claim refers to a different account.');
   if (problems.length) return { classification: 'exception', reason: problems.join(' ') };
 
   const claimantIds = new Set(scope.pendingClaims.map(row => Number(row.requested_by)).filter(Boolean));
@@ -221,13 +227,8 @@ async function applyScope(conn, scope, claimantId, decisionUserId) {
     await conn.execute(`UPDATE customer_accounts SET assigned_staff_id=:staffId,assigned_by=:assignedBy,
       assignment_confirmed_at=NOW() WHERE id=:id`, { staffId: claimantId, assignedBy: decisionUserId, id: scope.accounts[0].id });
   }
-  if (scope.accountNumber) {
-    await conn.execute(`UPDATE fixed_accounts SET assigned_staff_id=:staffId,updated_at=NOW()
-      WHERE account_number_normalised=:number
-         OR UPPER(REPLACE(TRIM(COALESCE(linked_mobile_account_number,'')),' ',''))=:number`, {
-      staffId: claimantId, number: scope.accountNumber
-    });
-  }
+  const fixedIds=scope.fixedAccounts.filter(ownership.activeFixed).map(f=>Number(f.id));
+  if(fixedIds.length)await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+placeholders(fixedIds)+')',[claimantId,...fixedIds]);
 }
 
 async function auditDecision(conn, context, request, scope, before, after, actionType) {
@@ -400,6 +401,8 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       const proposedClaimant=positiveId(proposal.claimant_id||proposal.assigned_staff_id);
       if(proposedClaimant && proposedClaimant!==Number(request.requested_by)) throw decisionError('The stored claimant identity differs from the request.');
       if(proposal.account_id && Number(proposal.account_id)!==Number(account.id)) throw decisionError('The stored account identity differs from the current account.');
+      const identity=ownership.inspect({clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber});
+      if(identity.issues.length)throw decisionError('Account linkage requires review: '+identity.issues.join(' '));
       const classification = classify(scope, request, proposal);
       if (classification.classification!=='ownership_conflict' && !require('./approval-proposal').ownershipConflict(proposal))
         throw decisionError('This is not an ownership conflict. Use ordinary claim approval.');

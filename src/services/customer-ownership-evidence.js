@@ -11,12 +11,13 @@ function inspect({clients,accounts,assignments,fixedAccounts,accountNumber}){
   if(accounts.length>1)issues.push('More than one canonical account matches.');
   const account=accounts.length===1?accounts[0]:null;
   if(account&&['inactive','cancelled'].includes(String(account.account_status||'').toLowerCase()))issues.push('The canonical account is inactive.');
-  if(account&&key&&number(account.account_number)!==key)issues.push('The canonical account number differs.');
+  if(account&&key&&(number(account.account_number)!==key||(number(account.account_number_normalised)&&number(account.account_number_normalised)!==key)))issues.push('The canonical account number differs.');
   if(clients.some(row=>id(row.account_id)&&(!account||id(row.account_id)!==id(account.id))))issues.push('Mobile lines refer to different canonical accounts.');
   if(clients.some(row=>key&&number(row.account_number)&&number(row.account_number)!==key))issues.push('Mobile lines have conflicting account numbers.');
   if(assignments.some(row=>!clientIds.has(id(row.client_id))||(key&&number(row.account_number)&&number(row.account_number)!==key)))issues.push('An active assignment refers to another line or account.');
   const activeFixedAccounts=fixedAccounts.filter(activeFixed);
   if(activeFixedAccounts.some(row=>(id(row.account_id)&&(!account||!canonicalIds.has(id(row.account_id))))||(id(row.linked_client_id)&&!clientIds.has(id(row.linked_client_id)))))issues.push('A fixed account has a conflicting customer link.');
+  if(key&&activeFixedAccounts.some(row=>number(row.linked_mobile_account_number)&&number(row.linked_mobile_account_number)!==key))issues.push('A fixed account refers to a different mobile account number.');
   const byOwner=new Map();
   for(const [source,rows] of [['Main account',accounts],['Mobile lines',assignments],['Fixed accounts',activeFixedAccounts]]){
     for(const row of rows){

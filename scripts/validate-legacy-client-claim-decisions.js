@@ -33,6 +33,7 @@ assert.deepStrictEqual(classify(scope({ assignments: [{ client_id: 4, assigned_s
 assert.strictEqual(classify(scope({ pendingClaims: [{ requested_by: 12 }, { requested_by: 19 }] }), request, {}).classification, 'ownership_conflict');
 assert.strictEqual(classify(scope({ requestedClient: { id: 4, is_active: 0 }, activeClients: [] }), request, {}).classification, 'exception');
 assert.strictEqual(classify(scope({ assignments: [{ client_id: 99, assigned_staff_id: 12 }] }), request, {}).classification, 'exception');
+assert.strictEqual(classify(scope({fixedAccounts:[{id:70,account_status:'active',linked_mobile_account_number:'DIFFERENT',assigned_staff_id:null}]}),request,{}).classification,'exception');
 
 const service = read('src/services/legacy-client-claim-decision.js');
 const route = read('src/routes/legacy-client-claim-decisions.js');
@@ -47,7 +48,7 @@ assert(service.includes('duplicate_request_ids'));
 assert(service.includes('INSERT INTO audit_log') && service.includes('ip_address,user_agent'));
 assert(service.lastIndexOf('resolveMessages(conn') > service.lastIndexOf("status='applied'"));
 assert(route.includes("router.post('/legacy-client-claims/:id/decision'") && route.includes("router.post('/client-claims/:id/decision'"));
-assert(assignmentRoute.includes("/client-claims/:id/owner-decision") && assignmentRoute.includes('only for owner resolution'));
+assert(assignmentRoute.includes("/client-claims/:id/owner-decision") && assignmentRoute.includes("req.session.user.role!=='owner'") && assignmentRoute.includes('res.redirect(303'));
 assert(inbox.includes('Approve safely') && inbox.includes('Open claim') && inbox.includes('Reject / Review'));
 assert(detail.includes('Approve safely') && centre.includes('/legacy-client-claims/'));
 assert(inbox.includes('name="panel" value="1"') && route.includes("panelMode(req) ? '&panel=1'"));

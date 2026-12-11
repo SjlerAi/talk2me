@@ -585,6 +585,20 @@ async function run(){
     assert.match((await invoke(legacyOwner,{id:fixedConflict.conflictId,user:owner,body:{decision:'approve'}})).redirect,/approvals\?tab=client_claims/);
     assert.deepEqual((await fixture.query('SELECT * FROM data_change_requests WHERE id=?',[fixedConflict.conflictId]))[0],claimBefore);
     console.log('TK2M_LEGACY_OWNERSHIP_ENTRYPOINT_PROTECTION_MARIADB_PASS');
+    // Historical safe approval and immediate claiming must use identical
+    // linked identity evidence and must not mutate cancelled fixed records.
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,display_name) VALUES(74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','Synthetic legacy claim'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(74,74,'QA-LEGACY-FIXED','Synthetic legacy line',1,'client','active'); INSERT INTO fixed_accounts(id,account_id,account_number,account_number_normalised,linked_mobile_account_number,linked_client_id,assigned_staff_id,account_status,customer_name) VALUES(74,74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','QA-WRONG-LINK',74,NULL,'active','Synthetic wrong mobile link'),(75,74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','QA-LEGACY-FIXED',74,5,'cancelled','Synthetic preserved cancelled fixed')");
+    await fixture.execute("INSERT INTO data_change_requests(id,request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) VALUES(74001,'claim_client','clients',74,74,'QA-LEGACY-FIXED','Synthetic historical claim','Verified synthetic source','{}','manager','pending_manager',3)");
+    await assert.rejects(()=>claim(74,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db),/different mobile account number/);
+    await assert.rejects(()=>safeDecision(74001,'approve',{user:manager},db),/different mobile account number/);
+    assert.equal(await status(74001),'pending_manager');
+    assert.equal((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=74'))[0][0].assigned_staff_id,null);
+    await fixture.execute("UPDATE fixed_accounts SET linked_mobile_account_number='QA-LEGACY-FIXED' WHERE id=74");
+    const legacyFixedResult=await safeDecision(74001,'approve',{user:manager,reason:'Verified complete historical scope'},db);
+    assert.equal(legacyFixedResult.classification,'safe_to_apply');
+    assert.equal(await status(74001),'applied');
+    assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id IN (74,75) ORDER BY id'))[0].map(x=>Number(x.assigned_staff_id)),[3,5]);
+    console.log('TK2M_HISTORICAL_CLAIM_EXACT_LINKED_SCOPE_MARIADB_PASS');
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));
