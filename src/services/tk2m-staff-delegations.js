@@ -89,13 +89,18 @@ function inherited(role,key) {
   const c=BY_KEY.get(key);
   return Boolean(c&&c.baseline.includes(role));
 }
-function grantable(role,key) {
+// Allocation is an explicit named duty, independent of the employee's ordinary
+// role. An inherited duty may be allocated and later withdrawn without removing
+// the employee's pre-existing role access. The extra-authorization predicate
+// stays narrower, so recording an inherited assignment never elevates a role.
+function assignable(role,key) {
   const c=BY_KEY.get(key);
-  return Boolean(c&&validRole(role)&&role!=='owner'&&!inherited(role,key)&&(!c.eligibleRoles||c.eligibleRoles.includes(role)));
+  return Boolean(c&&validRole(role)&&role!=='owner'&&(!c.eligibleRoles||c.eligibleRoles.includes(role)));
 }
-function managerGrantable(role,key) {return key!==MANAGER_DELEGATION&&inherited('manager',key)&&grantable(role,key);}
+function grantable(role,key) {return assignable(role,key)&&!inherited(role,key);}
+function managerGrantable(role,key) {return key!==MANAGER_DELEGATION&&inherited('manager',key)&&assignable(role,key);}
 function active(grant,role,day) {
-  return Boolean(grant&&grantable(role,grant.capability)&&grant.granted_role===role&&!grant.invalidated_at&&staffId(grant.granted_by)>0&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
+  return Boolean(grant&&assignable(role,grant.capability)&&grant.granted_role===role&&!grant.invalidated_at&&staffId(grant.granted_by)>0&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
 }
 function normalize(rows) {
   return rows.map(r=>({capability:String(r.capability),granted_role:String(r.granted_role),starts_on:String(r.starts_on),ends_on:r.ends_on==null?null:String(r.ends_on),granted_by:staffId(r.granted_by),invalidated_at:r.invalidated_at==null?null:String(r.invalidated_at)})).sort((a,b)=>a.capability.localeCompare(b.capability));
@@ -110,7 +115,7 @@ function selection(body,role) {
     if(!fields||typeof fields!=='object'||Array.isArray(fields)||Object.keys(fields).some(k=>!BY_KEY.has(k)))throw fail(400,'Unknown permission field.');
   }
   return selected.map(key=>{
-    if(!grantable(role,key))throw fail(400,'Unknown, protected, ineligible or already inherited permission.');
+    if(!assignable(role,key))throw fail(400,'Unknown, protected or ineligible responsibility.');
     const start=starts[key]===undefined||starts[key]===''?businessDay():date(starts[key]),end=ends[key]===''||ends[key]===undefined?null:date(ends[key]);
     if(!start||((ends[key]!==''&&ends[key]!==undefined)&&!end)||end&&end<start)throw fail(400,'Choose valid start and end dates for every selected responsibility.');
     return {capability:key,granted_role:role,starts_on:start,ends_on:end};
@@ -149,7 +154,7 @@ async function panel(pool,user,targetId,day=businessDay()) {
   const manager=user.role==='manager';
   return {available:true,manager,role:target.role,revision:revision(current,await history(pool,id)),day,rows:CATALOG.filter(c=>!manager||managerGrantable(target.role,c.key)).map(c=>{
     const g=current.find(r=>r.capability===c.key);
-    return {...c,inherited:inherited(target.role,c.key),editable:grantable(target.role,c.key)&&(!manager||!g||g.granted_by===actor),lockedByOther:Boolean(manager&&g&&g.granted_by!==actor),selected:Boolean(g&&g.granted_role===target.role&&!g.invalidated_at&&g.granted_by),status:g?(g.invalidated_at||!g.granted_by?'Invalidated — new Owner approval required':active(g,target.role,day)?'Active':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not granted',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
+    return {...c,inherited:inherited(target.role,c.key),editable:assignable(target.role,c.key)&&(!manager||!g||g.granted_by===actor),lockedByOther:Boolean(manager&&g&&g.granted_by!==actor),selected:Boolean(g&&g.granted_role===target.role&&!g.invalidated_at&&g.granted_by),status:g?(g.invalidated_at||!g.granted_by?'Invalidated — new Owner approval required':active(g,target.role,day)?'Active allocation':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not allocated',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
   }),protected:PROTECTED,pending:PENDING};
 }
 async function save(pool,user,targetId,body) {
@@ -190,7 +195,7 @@ async function save(pool,user,targetId,body) {
 // Recheck extra authority under the existing business transaction's actor lock.
 async function allowedInTransaction(conn,user,key,{day=businessDay(),log=true}={}) {
   const c=BY_KEY.get(key),id=staffId(user?.id);
-  if(!c||!id||!validRole(user.role)||user.role==='owner')return false;
+  if(!c||!id||!grantable(user.role,key))return false;
   const row=(await people(conn,[id],true))[0];
   if(!sameActor(row,user))return false;
   const g=(await grants(conn,id,true)).find(x=>x.capability===key);
@@ -220,6 +225,6 @@ async function toolsFor(pool,user,day=businessDay()) {
   const row=(await people(pool,[id]))[0];
   if(!sameActor(row,user))return [];
   const current=await grants(pool,id);
-  return CATALOG.filter(c=>grantable(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,group:c.group,path:c.path,icon:c.icon}));
+  return CATALOG.filter(c=>assignable(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,group:c.group,path:c.path,icon:c.icon,inherited:inherited(row.role,c.key)}));
 }
-module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,grantable,managerGrantable,MANAGER_DELEGATION,active,revision,selection,panel,save,allowed,allowedInTransaction,allocationTargets,toolsFor};
+module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,assignable,grantable,managerGrantable,MANAGER_DELEGATION,active,revision,selection,panel,save,allowed,allowedInTransaction,allocationTargets,toolsFor};

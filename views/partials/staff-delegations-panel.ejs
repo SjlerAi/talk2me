@@ -14,7 +14,7 @@
   @media(max-width:600px){.responsibility-save button{width:100%}}
   </style>
   <h2 id="staff-responsibilities-title">Permissions &amp; Responsibilities — <%= staff.full_name %></h2>
-  <p>Tick an additional responsibility and save. New grants start immediately and stay active until you withdraw them. Existing role permissions remain unchanged.</p>
+  <p>Tick each responsibility you want this person to manage, then save. Every eligible duty can be allocated individually, even when it is already part of the person's normal role. Allocated duties appear in My Responsibilities and remain assigned until withdrawn. Their normal role permissions do not change.</p>
   <% if (!delegationPanel.available) { %>
     <p role="status"><%= delegationPanel.reason %></p>
   <% } else { %>
@@ -24,7 +24,7 @@
       <input type="hidden" name="revision" value="<%= delegationPanel.revision %>">
       <input type="hidden" name="role" value="<%= delegationPanel.role %>">
       <input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
-      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked editable additional permission is withdrawn on save.</p>
+      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked editable responsibility is no longer individually allocated on save. Existing access included in the role remains.</p>
       <% if(delegationPanel.manager){ %><p>You may grant and withdraw your own routine Manager responsibilities. Grants from the Owner or another Manager are read-only here. You cannot delegate delegation itself or Owner-only functions.</p><% } %>
       <% [...new Set(delegationPanel.rows.map(row=>row.group))].forEach(group=>{ %>
       <h3 style="margin:14px 0 5px"><%= group %></h3>
@@ -32,14 +32,13 @@
       <% delegationPanel.rows.filter(row=>row.group===group).forEach(row=>{ %>
         <fieldset style="border:1px solid #ccd8e5;border-radius:8px;padding:10px;margin:8px 0">
           <legend style="font-weight:600"><%= row.label %></legend>
-          <% if(row.inherited){ %>
-            <p>Included in the existing role — no additional grant is needed.</p>
-          <% } else if(!row.editable){ %>
+          <% if(!row.editable){ %>
             <p><%= row.lockedByOther?'Granted by another authorised person — only that grantor or the Owner may change it.':'Not available to this staff role.' %></p>
             <% if(row.lockedByOther){ %><p><strong>Status:</strong> <%= row.status %></p><% } %>
           <% } else { %>
-            <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Grant this responsibility</label>
+            <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Allocate this responsibility</label>
             <p><strong>Status:</strong> <%= row.status %></p>
+            <% if(row.inherited){ %><p>Normal role access already included. Allocate this duty to put it in My Responsibilities; withdrawing it does not remove existing role access.</p><% } %>
             <details <%= row.ends_on || row.starts_on>delegationPanel.day ? 'open' : '' %>><summary>Optional dates</summary><div class="form-grid">
               <label>Start date (SAST)<input type="date" name="starts[<%= row.key %>]" value="<%= row.starts_on %>"></label>
               <label>Last authorised day (blank = until withdrawn)<input type="date" name="ends[<%= row.key %>]" value="<%= row.ends_on %>"></label>
@@ -47,7 +46,7 @@
           <% } %>
         </fieldset>
       <% }) %></div><% }) %>
-      <p>No expiry date is required. Existing dated grants retain their dates unless edited. Untick and save to withdraw an additional responsibility.</p>
+      <p>No expiry date is required. Existing dated grants retain their dates unless edited. Untick and save to withdraw an allocation and any extra permission it provides.</p>
       <div class="responsibility-save"><button class="btn primary" type="submit">Save responsibilities</button></div>
     </form>
     <details style="margin-top:12px"><summary>Protected Owner responsibilities — not grantable here</summary><ul><% delegationPanel.protected.forEach(label=>{ %><li><%= label %></li><% }) %></ul></details>
