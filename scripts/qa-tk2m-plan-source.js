@@ -7,7 +7,7 @@ const {applyReviewedPlan}=require('./tk2m-plan-source');
 const crypto=require('node:crypto');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const exact=process.argv.includes('--exact-chain');
-const schema=exact?'tk2m_plan_exact_node_qa':'tk2m_plan_node_qa',user=exact?'tk2m_plan_exact_node_src':'tk2m_plan_node_src',password='synthetic-node-plan-fixture-only';
+const schema='tk2m_plan_node_qa',user='tk2m_plan_node_src',password='synthetic-node-plan-fixture-only';
 const port=Number(process.env.QA_DB_PORT),CID=process.env.QA_DB_CONTAINER;
 assert.match(CID||'',/^[a-f0-9]{12,64}$/);
 assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -21,7 +21,7 @@ const r=spawnSync('python3',['-c',python,exact?'exact':'generic'],{cwd:__dirname
 assert.equal(r.status,0,r.stderr);
 const [first,second,third]=JSON.parse(r.stdout);
 const tick=String.fromCharCode(96);
-const mirror=exact?'tk2m_plan_exact_recovery_qa':'tk2m_plan_node_recovery_qa';
+const mirror='tk2m_plan_node_recovery_qa';
 function cli(sql){
   const x=spawnSync('docker',['exec','-i','-e','MYSQL_PWD='+process.env.QA_DB_PASSWORD,CID,
     'mariadb','-uroot','--batch','--skip-column-names','--raw','--binary-mode','--default-character-set=utf8mb4','--local-infile=0','--skip-reconnect',mirror],
@@ -90,7 +90,7 @@ async function main(){
   // Hosting inventory 10 December: the existing CRM principal is also
   // granted ALL on a second schema. Prove this is a real preflight refusal
   // before any DDL or journal intent; do not weaken the exclusive-schema gate.
-  const legacy=exact?'tk2m_plan_exact_legacy_qa':'tk2m_plan_node_legacy_qa';
+  const legacy='tk2m_plan_node_legacy_qa';
   const legacyScope=tick+legacy.replaceAll('_','\\_')+tick+'.*';
   await root.query('CREATE DATABASE '+tick+legacy+tick);
   await root.query('CREATE TABLE '+tick+legacy+tick+'.sentinel(id INT PRIMARY KEY)');
@@ -165,5 +165,11 @@ async function main(){
   console.log('TK2M_REAL_CLI_REHEARSAL_TO_NODE_SCHEMA_AND_DATA_BINDING_PASS');
   console.log('TK2M_REAL_READONLY_SOURCE_PREFLIGHT_BEFORE_MIGRATION_INTENT_PASS');
   console.log('TK2M_REAL_HOST_LATIN1_DATABASE_DEFAULT_TRIGGER_CONTEXT_PASS');
+  // The second invocation uses the same explicitly admitted CI identity,
+  // not a wider production guard. These fixture objects were created above
+  // in this disposable service, and are removed only after a successful proof.
+  await pool.end();
+  await root.query("DROP USER 'tk2m_plan_node_src'@'%'");
+  for(const n of [schema,mirror,legacy])await root.query('DROP DATABASE '+tick+n+tick);
 }
-main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end();await root.end()});
+main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end().catch(()=>{});await root.end()});
