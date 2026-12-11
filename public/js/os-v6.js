@@ -681,6 +681,25 @@
     return true;
   }
 
+  // A deliberately cancelled editor may close only its own exact customer
+  // window, after the child confirms any unsaved draft. Other work is retained.
+  function cancelCustomerDetails(source, targetUrl) {
+    if (!config.isLive) return false;
+    const editor = [...windows.windows.values()].find(record => record.node.querySelector('iframe')?.contentWindow === source);
+    if (!editor?.options.canonicalEdit || !editor.options.url) return false;
+    let original, actual, target;
+    try { original = new URL(editor.options.url); actual = new URL(source.location.href); target = new URL(targetUrl,location.href); } catch (_) { return false; }
+    if ([original,actual,target].some(u=>u.origin!==location.origin)) return false;
+    const match=original.pathname.match(/\/customers\/([1-9]\d*)\/details\/?$/);
+    if(!match||original.pathname!==basePath+'/customers/'+match[1]+'/details'||actual.pathname.replace(/\/$/,'')!==original.pathname||target.pathname.replace(/\/$/,'')!==basePath+'/customers/'+match[1]+'/360') return false;
+    const options=canonicalRouteOptions(target.href);
+    if(!options?.canonicalRecord)return false;
+    const record=windows.open(options);
+    if(!record||record===editor)return false;
+    windows.close(editor.options.id);
+    return true;
+  }
+
   function openRoute(url, title, icon = '▣') {
     if (returnToWorkspace(url)) return;
     return windows.open(canonicalRouteOptions(url) || { id: `route:${url}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application', url, width: 1100, height: 690 });
@@ -775,7 +794,7 @@
   }
   setInterval(refresh, 15000);
   window.Talk2MeOS = {
-    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, completeCustomerDetails, refresh, sidebarState,
+    windows, openApp, openSupplier, openRoute, canonicalRouteOptions, returnToWorkspace, completeCustomerDetails, cancelCustomerDetails, refresh, sidebarState,
     setExternalWindowCount(count) { sidebarState.updateWindowCounts({ external: count }); }
   };
   // Approved old bookmarks and new-tab links return to the official OS,
