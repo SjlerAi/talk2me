@@ -394,9 +394,10 @@ router.post('/approvals/:id/decision', requireAuth, async (req, res, next) => {
 // service. A distinct exact action avoids falling through to generic management.
 router.post('/approvals/:id/delegated-decision',requireAuth,async(req,res,next)=>{
   const scope=routine.scopeOf(req.body.approval_scope),requestId=positiveId(req.params.id);
-  if(!scope||!requestId||!delegation.enabled(res)||!routine.tokenValid(req)||!await delegation.has(req,res,scope.key,{log:false}))return res.sendStatus(403);
-  const conn=await db.getConnection();
+  let conn;
   try{
+    if(!scope||scope.name==='tasks'||!requestId||!delegation.enabled(res)||!routine.tokenValid(req)||!await delegation.has(req,res,scope.key,{log:false}))return res.sendStatus(403);
+    conn=await db.getConnection();
     await conn.beginTransaction();
     if(!await delegation.inTransaction(req,res,conn,scope.key)){await conn.rollback();return res.sendStatus(403);}
     const [[actor]]=await conn.execute('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[req.session.user.id]);
@@ -408,10 +409,10 @@ router.post('/approvals/:id/delegated-decision',requireAuth,async(req,res,next)=
     if(req.xhr)return res.json({ok:true,result});
     return res.redirect(303,(res.locals.basePath||'')+'/approvals?tab='+scope.tab+'&responsibility='+scope.name+'&updated=1'+(req.body.panel==='1'?'&panel=1':''));
   }catch(e){
-    await conn.rollback();
+    if(conn)await conn.rollback();
     if(e.expose&&[400,403,409].includes(e.status))return res.status(e.status).render('error',{title:'Approval could not be completed',message:e.message});
     if(!e.code||['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_DUP_ENTRY'].includes(e.code))return res.status(409).render('error',{title:'Approval could not be completed',message:'The request or evidence could not be safely applied. Reload or refer to management.'});
     return next(e);
-  }finally{conn.release();}
+  }finally{if(conn)conn.release();}
 });
 module.exports = router;

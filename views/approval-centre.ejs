@@ -116,6 +116,7 @@
               <% if(item.approvalScope){ %>
                 <input type="hidden" name="approval_scope" value="<%= item.approvalScope %>">
                 <input type="hidden" name="approval_revision" value="<%= item.approvalRevision %>">
+                <% if(item.customerRevision){ %><input type="hidden" name="approval_customer_revision" value="<%= item.customerRevision %>"><% } %>
                 <input type="hidden" name="delegated_approval_csrf" value="<%= delegatedApprovalCsrf %>">
                 <label><input type="checkbox" name="confirm_approval" value="yes" required> I independently verified this request and confirm my decision.</label>
               <% } %>
@@ -131,7 +132,7 @@
                 </div>
                 <label>Official account number<input name="account_number" value="<%= item.provisionalAccountApproval ? (item.accountNumber || '') : '' %>" placeholder="Enter official account number" required maxlength="80" autocomplete="off"></label>
               <% } %>
-              <textarea name="comment" rows="2" placeholder="<%= item.approvalScope?'Required verification reason':'Optional management comment' %>" <%= item.approvalScope?'required minlength="12" maxlength="2000"':'' %>></textarea>
+              <textarea name="comment" rows="2" placeholder="<%= item.approvalScope?'Required verification reason':'Optional management comment' %>" <% if(item.approvalScope){ %>required minlength="12" maxlength="2000"<% } %>></textarea>
               <div>
                 <button class="btn primary" type="submit" name="decision" value="approve"><%= item.ownershipConflict?'Assign to claimant':item.needsAccountNumber?(item.provisionalAccountApproval&&item.accountNumber?'Confirm account and approve':'Save account number and approve'):(item.category==='client_claims'?'Approve & Assign Account':'Approve') %></button>
                 <button class="btn danger" type="submit" name="decision" value="reject" formnovalidate><%= item.ownershipConflict?'Keep current assignment':'Reject' %></button>
@@ -142,10 +143,12 @@
           <% } else if(item.kind==='task'){ %>
             <div class="approval-task-actions">
               <form method="post" action="<%= item.acceptUrl %>" data-approval-action data-return-tab="tasks">
+                <% if(scoped&&scoped.name==='tasks'){ %><input type="hidden" name="delegated_task_csrf" value="<%= delegatedTaskReviewCsrf %>"><% } %>
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <button class="btn primary" type="submit">Accept & Archive</button>
               </form>
               <% if(item.returnUrl){ %><form method="post" action="<%= item.returnUrl %>" class="approval-return-form" data-approval-action data-return-tab="tasks">
+                <% if(scoped&&scoped.name==='tasks'){ %><input type="hidden" name="delegated_task_csrf" value="<%= delegatedTaskReviewCsrf %>"><% } %>
                 <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
                 <input name="reason" placeholder="What still needs to be completed?" required>
                 <button class="btn danger" type="submit">Return for More Work</button>

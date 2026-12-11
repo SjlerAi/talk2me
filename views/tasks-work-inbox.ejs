@@ -9,6 +9,7 @@
   <% const tabs=[['active','All Active'],['today','Today'],['priority','My Priority'],['progress','In Progress'],['approval','Awaiting My Approval'],['sent','Sent by Me'],['notifications','Notifications'],['archive','Archive']]; %>
   <% if(management) tabs.push(['all','All Staff Active']); %>
   <% if(typeof canCoordinate!=='undefined'&&canCoordinate) tabs.push(['coordinate','Team Task Coordination']); %>
+  <% if(management){ %><a class="btn" href="<%= basePath %>/approvals?tab=tasks&amp;responsibility=tasks">Team Task Approvals</a><% } %>
   <% tabs.forEach(([key,label])=>{ const count=Number(counts[key]||0); %>
     <a class="<%= view===key?'active':'' %> <%= (key==='approval'||key==='notifications')&&count?'has-alert':'' %>" href="<%= tabUrl(key) %>"><span><%= label %></span><b <%= count?'':'hidden' %>><%= count %></b></a>
   <% }) %>

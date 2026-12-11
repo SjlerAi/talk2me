@@ -328,7 +328,7 @@ async function run(){
   await goto(other.p,'/__qa/os-navigation');
   assert.equal(await other.p.locator('.t2m-simple-nav [data-delegated-capability]').count(),0);
   assert.equal(await count("SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE staff_id=10 AND capability=?",[cap]),1);
-  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_granted' AND entity_id=10"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='staff_permission_granted' AND entity_id=10 AND staff_id=1"),1);
   assert.ok(await count("SELECT COUNT(*) n FROM audit_log WHERE action_type='delegated_permission_authorised' AND staff_id=10")>=2);
   let replay=await postGrant(owner.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
   assert.equal(replay.status(),409);
@@ -377,7 +377,7 @@ async function run(){
   await goto(owner.p,'/backoffice/staff/2');
   await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
   const mf=owner.p.locator('#staff-responsibilities form');
-  assert.equal(await mf.locator('input[name=selected]').count(),1);
+  assert.equal(await mf.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>require('../src/services/tk2m-staff-delegations').grantable('manager',c.key)).length);
   await mf.locator('input[value="contacts.prepare"]').check();
   // Default indefinite responsibility.
   await mf.getByRole('button',{name:'Save responsibilities'}).click();

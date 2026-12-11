@@ -1,6 +1,6 @@
 const express = require('express');
 const crypto = require('node:crypto');
-const { resolveOwnershipConflicts } = require('../services/legacy-client-claim-decision');
+const { resolveOwnershipConflicts, LEGACY_TITLE, extractLegacyClaimRequestId } = require('../services/legacy-client-claim-decision');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const delegation=require('../middleware/tk2m-staff-delegation');
@@ -94,16 +94,19 @@ async function loadPendingCount(user) {
 }
 
 async function loadPendingChanges(basePath, user, conflictsOnly=false, scope=null) {
+  if(scope?.name==='tasks')return [];
+  const customerSnapshot=scope?.name==='customer'?',c.package_name,c.handset,c.line_status,c.is_active client_active,c.updated_at client_updated_at,c.account_number current_account_number':'';
+  const scopeWhere=scope?" AND r.request_type=? AND r.entity_type='clients' AND r.status='pending_manager' AND r.required_approval_role='manager' AND r.requested_by<>? AND requester.role<>'owner' AND requester.is_active=1 AND requester.deleted_at IS NULL":'';
   const [rows] = await db.query(`SELECT r.id,r.request_type,r.entity_type,r.record_id,r.client_id,r.account_number,
       r.summary,r.reason,r.proposed_data_json,r.required_approval_role,r.status,r.created_at,r.requested_by,
       requester.full_name requested_by_name,requester.role requester_role,requester.is_active requester_active,requester.deleted_at requester_deleted,c.client_name,c.cell_number,c.email,c.city_town,c.account_id client_account_id,
-      COALESCE(r.account_number,c.account_number) display_account_number
+      COALESCE(r.account_number,c.account_number) display_account_number${customerSnapshot}
     FROM data_change_requests r
     LEFT JOIN staff_users requester ON requester.id=r.requested_by
     LEFT JOIN clients c ON c.id=r.client_id
-    WHERE r.status IN ${PENDING_STATUSES}
+    WHERE r.status IN ${PENDING_STATUSES}${scopeWhere}
     ORDER BY CASE WHEN r.required_approval_role='owner' THEN 0 ELSE 1 END,r.created_at,r.id
-    LIMIT 1000`);
+    LIMIT 1000`,scope?[scope.name==='account'?'assign_account_number':'update_client',user.id]:[]);
 
   return rows.filter(row=>!scope||routine.eligible(scope,row,user)&&row.requester_role!=='owner'&&Number(row.requester_active)===1&&row.requester_deleted==null).map(row => {
     const proposed = parseJson(row.proposed_data_json);
@@ -133,6 +136,7 @@ async function loadPendingChanges(basePath, user, conflictsOnly=false, scope=nul
       requiredRole: ownerOnly ? 'owner' : (row.required_approval_role || 'manager'),
       canReview: Boolean(scope)||(!conflictsOnly && decodeProposal(row.proposed_data_json)!==null && (!ownerOnly || String(user?.role||'').toLowerCase()==='owner')),
       approvalScope:scope?.name||null,approvalRevision:scope?routine.revision(row):null,
+      customerRevision:scope?.name==='customer'?routine.customerRevision({...row,id:row.client_id,account_id:row.client_account_id,account_number:row.current_account_number,is_active:row.client_active,updated_at:row.client_updated_at}):null,
       invalidProposal: decodeProposal(row.proposed_data_json)===null,
       details: flattenDetails(proposed).slice(0, 16),
       affectedCount,
@@ -151,8 +155,9 @@ async function loadPendingChanges(basePath, user, conflictsOnly=false, scope=nul
   }).filter(item => scope ? true : conflictsOnly ? item.canResolveOwnership : canAccessGeneralApprovals(user) || item.provisionalAccountApproval);
 }
 
-async function loadTaskApprovals(basePath, user) {
-  if (!canAccessGeneralApprovals(user)) return [];
+async function loadTaskApprovals(basePath, user, scope=null) {
+  const delegated=scope?.name==='tasks';
+  if (!delegated&&!canAccessGeneralApprovals(user)) return [];
   try {
     const [rows] = await db.query(`SELECT t.id,t.type,t.title,t.message,t.completion_note,t.priority,t.created_at,t.completed_at,
         t.related_client_id,ass.full_name assigned_name,creator.full_name created_by_name,
@@ -162,12 +167,12 @@ async function loadTaskApprovals(basePath, user) {
       JOIN staff_users ass ON ass.id=t.assigned_to
       JOIN staff_users creator ON creator.id=t.created_by
       LEFT JOIN clients c ON c.id=t.related_client_id
-      WHERE t.status='completed' AND w.workflow_state='awaiting_sender_ack'
+      WHERE t.status='completed' AND w.workflow_state='awaiting_sender_ack'${delegated?" AND t.type='task' AND t.assigned_to<>? AND t.created_by<>? AND ass.role<>'owner' AND creator.role<>'owner' AND ass.is_active=1 AND creator.is_active=1 AND ass.deleted_at IS NULL AND creator.deleted_at IS NULL AND t.title<>?":''}
       ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
         COALESCE(w.completed_at,t.completed_at,t.created_at),t.id
-      LIMIT 1000`);
+      LIMIT 1000`,delegated?[user.id,user.id,LEGACY_TITLE]:[]);
 
-    return await Promise.all(rows.map(async row => ({
+    return await Promise.all(rows.filter(row=>!delegated||!extractLegacyClaimRequestId(row)).map(async row => ({
       kind: 'task',
       category: 'tasks',
       id: Number(row.id),
@@ -328,7 +333,7 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     const basePath = res.locals.basePath || '';
     const [changes, tasks] = await Promise.all([
       loadPendingChanges(basePath, req.session.user, conflictsOnly,scope),
-      (conflictsOnly||scope)?Promise.resolve([]):loadTaskApprovals(basePath, req.session.user)
+      (conflictsOnly||scope&&scope.name!=='tasks')?Promise.resolve([]):loadTaskApprovals(basePath, req.session.user,scope)
     ]);
     const pending = [...changes, ...tasks].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 
@@ -371,7 +376,7 @@ router.get('/approvals', requireAuth, async (req, res, next) => {
     }
     res.render('approval-centre', {
       ownershipReview, batchConflictStaff, claimResolutionToken:req.session.claimResolutionToken||'',
-      title: scope?scope.label:conflictsOnly?'Manage Conflicts':'Approval Centre', conflictsOnly,approvalScope:scope,delegatedApprovalCsrf:scope?routine.token(req):'',
+      title: scope?scope.label:conflictsOnly?'Manage Conflicts':'Approval Centre', conflictsOnly,approvalScope:scope,delegatedApprovalCsrf:scope?routine.token(req):'',delegatedTaskReviewCsrf:scope?.name==='tasks'?(req.session.delegatedTaskReviewCsrf||(req.session.delegatedTaskReviewCsrf=crypto.randomBytes(32).toString('hex'))):'',
       tab,
       q: clean(req.query.q, 200),
       items,

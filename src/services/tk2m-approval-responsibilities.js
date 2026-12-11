@@ -6,7 +6,8 @@ const {decodeProposal,requiresOwner}=require('./approval-proposal');
 const {isProvisionalAccountRequest,normaliseOfficialAccountNumber,applyProvisionalAccountApproval}=require('./provisional-account-approval');
 const scopes=Object.freeze({
   account:Object.freeze({name:'account',key:'approvals.account',tab:'account_changes',label:'Account Approvals'}),
-  customer:Object.freeze({name:'customer',key:'approvals.customer',tab:'customer_changes',label:'Customer Approvals'})
+  customer:Object.freeze({name:'customer',key:'approvals.customer',tab:'customer_changes',label:'Customer Approvals'}),
+  tasks:Object.freeze({name:'tasks',key:'tasks.review',tab:'tasks',label:'Task Approvals'})
 });
 const customerFields=Object.freeze({client_name:180,cell_number:40,email:254,city_town:180,package_name:180,handset:180,line_status:30});
 const statuses=new Set(['unknown','active','inactive','cancelled','suspended']);
@@ -29,6 +30,7 @@ function stable(value){
 function revision(r){
   return crypto.createHash('sha256').update(JSON.stringify(stable([String(r.id),r.request_type,r.entity_type,String(r.record_id),String(r.client_id),r.account_number,r.summary,r.reason,r.status,r.required_approval_role,String(r.requested_by),r.created_at,decodeProposal(r.proposed_data_json)]))).digest('hex');
 }
+function customerRevision(c){return crypto.createHash('sha256').update(JSON.stringify(stable([String(c.id),String(c.account_id||''),c.account_number,c.is_active,c.updated_at,...Object.keys(customerFields).map(key=>c[key])]))).digest('hex');}
 function token(req){if(!req.session.delegatedApprovalCsrf)req.session.delegatedApprovalCsrf=crypto.randomBytes(32).toString('hex');return req.session.delegatedApprovalCsrf;}
 function tokenValid(req){
   const a=req.body?.delegated_approval_csrf,b=req.session.delegatedApprovalCsrf;
@@ -46,7 +48,7 @@ async function assertIndependent(conn,user,request,clients,account=null){
   const [assignments]=await conn.execute('SELECT client_id,account_number,assigned_staff_id,is_active FROM client_assignments WHERE client_id IN ('+ids.map(()=>'?').join(',')+') ORDER BY client_id,assigned_staff_id FOR UPDATE',ids);
   const owners=[...new Set(assignments.filter(a=>Number(a.is_active)===1).map(a=>number(a.assigned_staff_id)).filter(Boolean))];
   if(owners.includes(actor)||number(account?.assigned_staff_id)===actor)throw fail(403,'You cannot approve a request benefiting your own assigned customer.');
-  if(owners.length>1)throw fail(409,'Conflicting staff ownership must be resolved separately.');
+  if(owners.length>1||(owners.length===1&&number(account?.assigned_staff_id)&&number(account.assigned_staff_id)!==owners[0]))throw fail(409,'Conflicting staff ownership must be resolved separately.');
   const assignee=owners[0]||requester;
   if(!await activePerson(conn,assignee))throw fail(409,'The current assigned employee is no longer eligible.');
   return {assignments,assignee};
@@ -92,12 +94,16 @@ async function updateCustomer(conn,user,request,p,client){
   if(Number(changed.affectedRows)!==1)throw fail(409,'Customer details changed; no approval was applied.');
   return {before,after:values};
 }
-async function provisionalContext(conn,user,request,p,official){
+async function provisionalClients(conn,request,p){
   const raw=[request.client_id,request.record_id,...(Array.isArray(p.provisional_client_ids)?p.provisional_client_ids:[]),...(p.provisional_line_id?[p.provisional_line_id]:[])];
   if(raw.length>52||raw.some(v=>!number(v)))throw fail(409,'The affected provisional record list is invalid.');
   const ids=[...new Set(raw.map(number))].sort((a,b)=>a-b);
   const [clients]=await conn.execute('SELECT * FROM clients WHERE id IN ('+ids.map(()=>'?').join(',')+') ORDER BY id FOR UPDATE',ids);
   if(clients.length!==ids.length)throw fail(409,'An affected provisional customer no longer exists.');
+  return clients;
+}
+async function provisionalContext(conn,user,request,p,official){
+  const clients=await provisionalClients(conn,request,p);
   const [[account]]=await conn.execute('SELECT * FROM customer_accounts WHERE account_number_normalised=? FOR UPDATE',[official]);
   if(account&&(['inactive','cancelled'].includes(account.account_status)||norm(account.account_number)!==official))throw fail(409,'The official account is not active and verified.');
   if([request.account_number,p.requested_account_number,p.account_number].some(v=>norm(v)&&norm(v)!==official))throw fail(409,'The entered number differs from captured evidence. Refer the discrepancy for review.');
@@ -131,9 +137,19 @@ async function apply(conn,{scope,user,request,body,ip,userAgent,historyUrl}){
     await auditDecision(conn,user,request,'approve',comment,{status:request.status},{status:'applied',official_account_number:official});
     return 'applied';
   }
+  if(scope.name==='account'){
+    const clients=await provisionalClients(conn,request,p);
+    for(const client of clients){
+      let account=null;
+      if(number(client.account_id))[[account]]=await conn.execute('SELECT * FROM customer_accounts WHERE id=? FOR UPDATE',[client.account_id]);
+      else if(norm(client.account_number))[[account]]=await conn.execute('SELECT * FROM customer_accounts WHERE account_number_normalised=? FOR UPDATE',[norm(client.account_number)]);
+      await assertIndependent(conn,user,request,[client],account);
+    }
+  }
   let result=null;
   if(scope.name==='customer'){
     const client=await customerContext(conn,user,request);
+    if(body.approval_customer_revision!==customerRevision(client))throw fail(409,'Customer details changed. Reload the approval before deciding.');
     if(decision==='approve')result=await updateCustomer(conn,user,request,p,client);
   }
   const next=decision==='approve'?'applied':'rejected';
@@ -142,4 +158,4 @@ async function apply(conn,{scope,user,request,body,ip,userAgent,historyUrl}){
   await auditDecision(conn,user,request,decision,comment,{status:request.status,fields:result?.before||null},{status:next,fields:result?.after||null});
   return next;
 }
-module.exports={scopeOf,eligible,revision,token,tokenValid,apply};
+module.exports={scopeOf,eligible,revision,customerRevision,token,tokenValid,apply};

@@ -9,8 +9,11 @@ function reviewTokenValid(req){const a=req.body?.delegated_task_csrf,b=req.sessi
 async function canReviewTeam(req,res){return delegation.has(req,res,'tasks.review');}
 async function canDecideTask(req,res,conn,task,userId){
   if(management(req.session.user)||same(task.created_by,userId))return true;
-  if(same(task.assigned_to,userId)||task.type!=='task'||!reviewTokenValid(req))return false;
-  return delegation.inTransaction(req,res,conn,'tasks.review');
+  if(same(task.assigned_to,userId)||task.type!=='task'||!reviewTokenValid(req)||String(task.title||'').trim().toLowerCase()===String(LEGACY_TITLE).toLowerCase())return false;
+  if(!await delegation.inTransaction(req,res,conn,'tasks.review'))return false;
+  const ids=[...new Set([Number(task.assigned_to),Number(task.created_by)])];
+  const [people]=await conn.execute('SELECT id,role,is_active,deleted_at FROM staff_users WHERE id IN ('+ids.map(()=>'?').join(',')+') ORDER BY id FOR UPDATE',ids);
+  return people.length===ids.length&&people.every(p=>Number(p.is_active)===1&&p.deleted_at==null&&p.role!=='owner');
 }
 const { decorateLegacyClaimTasks, LEGACY_TITLE, extractLegacyClaimRequestId } = require('../services/legacy-client-claim-decision');
 const { taskAttachments, getTaskAttachmentDownload } = require('../services/work-dispatch');
@@ -100,7 +103,7 @@ async function resolveActions(taskId,recipientId) {
 
 async function getTask(taskId) {
   const [[row]] = await db.execute(`SELECT t.*,ass.full_name assigned_name,ass.email assigned_email,
-    creator.full_name created_by_name,ass.role assigned_role,ass.is_active assigned_active,ass.deleted_at assigned_deleted,creator.role creator_role,cl.client_name related_client_name,
+    creator.full_name created_by_name,ass.role assigned_role,ass.is_active assigned_active,ass.deleted_at assigned_deleted,creator.role creator_role,creator.is_active creator_active,creator.deleted_at creator_deleted,cl.client_name related_client_name,
     fa.customer_name related_fixed_name,fa.account_number related_fixed_account,
     COALESCE(w.workflow_state,CASE WHEN t.status='completed' THEN 'accepted' ELSE 'active' END) workflow_state,
     w.my_priority_date,w.completed_by workflow_completed_by,w.completed_at workflow_completed_at,
@@ -123,7 +126,7 @@ function stateLabel(task) {
   return String(task.status || 'active').replaceAll('_',' ');
 }
 
-async function counts(userId,isManager) {
+async function counts(userId,isManager,baseline) {
   const active = `(t.status IN ${ACTIVE} OR (t.status='completed' AND w.workflow_state='awaiting_sender_ack'))`;
   const [[row]] = await db.execute(`SELECT
     SUM(CASE WHEN t.assigned_to=:userId AND ${active} THEN 1 ELSE 0 END) active_count,
@@ -133,8 +136,8 @@ async function counts(userId,isManager) {
     SUM(CASE WHEN t.created_by=:userId AND t.status='completed' AND w.workflow_state='awaiting_sender_ack' THEN 1 ELSE 0 END) approval_count,
     SUM(CASE WHEN t.created_by=:userId AND ${active} THEN 1 ELSE 0 END) sent_count,
     SUM(CASE WHEN (t.assigned_to=:userId OR t.created_by=:userId) AND (t.status='cancelled' OR (t.status='completed' AND (w.workflow_state IS NULL OR w.workflow_state='accepted'))) THEN 1 ELSE 0 END) archive_count,
-    SUM(CASE WHEN ${active} THEN 1 ELSE 0 END) all_count
-    FROM staff_tasks t LEFT JOIN staff_task_workflow w ON w.task_id=t.id`, { userId });
+    SUM(CASE WHEN ${active}${baseline?'':" AND t.type='task' AND ass.role<>'owner' AND creator.role<>'owner' AND ass.is_active=1 AND creator.is_active=1 AND ass.deleted_at IS NULL AND creator.deleted_at IS NULL AND t.title<>:legacyTitle"} THEN 1 ELSE 0 END) all_count
+    FROM staff_tasks t LEFT JOIN staff_task_workflow w ON w.task_id=t.id LEFT JOIN staff_users ass ON ass.id=t.assigned_to LEFT JOIN staff_users creator ON creator.id=t.created_by`, { userId,legacyTitle:LEGACY_TITLE });
   const [[notice]] = await db.execute(`SELECT COUNT(*) total FROM staff_task_notifications
     WHERE recipient_staff_id=:userId AND resolved_at IS NULL AND (is_read=0 OR action_required=1)`, { userId });
   return {
@@ -184,7 +187,7 @@ router.get('/tasks',requireAuth,async(req,res,next)=>{
     const q=text(req.query.q,200),type=['task','notification'].includes(String(req.query.type||''))?String(req.query.type):'',
       priority=['normal','high','urgent'].includes(String(req.query.priority||''))?String(req.query.priority):'',
       staffFilter=(isManager||view==='coordinate')?idOf(req.query.staff_id):null;
-    const tabCounts=await counts(userId,isManager);
+    const tabCounts=await counts(userId,isManager,management(req.session.user));
 
     if(view==='notifications'){
       const [notifications]=await db.execute(`SELECT n.*,t.title,t.type,t.priority,t.status,ass.full_name assigned_name,
@@ -206,7 +209,7 @@ router.get('/tasks',requireAuth,async(req,res,next)=>{
     if(view==='approval')where.push(`t.created_by=:userId AND t.status='completed' AND w.workflow_state='awaiting_sender_ack'`);
     if(view==='sent')where.push(`t.created_by=:userId AND ${active}`);
     if(view==='archive')where.push(`(t.assigned_to=:userId OR t.created_by=:userId) AND (t.status='cancelled' OR (t.status='completed' AND (w.workflow_state IS NULL OR w.workflow_state='accepted')))`);
-    if(view==='all'){where.push(active);if(!management(req.session.user))where.push("t.type='task'");}
+    if(view==='all'){where.push(active);if(!management(req.session.user)){where.push("t.type='task' AND ass.role<>'owner' AND creator.role<>'owner' AND ass.is_active=1 AND creator.is_active=1 AND ass.deleted_at IS NULL AND creator.deleted_at IS NULL AND t.title<>:legacyTitle");params.legacyTitle=LEGACY_TITLE;}}
     if(view==='coordinate'){where.push(ordinaryTaskSql);params.legacyTitle=LEGACY_TITLE;}
     if(staffFilter){params.staffFilter=staffFilter;where.push('(t.assigned_to=:staffFilter OR t.created_by=:staffFilter)')}
     if(q)where.push('(t.title LIKE :q OR t.message LIKE :q OR ass.full_name LIKE :q OR creator.full_name LIKE :q OR cl.client_name LIKE :q OR fa.customer_name LIKE :q OR fa.account_number LIKE :q)');
@@ -399,7 +402,7 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
   try{
     await ensureSchema();let task=await getTask(taskId);if(!task)return res.status(404).render('error',{title:'Not found',message:'Task or message could not be found.'});
     const userId=Number(req.session.user.id),isManager=management(req.session.user),assignee=same(task.assigned_to,userId),creator=same(task.created_by,userId);
-    const teamReview=!isManager&&!assignee&&!creator&&task.type==='task'&&await canReviewTeam(req,res);
+    const teamReview=!isManager&&!assignee&&!creator&&task.type==='task'&&Number(task.assigned_active)===1&&Number(task.creator_active)===1&&task.assigned_deleted==null&&task.creator_deleted==null&&task.assigned_role!=='owner'&&task.creator_role!=='owner'&&String(task.title||'').trim().toLowerCase()!==String(LEGACY_TITLE).toLowerCase()&&!extractLegacyClaimRequestId(task)&&await canReviewTeam(req,res);
     const canCoordinate=delegation.enabled(res)&&await delegation.has(req,res,coordinateCap,{log:false})&&await isOrdinaryCoordination(db,task,userId);
     const coordinationOnly=!isManager&&!assignee&&!creator&&canCoordinate&&!teamReview;
     if(!isManager&&!assignee&&!creator&&!teamReview&&!coordinationOnly)return res.status(403).render('error',{title:'Access denied',message:'This item was not sent by you or assigned to you.'});

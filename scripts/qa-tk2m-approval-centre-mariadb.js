@@ -370,7 +370,7 @@ async function run(){
     await setKeys(manager,[managerKey]);await managerSave(reviewer,['approvals.customer']);
     let customerQueue=await qScope('customer','customer_changes');
     assert.deepEqual(customerQueue.locals.items.map(i=>i.id),[ordinary]);
-    const makeDecision=(item,extra={})=>({approval_scope:item.approvalScope,approval_revision:item.approvalRevision,delegated_approval_csrf:token,confirm_approval:'yes',decision:'approve',comment:'Verified independent source evidence',...extra});
+    const makeDecision=(item,extra={})=>({approval_scope:item.approvalScope,approval_revision:item.approvalRevision,approval_customer_revision:item.customerRevision,delegated_approval_csrf:token,confirm_approval:'yes',decision:'approve',comment:'Verified independent source evidence',...extra});
     const cItem=customerQueue.locals.items[0],cBody=makeDecision(cItem);
     assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:{...cBody,delegated_approval_csrf:'bad'}})).status,403);
     assert.equal((await invoke(scopedDecision,{id:protectedRequest,user:reviewer,body:cBody})).status,403);
@@ -380,6 +380,10 @@ async function run(){
     assert.equal(await status(ordinary),'pending_manager');assert.equal((await fixture.execute('SELECT email FROM clients WHERE id=3'))[0][0].email,null);
     await fixture.execute("UPDATE data_change_requests SET reason='Revised synthetic evidence' WHERE id=?",[ordinary]);
     assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:cBody})).status,409);
+    customerQueue=await qScope('customer','customer_changes');
+    const staleCustomer=makeDecision(customerQueue.locals.items[0]);
+    await fixture.execute("UPDATE clients SET city_town='Changed while reviewing' WHERE id=3");
+    assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:staleCustomer})).status,409);
     customerQueue=await qScope('customer','customer_changes');
     assert.equal((await invoke(scopedDecision,{id:ordinary,user:reviewer,body:makeDecision(customerQueue.locals.items[0])})).status,200);
     assert.equal(await status(ordinary),'applied');assert.equal((await fixture.execute('SELECT email FROM clients WHERE id=3'))[0][0].email,'updated@example.invalid');
@@ -436,6 +440,13 @@ async function run(){
     const reviewedTask=await createTask('Synthetic delegated team review');
     const sentBack=await createTask('Synthetic delegated return');
     await setKeys(reviewer,['tasks.review']);await setKeys(staff,['tasks.review']);
+    const ownerTask=await createTask('Synthetic protected owner task');
+    await fixture.execute('UPDATE staff_tasks SET created_by=1 WHERE id=?',[ownerTask]);
+    const taskQueue=await qScope('tasks','tasks');
+    assert.equal(taskQueue.status,200);
+    assert.ok(taskQueue.locals.items.some(x=>x.id===reviewedTask));
+    assert.ok(!taskQueue.locals.items.some(x=>x.id===ownerTask));
+    assert.equal((await invoke(accept,{id:ownerTask,user:reviewer,body:{delegated_task_csrf:token}})).status,403);
     assert.equal((await invoke(accept,{id:reviewedTask,user:reviewer})).status,403);
     assert.equal((await invoke(accept,{id:reviewedTask,user:staff,body:{delegated_task_csrf:token}})).status,403);
     assert.equal((await invoke(accept,{id:reviewedTask,user:reviewer,body:{delegated_task_csrf:token}})).status,302);
@@ -443,6 +454,7 @@ async function run(){
     assert.equal((await invoke(sendBack,{id:sentBack,user:reviewer,body:{delegated_task_csrf:token,reason:'Synthetic correction'}})).status,302);
     const withdrawnTask=await createTask('Synthetic withdrawn review');
     await setKeys(reviewer,[]);await setKeys(staff,[]);
+    assert.equal((await qScope('tasks','tasks')).status,403);
     assert.equal((await invoke(accept,{id:withdrawnTask,user:reviewer,body:{delegated_task_csrf:token}})).status,403);
     assert.equal((await state(withdrawnTask)).workflow_state,'awaiting_sender_ack');
     console.log('TK2M_DELEGATED_TASK_REVIEW_REAL_MARIADB_PASS');
