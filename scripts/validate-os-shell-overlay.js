@@ -211,3 +211,38 @@ for (const [template,kind] of [['customer-360','customer'],['fixed-account-360',
 assert.match(client,/taskbarDetail: short/);
 assert.match(read('public/js/tk2m-staff-photo-fallback.js'),/naturalWidth === 0/);
 console.log('TK2M_REPORT_STAFF_CANONICAL_ROUTE_PASS');
+
+for(const [route,title] of [['/backoffice/daily-reminders','Daily Reminders'],['/backoffice/reports/new-contacts','New Walk-in Contacts'],['/office-intelligence','Office Intelligence']]){
+ assert.equal(canonical(route).title,title);
+ assert.equal(canonical(route+'?panel=1').id,canonical(route+'?range=last_7_days&panel=1').id);
+ assert.equal(new URL(canonical(route+'?range=last_7_days&panel=1').url).searchParams.get('range'),'last_7_days');
+}
+for(const route of ['/backoffice/daily-reminders','/backoffice/reports/new-contacts']){
+ assert.equal(entryTarget(route+'?panel=1&from=2026-12-10'),route+'?from=2026-12-10');
+ assert.equal(entryFixture({url:route}).redirect.location,'/workspace?open='+encodeURIComponent(route));
+ assert.equal(entryFixture({url:route,method:'POST'}).next,1);
+}
+// Office Intelligence intentionally retains its separately installable PWA URL.
+assert.equal(entryTarget('/office-intelligence'),null);
+assert.match(read('public/js/tk2m-staff-priorities.js'),/Talk2MeOS\.openRoute\(url,'Daily Reminders','!'\)/);
+assert.doesNotMatch(read('public/js/tk2m-staff-priorities.js'),/id:'owner-daily-reminders'/);
+assert.match(read('views/backoffice-home.ejs'),/href="<%= basePath %>\/backoffice\/reports\/new-contacts" aria-label="New Walk-in Contacts"/);
+console.log('TK2M_REMINDER_AND_REPORT_CANONICAL_ROUTE_PASS');
+
+const {panelModeFor}=require('../src/middleware/tk2m-os-entry');
+function panelFixture({panel,method='GET',live=true,user={role:'owner'},dest='iframe',site='same-origin',accept='text/html'}={}){
+ const req={method,query:{panel},session:{user},get:k=>({'sec-fetch-dest':dest,'sec-fetch-site':site,accept})[k]};
+ return panelModeFor(req,live);
+}
+assert.equal(panelFixture({method:'POST'}),true);
+assert.equal(panelFixture({method:'GET'}),true);
+assert.equal(panelFixture({dest:'document'}),false);
+assert.equal(panelFixture({dest:'empty',accept:'application/json'}),false);
+assert.equal(panelFixture({site:'cross-site'}),false);
+assert.equal(panelFixture({user:null}),false);
+assert.equal(panelFixture({live:false}),false);
+assert.equal(panelFixture({panel:'1',live:false}),true);
+assert.match(read('server.js'),/panelModeFor\(req, CRM_LIVE_MODE\)/);
+assert.match(read('public/js/os-v6-alpha21-17.js'),/if \(config\.isLive\) return;\s*const frame = event\.target/);
+assert.match(read('views/tk2m-merge-planner.ejs'),/window\.parent\.Talk2MeOS\?\.returnToWorkspace/);
+console.log('TK2M_LIVE_IFRAME_PRESENTATION_WITHOUT_POST_REPLAY_PASS');

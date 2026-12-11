@@ -12,13 +12,13 @@
   <header class="review-header">
     <div class="review-brand">
       <img src="<%= basePath %>/public/images/talk2me-logo.png" alt="Talk2Me">
-      <div><strong>Selective Merge Planner</strong><small>TK2M private test CRM · No records are merged here</small></div>
+      <div><strong>Selective Merge Planner</strong><small>TK2M CRM · No records are merged here</small></div>
     </div>
     <nav class="review-nav" aria-label="Review navigation">
       <a href="<%= basePath %>/data-review/case/<%= caseId %>">Back to case</a>
       <a href="<%= basePath %>/data-review">Review queue</a>
       <a href="<%= basePath %>/data-review/history">Decision history</a>
-      <a href="<%= basePath %>/workspace">My Day</a>
+      <a href="<%= basePath %>/workspace" data-tk2m-workspace-home>My Day</a>
     </nav>
   </header>
   <main class="review-main merge-planner">
@@ -261,9 +261,19 @@
     </section>
     <% } %>
     <footer class="review-footer">
-      <strong>Friday refresh safeguard:</strong> Submitted and approved merge plans are retained in separate review tables.
+      <strong>Data refresh safeguard:</strong> Submitted and approved merge plans are retained in separate review tables.
       Plans with changed customer or line data are flagged as stale. No automated merge execution is enabled.
     </footer>
   </main>
   <script defer src="<%= basePath %>/public/js/tk2m-merge-planner.js?v=<%= encodeURIComponent(assetVersion||'1') %>"></script>
+<script>
+  // Standalone review pages retain normal links. Inside the OS, return to the
+  // original workspace without nesting a second shell or losing open reviews.
+  document.querySelector('[data-tk2m-workspace-home]')?.addEventListener('click', event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || window.parent === window) return;
+    try {
+      if (window.parent.Talk2MeOS?.returnToWorkspace?.(event.currentTarget.href)) event.preventDefault();
+    } catch (_) { /* Standalone or unrelated embedding: retain normal navigation. */ }
+  });
+</script>
 </body></html>

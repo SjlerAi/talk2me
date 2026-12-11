@@ -83,6 +83,11 @@
   });
 
   document.addEventListener('load', event => {
+    // Live responses are already rendered in the authenticated iframe by the
+    // server. Replacing an iframe location here would turn a POST preview or
+    // validation response into a GET, losing the result and possibly the draft.
+    // Retain the historical UAT behavior only outside the live environment.
+    if (config.isLive) return;
     const frame = event.target;
     if (!(frame instanceof HTMLIFrameElement)) return;
     if (!frame.closest('.t2m-os-window-body')) return;

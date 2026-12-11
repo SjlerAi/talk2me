@@ -192,7 +192,7 @@ app.use((req, res, next) => {
   res.locals.appVersion = packageInfo.version || process.env.APP_VERSION || 'dev';
   res.locals.assetVersion = assetVersionForRelease();
   res.locals.appBuild = process.env.APP_BUILD || '2026-07-13';
-  res.locals.panelMode = String(req.query.panel || '') === '1';
+  res.locals.panelMode = require('./src/middleware/tk2m-os-entry').panelModeFor(req, CRM_LIVE_MODE);
   res.locals.voipUrlTemplate = process.env.VOIP_URL_TEMPLATE || '';
   res.locals.unreadTaskCount = 0;
   res.locals.isUat = UAT_MODE;
