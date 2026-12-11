@@ -85,6 +85,21 @@ JS
 read -r action branch sha request expected_previous route <<< "$parsed"
 [[ "$(git -C "$CONTROL" remote get-url --all origin)" == "$CONTROL_ORIGIN" ]] || fail "unexpected control origin"
 [[ "$(timeout -k 5s 30s git -C "$CONTROL" ls-remote "$CONTROL_ORIGIN" "$CONTROL_REF" | cut -f1)" == "$head" ]] || fail "release control changed during approval read"
+# Optional reporting capability: no release authority, no new trigger.
+# Missing/unavailable reporting must not change the existing transaction.
+publish_receipt(){
+  local helper="$STATE/tk2m-release-receipt-v1.js"
+  [[ -f "$helper" && ! -L "$helper" && "$(realpath "$helper")" == "$helper" &&
+     "$(stat -c '%u:%a:%h' "$helper")" == "$(id -u):700:1" &&
+     "$(git -C "$CONTROL" hash-object --no-filters "$helper")" == "ffd66abfe92123b50061976c43c07b8cf2ba264c" ]] || {
+    printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2; return 0; }
+  timeout -k 2s 35s node "$helper" "$@" >/dev/null 2>&1 ||
+    printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2
+  return 0
+}
+# Invalidate previous current-status projection when the control enters DEPLOY.
+# Reports are observational, not a new gate or an activation mechanism.
+if [[ "$action" != hold ]]; then publish_receipt invalidate; fi
 if [[ "$invocation" == manual ]]; then
   [[ "$action" == deploy && "$route" == manual && "$manual_request" == "$request" ]] || fail "manual approval or request differs"
 elif [[ "$action" == deploy && "$route" == manual ]]; then
@@ -95,6 +110,7 @@ if [[ "$action" == hold ]]; then
   # Explicitly distinguish a validated current HOLD from a busy/no-op.
   # This receipt confirms control acknowledgement, not hosted release proof.
   printf 'TK2M_PRODUCTION_HOLD_ACK control=%s request=%s\n' "$head" "$request"
+  publish_receipt hold "$head" "$request" "$sha" "$branch"
   exit 0
 fi
 
