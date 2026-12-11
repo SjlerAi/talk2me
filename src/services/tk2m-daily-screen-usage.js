@@ -154,6 +154,7 @@ const VIEW_CATALOG=Object.freeze({
  "contact-list-builder": "contact-lists",
  "customer-360": "customer-360",
  "customer-details": "customer-edit",
+ "tk2m-customer-edit": "customer-edit",
  "customer-account-details": "customer-account-details",
  "customer-note-add": "customer-note",
  "dashboard": "workspace",
