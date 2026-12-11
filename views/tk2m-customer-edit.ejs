@@ -45,7 +45,7 @@
 
 <% if (continuation) { %><div class="account-required-notice"><strong>Unique account number required</strong><p>Save the verified account number to continue to Add <%= continuation==='mobile'?'Mobile Line':'Fixed Service' %>.</p></div><% } %>
 <div class="card form-card">
-<form method="post" action="<%= basePath %>/customers/<%= client.id %>/details">
+<form method="post" action="<%= basePath %>/customers/<%= client.id %>/details" data-tk2m-customer-edit data-uncommitted="<%= duplicates.length?'1':'0' %>">
   <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
   <input type="hidden" name="customer_edit_csrf" value="<%= customerEditCsrf %>">
   <input type="hidden" name="customer_edit_revision" value="<%= customerEditRevision %>">
@@ -53,52 +53,52 @@
   <% if (typeof delegatedAccountDetails!=='undefined' && delegatedAccountDetails) { %><input type="hidden" name="account_details_csrf" value="<%= accountDetailsCsrf %>"><input type="hidden" name="account_details_revision" value="<%= accountDetailsRevision %>"><p class="field-help">Additional account-details responsibility. Existing linked accounts cannot be cleared, merged or reassigned here.</p><% } %>
   <% if (duplicates && duplicates.length) { %><label class="warning-box"><input type="checkbox" name="confirm_duplicate" value="<%= duplicateSeal %>"> I reviewed the possible duplicate and confirm this edit to the existing record. No merge will occur.</label><% } %>
   <div class="form-grid">
-    <div><label>Display / customer name</label><input name="client_name" required value="<%= client.client_name || '' %>"></div>
-    <div><label>Customer type</label><select name="customer_type"><% [...new Set([client.customer_type??'','unknown','individual','business'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.customer_type??'')===v?'selected':'' %>><%= v %></option><% }) %></select></div>
-    <div><label>First name</label><input name="first_name" value="<%= client.first_name || '' %>"></div>
-    <div><label>Surname</label><input name="surname" value="<%= client.surname || '' %>"></div>
-    <div class="full"><label>Company name</label><input name="company_name" value="<%= client.company_name || '' %>"></div>
-    <div><label>Cell number</label><input name="cell_number" value="<%= client.cell_number || '' %>"></div>
-    <div><label>Alternative number</label><input name="alt_number" value="<%= client.alt_number || '' %>"></div>
-    <div><label>Email</label><input type="email" name="email" value="<%= client.email || '' %>"></div>
-    <div><label>Town</label><input name="city_town" value="<%= client.city_town || '' %>"></div>
-    <div><label>ID number</label><input name="id_number" value="<%= client.id_number || '' %>"></div>
-    <div><label>Birthday</label><input type="date" name="birthday" value="<%= dateInput(client.birthday) %>"><small class="field-help">If blank, Talk2Me can derive it from a valid South African ID number.</small></div>
-    <div><label>Package</label><input name="package_name" value="<%= client.package_name || '' %>"></div>
-    <div><label>Handset</label><input name="handset" value="<%= client.handset || '' %>"></div>
-    <div><label>Monthly invoice amount</label><input type="number" step="0.01" name="monthly_invoice_amount" value="<%= client.monthly_invoice_amount ?? '' %>"></div>
-    <div><label>Previous upgrade date</label><input type="date" name="previous_upgrade_date" value="<%= dateInput(client.previous_upgrade_date) %>"></div>
-    <div><label>Contract term</label><select name="contract_term_months"><% if(![24,36].includes(Number(client.contract_term_months))){ %><option value="<%= client.contract_term_months??'' %>" selected>Existing: <%= client.contract_term_months??'Not recorded' %></option><% } %><option value="24" <%= Number(client.contract_term_months)===24?'selected':'' %>>24 months</option><option value="36" <%= Number(client.contract_term_months)===36?'selected':'' %>>36 months</option></select></div>
-    <div><label>Next upgrade date (recorded)</label><input type="date" readonly value="<%= dateInput(client.next_upgrade_date) %>"><small class="field-help">Recalculated only if the previous upgrade date or contract term changes.</small></div>
-    <div><label>Cancellation date</label><input type="date" name="cancellation_date" value="<%= dateInput(client.cancellation_date) %>"></div>
+    <div><label for="edit-client_name">Display / customer name</label><input id="edit-client_name" name="client_name" required value="<%= client.client_name || '' %>"></div>
+    <div><label for="edit-customer_type">Customer type</label><select id="edit-customer_type" name="customer_type"><% [...new Set([client.customer_type??'','unknown','individual','business'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.customer_type??'')===v?'selected':'' %>><%= v||'Not recorded' %></option><% }) %></select></div>
+    <div><label for="edit-first_name">First name</label><input id="edit-first_name" name="first_name" value="<%= client.first_name || '' %>"></div>
+    <div><label for="edit-surname">Surname</label><input id="edit-surname" name="surname" value="<%= client.surname || '' %>"></div>
+    <div class="full"><label for="edit-company_name">Company name</label><input id="edit-company_name" name="company_name" value="<%= client.company_name || '' %>"></div>
+    <div><label for="edit-cell_number">Cell number</label><input id="edit-cell_number" name="cell_number" value="<%= client.cell_number || '' %>"></div>
+    <div><label for="edit-alt_number">Alternative number</label><input id="edit-alt_number" name="alt_number" value="<%= client.alt_number || '' %>"></div>
+    <div><label for="edit-email">Email</label><input id="edit-email" type="email" name="email" value="<%= client.email || '' %>"></div>
+    <div><label for="edit-city_town">Town</label><input id="edit-city_town" name="city_town" value="<%= client.city_town || '' %>"></div>
+    <div><label for="edit-id_number">ID number</label><input id="edit-id_number" name="id_number" value="<%= client.id_number || '' %>"></div>
+    <div><label for="edit-birthday">Birthday</label><input id="edit-birthday" type="date" name="birthday" value="<%= dateInput(client.birthday) %>"><small class="field-help">If blank, Talk2Me can derive it from a valid South African ID number.</small></div>
+    <div><label for="edit-package_name">Package</label><input id="edit-package_name" name="package_name" value="<%= client.package_name || '' %>"></div>
+    <div><label for="edit-handset">Handset</label><input id="edit-handset" name="handset" value="<%= client.handset || '' %>"></div>
+    <div><label for="edit-monthly_invoice_amount">Monthly invoice amount</label><input id="edit-monthly_invoice_amount" type="number" step="0.01" name="monthly_invoice_amount" value="<%= client.monthly_invoice_amount ?? '' %>"></div>
+    <div><label for="edit-previous_upgrade_date">Previous upgrade date</label><input id="edit-previous_upgrade_date" type="date" name="previous_upgrade_date" value="<%= dateInput(client.previous_upgrade_date) %>"></div>
+    <div><label for="edit-contract_term_months">Contract term</label><select id="edit-contract_term_months" name="contract_term_months"><% if(![24,36].includes(Number(client.contract_term_months))){ %><option value="<%= client.contract_term_months??'' %>" selected>Existing: <%= client.contract_term_months??'Not recorded' %></option><% } %><option value="24" <%= Number(client.contract_term_months)===24?'selected':'' %>>24 months</option><option value="36" <%= Number(client.contract_term_months)===36?'selected':'' %>>36 months</option></select></div>
+    <div><label for="edit-next-upgrade-date">Next upgrade date (recorded)</label><input id="edit-next-upgrade-date" type="date" readonly value="<%= dateInput(client.next_upgrade_date) %>"><small class="field-help">Recalculated only if the previous upgrade date or contract term changes.</small></div>
+    <div><label for="edit-cancellation_date">Cancellation date</label><input id="edit-cancellation_date" type="date" name="cancellation_date" value="<%= dateInput(client.cancellation_date) %>"></div>
 
     <% if (isManagement || (typeof delegatedAccountDetails!=='undefined' && delegatedAccountDetails)) { %>
-      <div><label>Official account number</label><input name="account_number" value="<%= client.account_number || '' %>" <%= originalLinked?'readonly':'' %> <%= continuation?'required':'' %>><small class="field-help">Verified account field. Talk2Me customer #<%= client.id %> remains the permanent internal ID even while this is blank.</small></div>
-      <div><label>Lifecycle status</label><select name="lifecycle_status"><% [...new Set([client.lifecycle_status??'','prospect','client',...(editorRole==='manager'?[]:['inactive','lost'])])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lifecycle_status??'')===v?'selected':'' %>><%= v.replace('_',' ') %></option><% }) %></select></div>
-      <div><label>Line status</label><select name="line_status"><% [...new Set([client.line_status??'','unknown','active','inactive','cancelled','suspended'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.line_status??'')===v?'selected':'' %>><%= v %></option><% }) %></select></div>
+      <div><label for="edit-account_number">Official account number</label><input id="edit-account_number" name="account_number" value="<%= client.account_number || '' %>" <%= originalLinked?'readonly':'' %> <%= continuation?'required':'' %>><small class="field-help">Verified account field. Talk2Me customer #<%= client.id %> remains the permanent internal ID even while this is blank.</small></div>
+      <div><label for="edit-lifecycle_status">Lifecycle status</label><select id="edit-lifecycle_status" name="lifecycle_status"><% [...new Set([client.lifecycle_status??'','prospect','client',...(editorRole==='manager'?[]:['inactive','lost'])])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lifecycle_status??'')===v?'selected':'' %>><%= v?v.replace('_',' '):'Not recorded' %></option><% }) %></select></div>
+      <div><label for="edit-line_status">Line status</label><select id="edit-line_status" name="line_status"><% [...new Set([client.line_status??'','unknown','active','inactive','cancelled','suspended'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.line_status??'')===v?'selected':'' %>><%= v||'Not recorded' %></option><% }) %></select></div>
     <% } %>
 
     <% if(managementExtras){ %>
     <div class="full"><h2>Lead and account management</h2></div>
-    <div><label>Lead source</label><input name="lead_source" value="<%= client.lead_source??'' %>"></div>
-    <div><label>Lead status</label><select name="lead_status"><% [...new Set([client.lead_status??'','','new','contacted','qualified','converted','not_interested'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lead_status??'')===v?'selected':'' %>><%= v?v.replaceAll('_',' '):'Not recorded' %></option><% }) %></select></div>
-    <div><label>Authorised account contact</label><input name="main_contact_name" value="<%= client.main_contact_name??'' %>"></div>
-    <div><label>Authorised contact number</label><input name="main_contact_number" value="<%= client.main_contact_number??'' %>"></div>
-    <div><label>Account authority</label><select name="account_authority_status"><% [...new Set([client.account_authority_status??'','unknown','confirmed','not_authorised'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.account_authority_status??'')===v?'selected':'' %>><%= v?v.replaceAll('_',' '):'Not recorded' %></option><% }) %></select></div>
-    <div class="full"><label>Authority verification notes</label><textarea name="authority_notes" rows="3"><%= client.authority_notes??'' %></textarea>
-    <% if(authoritySiblingCount){ %><label><input type="checkbox" name="authority_scope" value="account" <%= authorityScope?'checked':'' %>> Apply changed authority fields to the <%= authoritySiblingCount %> other verified account line(s). Contract and ownership fields are not copied.</label><% } %></div>
-    <div><label>Assigned staff member</label>
+    <div><label for="edit-lead_source">Lead source</label><input id="edit-lead_source" name="lead_source" value="<%= client.lead_source??'' %>"></div>
+    <div><label for="edit-lead_status">Lead status</label><select id="edit-lead_status" name="lead_status"><% [...new Set([client.lead_status??'','','new','contacted','qualified','converted','not_interested'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lead_status??'')===v?'selected':'' %>><%= v?v.replaceAll('_',' '):'Not recorded' %></option><% }) %></select></div>
+    <div><label for="edit-main_contact_name">Authorised account contact</label><input id="edit-main_contact_name" name="main_contact_name" value="<%= client.main_contact_name??'' %>"></div>
+    <div><label for="edit-main_contact_number">Authorised contact number</label><input id="edit-main_contact_number" name="main_contact_number" value="<%= client.main_contact_number??'' %>"></div>
+    <div><label for="edit-account_authority_status">Account authority</label><select id="edit-account_authority_status" name="account_authority_status"><% [...new Set([client.account_authority_status??'','unknown','confirmed','not_authorised'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.account_authority_status??'')===v?'selected':'' %>><%= v?v.replaceAll('_',' '):'Not recorded' %></option><% }) %></select></div>
+    <div class="full"><label for="edit-authority_notes">Authority verification notes</label><textarea id="edit-authority_notes" name="authority_notes" rows="3"><%= client.authority_notes??'' %></textarea>
+    <% if(authoritySiblingCount){ %><label><input type="checkbox" name="authority_scope" value="account" <%= authorityScope?'checked':'' %>> Apply the displayed authority details to the <%= authoritySiblingCount %> other verified account line(s). Only authority information is copied; contracts, dates and ownership stay separate.</label><% } %></div>
+    <div><label for="edit-assigned_staff_id">Assigned staff member</label>
       <% if(originalLinked||assignmentConflict){ %><p>Use Account Assignments to resolve or change verified ownership.</p><a class="btn" href="<%= basePath %>/clients/assignment-centre?view=manage&amp;q=<%= encodeURIComponent(client.account_number||client.client_name) %>">Manage account ownership</a>
-      <% }else{ %><select name="assigned_staff_id"><option value="">Unassigned</option><% if(assignedStaffId&&!staff.some(s=>Number(s.id)===Number(assignedStaffId))){ %><option value="<%= assignedStaffId %>" selected>Existing assignment (not active)</option><% } %><% staff.forEach(s=>{ %><option value="<%= s.id %>" <%= Number(assignedStaffId)===Number(s.id)?'selected':'' %>><%= s.full_name %></option><% }) %></select><% } %>
+      <% }else{ %><select id="edit-assigned_staff_id" name="assigned_staff_id"><option value="">Unassigned</option><% if(assignedStaffId&&!staff.some(s=>Number(s.id)===Number(assignedStaffId))){ %><option value="<%= assignedStaffId %>" selected>Existing assignment (not active)</option><% } %><% staff.forEach(s=>{ %><option value="<%= s.id %>" <%= Number(assignedStaffId)===Number(s.id)?'selected':'' %>><%= s.full_name %></option><% }) %></select><% } %>
     </div>
     <div><label>Record status</label><p><strong><%= Number(client.is_active)===1?'Active':'Inactive' %></strong></p><small class="field-help">Use the protected archive or restore workflow to change record status.</small></div>
     <% } %>
-    <div class="full"><label>Internal customer notes</label><textarea name="notes" rows="5"><%= client.notes || '' %></textarea></div>
+    <div class="full"><label for="edit-notes">Internal customer notes</label><textarea id="edit-notes" name="notes" rows="5"><%= client.notes || '' %></textarea></div>
   </div>
 
   <div class="hero-actions">
     <button class="btn primary" type="submit"><%= continuation?'Save & Continue to Add '+(continuation==='mobile'?'Mobile Line':'Fixed Service'):'Save Customer Details' %></button>
-    <a class="btn" href="<%= basePath %>/customers/<%= client.id %>/360">Cancel</a>
+    <a class="btn" href="<%= basePath %>/customers/<%= client.id %>/360" data-panel-self data-tk2m-editor-cancel>Cancel</a>
   </div>
 </form>
 </div>
@@ -106,6 +106,15 @@
 <% if(!duplicates.length && !continuation && Number(client.is_active)===1 && editorRole==='owner'){ %><section class="panel protected-action"><h2>Owner Protected Action</h2><p>Archiving removes this record from active work but preserves linked inquiries and the audit trail.</p><form method="post" action="<%= basePath %>/backoffice/clients/<%= client.id %>/delete"><label>Reason<textarea name="delete_reason" required></textarea></label><label>Confirm owner password<input type="password" name="owner_password" required></label><button class="btn danger" type="submit" onclick="return confirm('Archive this client line? This action will be audited.')">Archive Client Line</button></form></section><% } %>
 <script>
 (() => {
+  const editForm=document.querySelector('[data-tk2m-customer-edit]');
+  const initial=editForm?new URLSearchParams(new FormData(editForm)).toString():'';
+  const hasDraft=()=>editForm&&(editForm.dataset.uncommitted==='1'||new URLSearchParams(new FormData(editForm)).toString()!==initial);
+  const cancel=document.querySelector('[data-tk2m-editor-cancel]');
+  cancel?.addEventListener('click',event=>{
+    if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    if(hasDraft()&&!window.confirm('Discard unsaved changes to this customer?')){event.preventDefault();return;}
+    try{if(window.parent!==window&&window.parent.Talk2MeOS?.cancelCustomerDetails?.(window,cancel.href))event.preventDefault();}catch(_){}
+  });
   const idInput = document.querySelector('input[name="id_number"]');
   const birthdayInput = document.querySelector('input[name="birthday"]');
   if (!idInput || !birthdayInput) return;
