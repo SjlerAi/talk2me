@@ -116,7 +116,9 @@ async function run(){
    });
    try{
     await page.goto('https://crm.tk2m.co.za/qa-action-brief');await page.locator('#tk2m-communications-brief').waitFor({state:'visible'});
-    await page.getByRole('heading',{name:'TODAY’S WORK & OUTSTANDING INSTRUCTIONS'}).waitFor();
+    const heading=page.locator('#tk2m-brief-heading');await heading.waitFor({state:'visible'});
+    assert.equal(await heading.innerText(),'TODAY’S WORK & OUTSTANDING INSTRUCTIONS','Exact visible red reminder heading');
+    console.log('TK2M_ACTION_BRIEF_VISIBLE_HEADING',role,await heading.innerText());
     assert.equal(await page.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(186, 28, 43)');
     const bounds=await page.locator('.tk2m-brief-card').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width+1);
     if(role==='owner'){
@@ -125,6 +127,8 @@ async function run(){
     }else{
      await page.getByText('Late-night instruction',{exact:true}).first().waitFor();assert.equal(await page.getByText('Staff accountability — select a staff member').count(),0);assert.equal(await page.getByText('Staff B private instruction',{exact:true}).count(),0);
     }
+    fs.mkdirSync(path.join(process.cwd(),'qa-upgrade-browser-evidence'),{recursive:true});
+    await page.screenshot({path:path.join(process.cwd(),'qa-upgrade-browser-evidence','staff-action-brief-'+role+'-'+width+'.png'),fullPage:false});
     await page.getByRole('button',{name:'Received — continue'}).click();await page.locator('#tk2m-communications-brief').waitFor({state:'hidden'});
     assert.deepEqual(errors,[]);
    }finally{await context.close();}
