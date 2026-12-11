@@ -8,6 +8,15 @@
  let recipients=null,sending=false,briefOpen=null,briefBusy=false,briefPolling=false;
  const userId=Number(cfg.user?.id||0);
  if(!userId)return;
+ // A tab keeps its receipt identity across reloads. Independent browsers
+ // and machines retain their own receipt identity.
+ const storageKey='tk2m-owner-reminder-client:'+userId;
+ let reminderClient=null;
+ try{reminderClient=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch(_){}
+ if(!reminderClient||!reminderClient.id||!Number.isSafeInteger(reminderClient.since)){
+  reminderClient={id:crypto.randomUUID(),since:Math.floor(Date.now()/1000)};
+  try{sessionStorage.setItem(storageKey,JSON.stringify(reminderClient));}catch(_){}
+ }
  const el=(tag,cls,text)=>{
    const node=document.createElement(tag);
    if(cls)node.className=cls;
@@ -269,8 +278,9 @@
  const morningOrAfternoon=()=>briefOpen;
  function showBrief(kind,data){
    briefOpen=kind;
-   const morning=kind==='morning';
-   brief.querySelector('[data-tk2m-brief-time]').textContent=morning?'DAILY START-UP REVIEW':kind==='early_afternoon'?'16:30 DAILY FOLLOW-UP — REQUESTED EARLY':'16:30 DAILY FOLLOW-UP';
+   const morning=kind==='morning'||kind==='manual_morning';
+   const manual=kind.startsWith('manual_')?{...data.manualReminder,clientId:reminderClient.id}:null;
+   brief.querySelector('[data-tk2m-brief-time]').textContent=manual?(morning?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP')+' — OWNER REQUESTED':morning?'DAILY START-UP REVIEW':kind==='early_afternoon'?'16:30 DAILY FOLLOW-UP — REQUESTED EARLY':'16:30 DAILY FOLLOW-UP';
    brief.querySelector('#tk2m-brief-heading').textContent=morning?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY';
    brief.querySelector('[data-tk2m-brief-intro]').textContent=morning
     ?'Review work carried over, work due today and allocated upgrades, including instructions sent overnight.'
@@ -288,7 +298,7 @@
    const setCloseLabel=s=>{close.textContent=!morning&&s&&!s.submitted?'Dismiss without submitting':'Received — continue';};
    setCloseLabel(planning);
    if(planning){
-     briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel)||null;
+     briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel,manual)||null;
      if(!briefPriorityObserver)priorityHost.append(el('p','tk2m-prio-error','Priority review is unavailable. Refresh the CRM before continuing.'));
    }
    renderActionBrief(data);
@@ -348,19 +358,35 @@
    try{
      if(briefHasPriorities){
        if(!briefPriorityObserver||!await briefPriorityObserver.close(where))throw Error('Review observation unavailable. Focus the CRM and try again.');
-     }else await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
+     }else if(kind.startsWith('manual_'))throw Error('Priority review is unavailable. Refresh the CRM.');
+     else await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
      briefOpen=null;brief.hidden=true;briefPriorityObserver?.dispose();briefPriorityObserver=null;briefHasPriorities=false;document.body.classList.remove('tk2m-brief-active');
      if(where!=='dismiss'){
-       window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'?'outstanding':'today'});
+       window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'||kind==='manual_morning'?'outstanding':'today'});
      }
    }catch(e){errorEl.textContent='Could not record the review: '+e.message;errorEl.hidden=false;}
    finally{
      briefBusy=false;brief.querySelectorAll('button').forEach(b=>b.disabled=false);
+     if(!briefOpen)void pollOwnerReminder().then(pollBrief);
    }
  }
  brief.addEventListener('scroll',event=>{if(briefPriorityObserver&&event.target?.scrollTop>0)void briefPriorityObserver.record('list_scrolled');},true);
  brief.querySelectorAll('[data-tk2m-brief-open]').forEach(btn=>
    btn.addEventListener('click',()=>acknowledgeBrief(btn.dataset.tk2mBriefOpen)));
+ async function pollOwnerReminder(){
+   if(briefPolling||briefBusy||briefOpen)return;
+   briefPolling=true;
+   try{
+    const query=new URLSearchParams({clientId:reminderClient.id,clientSince:String(reminderClient.since)});
+    const result=await api('/api/tk2m/priorities/owner-reminders/pending?'+query);
+    if(!result.reminder||briefOpen)return;
+    const args=new URLSearchParams({reminderId:String(result.reminder.id),clientId:reminderClient.id});
+    const data=await api('/api/tk2m/communications/brief?'+args);
+    if(data.manualReminder?.id!==result.reminder.id||data.manualReminder?.kind!==result.reminder.kind)throw Error('Reminder identity differs');
+    if(!briefOpen)showBrief('manual_'+result.reminder.kind,data);
+   }catch(e){console.error('Talk2Me owner reminder check:',e.message);}
+   finally{briefPolling=false;}
+ }
  async function pollBrief(){
    if(briefPolling||briefBusy||briefOpen)return;
    briefPolling=true;
@@ -393,9 +419,13 @@
      else if(!event.shiftKey&&i===controls.length-1){event.preventDefault();controls[0].focus();}
    }
  },true);
- window.Talk2MeCommunications={open:openQuick,refreshBrief:pollBrief};
- pollBrief();
+ const refreshBrief=()=>pollOwnerReminder().then(pollBrief);
+ window.Talk2MeCommunications={open:openQuick,refreshBrief};
+ void refreshBrief();
+ window.setInterval(pollOwnerReminder,10000);
  window.setInterval(pollBrief,30000);
- document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollBrief();});
- window.addEventListener('pageshow',pollBrief);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshBrief();});
+ window.addEventListener('pageshow',refreshBrief);
+ window.addEventListener('focus',refreshBrief);
+ window.addEventListener('online',refreshBrief);
 })();
