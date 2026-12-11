@@ -319,12 +319,15 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         check("SELECT COUNT(*) FROM tk2m_staff_delegations;",b"0\n")]
     first_doc["migrations"][0]["preserve"] = preserve
     actual_plan = ROOT / "migrations" / "plan.json"
+    committed_doc = None
     if actual_plan.exists():
         # Rehearse the committed release plan, not a similar synthetic contract.
-        first_doc = json.loads(actual_plan.read_bytes())
+        committed_doc = json.loads(actual_plan.read_bytes())
+        assert json.dumps(committed_doc, sort_keys=True).encode() == actual_plan.read_bytes()
+        first_doc = copy.deepcopy(committed_doc)
+        first_doc["migrations"] = first_doc["migrations"][:1]
         preserve = first_doc["migrations"][0]["preserve"]
         assert (ROOT / "migrations" / first_file).read_bytes() == fixtures.FIRST
-        assert json.dumps(first_doc, sort_keys=True).encode() == actual_plan.read_bytes()
         print("TK2M_EXACT_COMMITTED_041_PLAN_REHEARSAL", flush=True)
     first_raw = json.dumps(first_doc, sort_keys=True).encode()
     first_sha = plan.digest(first_raw)
@@ -368,6 +371,28 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     assert db(grant_query, SOURCE) == grant_before
     empty()
     print("PASS actual recovery helper rehearses subsequent migration with historical trigger and grant preserved", flush=True)
+    # Preserve the original generic additive-column regression above; now also
+    # rehearse the exact committed second production descriptor against the same
+    # pre-042 backup, without applying either fixture to the source.
+    if committed_doc and len(committed_doc["migrations"]) >= 2:
+        actual_second = copy.deepcopy(committed_doc)
+        actual_second["migrations"] = actual_second["migrations"][:2]
+        latest = actual_second["migrations"][-1]
+        name = latest["file"].rsplit("/", 1)[-1]
+        payload = (ROOT / latest["file"]).read_bytes()
+        assert plan.digest(payload) == latest["sha256"]
+        assert latest["id"] == "042_merge_proposal_storage"
+        v = attempt(trigger_backup, previous=first_sha,
+                    reviewed=(actual_second, {**first_files, name: payload}),
+                    request=REQUEST + "-committed-042", table_count=15)
+        assert v["migration"]["file"] == name and v["migration"]["status"] == "applied"
+        assert v["migration"]["planSha256"] == plan.digest(fixtures.raw(actual_second))
+        assert v["triggerCount"] == 1 and v["triggersVerified"]
+        assert v["migration"]["newTables"] == sorted(["tk2m_merge_case_locks","tk2m_merge_proposals","tk2m_merge_proposal_history"])
+        assert db(grant_query, SOURCE) == grant_before
+        assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_merge_case_locks','tk2m_merge_proposals','tk2m_merge_proposal_history');", SOURCE).strip() == b"0"
+        empty()
+        print("TK2M_EXACT_COMMITTED_042_TRIGGER_BEARING_RECOVERY_PASS", flush=True)
 
     invalid = trigger_dump.replace(b"DEFINER=\x60root\x60@\x60localhost\x60*/ /*!50003 TRIGGER",
                                     b"DEFINER=\x60foreign\x60@\x60localhost\x60*/ /*!50003 TRIGGER",1)
