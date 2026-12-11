@@ -894,6 +894,24 @@ async function run(){
    const oldDraft=await actor.c.request.post(base+'/backoffice/clients/990',{form:{client_name:'Must not save legacy draft'},maxRedirects:0});assert.equal(oldDraft.status(),403);
   }
   assert.equal(await code(staff.c,base+'/backoffice/clients/990/edit'),403);
+  // Canonical and legacy editor entry points must keep the same unsaved
+  // window. Cancel rejects or discards only that exact draft after confirmation.
+  await goto(owner.p,'/customers/990/360');
+  const cancelRecord=owner.p.locator('[data-window-id="customer:990"]');
+  await cancelRecord.frameLocator('iframe').getByRole('link',{name:'Edit Customer Details',exact:true}).click();
+  const cancelWindow=owner.p.locator('[data-window-id="route:/customers/990/details"]'),cancelFrame=cancelWindow.frameLocator('iframe');
+  await cancelFrame.getByLabel('Display / customer name',{exact:true}).fill('Synthetic cancel draft');
+  await owner.p.evaluate(()=>window.Talk2MeOS.openRoute('/backoffice/clients/990/edit','Edit Line'));
+  assert.equal(await cancelWindow.count(),1);
+  assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
+  owner.p.once('dialog',d=>d.dismiss());
+  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
+  assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
+  owner.p.once('dialog',d=>d.accept());
+  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
+  await cancelWindow.waitFor({state:'detached'});
+  await cancelRecord.frameLocator('iframe').getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=990 AND client_name='Synthetic Prospect'"),1);
   // Canonical editor: actual HTTP routes, MariaDB transactions and real forms.
   // These independent records exist ONLY in the disposable CI database.
   await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(900001,'Synthetic editor account','QA-EDITOR','QA-EDITOR','active',10)");
@@ -916,6 +934,17 @@ async function run(){
   const staffEdit=await editorForm(staff,900001);
   assert.equal(Object.hasOwn(staffEdit,'lead_status'),false);
   assert.equal(Object.hasOwn(staffEdit,'account_number'),false);
+  for(const actor of [owner,manager,staff]){
+   for(const width of [320,390,768]){
+    await actor.p.setViewportSize({width,height:850});
+    assert.ok(await actor.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Canonical editor must not overflow '+width);
+    const name=actor.p.getByLabel('Display / customer name',{exact:true});await name.focus();
+    assert.equal(await name.evaluate(e=>document.activeElement===e),true);
+    await actor.p.keyboard.press('Tab');
+    assert.equal(await actor.p.getByLabel('Customer type',{exact:true}).evaluate(e=>document.activeElement===e),true);
+   }
+   await actor.p.setViewportSize({width:1280,height:900});
+  }
   assert.equal((await editorPost(staff,900001,{...editorToken(staffEdit),lead_status:'converted'})).status(),403);
   assert.equal((await editorPost(manager,900001,{...editorToken(mgrEdit),lifecycle_status:'inactive'})).status(),409);
   assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),account_number:'QA-OTHER'})).status(),409);
@@ -977,6 +1006,8 @@ async function run(){
   assert.match(await competing.find(r=>r.status()===409).text(),/Possible existing customer found/);
   const [[identityLockCheck]]=await db.query("SELECT IS_FREE_LOCK(CONCAT('tk2m:edit:',LEFT(SHA2(CONCAT('[',JSON_QUOTE(DATABASE()),',',JSON_QUOTE('email'),',',JSON_QUOTE('editor-race@example.invalid'),']'),256),48))) free");
   assert.equal(Number(identityLockCheck.free),1,'Identity lock released after success and duplicate review');
+  const fixedAlias=await manager.c.request.get(base+'/backoffice/clients/900006/edit?account_required=fixed&panel=1',{maxRedirects:0});
+  assert.equal(fixedAlias.headers().location,'/customers/900006/details?account_required=fixed&panel=1');
   console.log('TK2M_CANONICAL_CUSTOMER_EDITOR_TRANSACTION_PASS: role and alias guards, stale writes, date/zero preservation, exact duplicate seal, authority rollback and readback, sibling/assignment protection, continuation, conversion');
   // Actual current ownership evidence, not the latest mobile assignment.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
