@@ -229,6 +229,8 @@ function notificationProviderStatus() {
   const status=communicationStatus();
   return {
     email:Boolean(status.email.readyProfiles.length),
+    crmEmailConfigured:smtpConfigured(),
+    actionBriefsEnabled:process.env.TK2M_ACTION_BRIEFS_ENABLED==='true',
     emailProfiles:status.email.profiles,
     whatsapp:Boolean(status.whatsapp.ready),
     whatsappProvider:status.whatsapp.provider,

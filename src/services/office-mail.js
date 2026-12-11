@@ -2,13 +2,13 @@
 // Controlled, single-recipient Office email for the two verified Talk2Me owners.
 // Never infer the sender from AI text or a request body.
 const crypto=require('node:crypto'),fs=require('node:fs');
-const nodemailer=require('nodemailer');
+const {createTransporter,smtpConfigured,TK2M_TASKS_FROM,TK2M_TASKS_NAME}=require('./mailer');
 const db=require('../config/db');
 const docs=require('./office-artifacts');
-const FROM='gerda@tk2m.co.za',REPLY_TO='gerda@talk-online.co.za';
+const FROM=TK2M_TASKS_FROM,REPLY_TO='gerda@talk-online.co.za';
 const IDENTITIES=Object.freeze({
- 1:Object.freeze({id:1,email:'gerda@talk-online.co.za',from:FROM,replyTo:REPLY_TO,flag:'OFFICE_EMAIL_ENABLED',name:'Gerda via Talk2Me'}),
- 9:Object.freeze({id:9,email:'info@b4s.co.za',from:'info@b4s.co.za',replyTo:'info@b4s.co.za',flag:'OFFICE_B4S_EMAIL_ENABLED',name:'Stephan via Talk2Me'})
+ 1:Object.freeze({id:1,email:'gerda@talk-online.co.za',from:FROM,replyTo:REPLY_TO,flag:'OFFICE_EMAIL_ENABLED',name:TK2M_TASKS_NAME}),
+ 9:Object.freeze({id:9,email:'info@b4s.co.za',from:FROM,replyTo:'info@b4s.co.za',flag:'OFFICE_B4S_EMAIL_ENABLED',name:TK2M_TASKS_NAME})
 });
 let schemaPromise;
 function identity(actor){
@@ -58,13 +58,14 @@ async function ensureSchema(){
  await schemaPromise;
 }
 function transporter(){
- return nodemailer.createTransport({host:'127.0.0.1',port:25,secure:false,ignoreTLS:true,
-  connectionTimeout:8000,greetingTimeout:8000,socketTimeout:15000,disableFileAccess:true,disableUrlAccess:true});
+ return createTransporter('primary',{connectionTimeout:8000,greetingTimeout:8000,socketTimeout:15000});
 }
 async function verify(actor){
  const i=identity(actor);
  if(process.env[i.flag]!=='true')return {ready:false,from:i.from,replyTo:i.replyTo,reason:'This sender is not enabled'};
+ if(!smtpConfigured())return {ready:false,from:i.from,replyTo:i.replyTo,reason:'The approved CRM Tasks sender is not enabled'};
  const mail=transporter();
+ if(!mail)return {ready:false,from:i.from,replyTo:i.replyTo,reason:'Mail transport unavailable'};
  try{await mail.verify();return {ready:true,from:i.from,replyTo:i.replyTo};}
  catch(_){return {ready:false,from:i.from,replyTo:i.replyTo,reason:'The mail relay did not verify'};}
  finally{try{mail.close()}catch(_){}}
