@@ -29,7 +29,7 @@ async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token,delegatedTaskReviewCsrf:token,assignmentManagementCsrf:token,delegatedApprovalCsrf:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
   const res={locals:{basePath:'',isLive:true},set(){return this;},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
-    redirect(url){reply.status=302;reply.redirect=url;return this;},
+    redirect(statusOrUrl,url){reply.status=typeof statusOrUrl==='number'?statusOrUrl:302;reply.redirect=typeof statusOrUrl==='number'?url:statusOrUrl;return this;},
     sendStatus(n){reply.status=n;return this;},
     json(data){reply.data=data;return this;}};
   await handler(req,res,e=>{if(e)throw e;throw Error('Unexpected next');});
