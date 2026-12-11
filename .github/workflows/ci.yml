@@ -259,6 +259,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tk2m-browser-qa" --no-audit --no-fund playwright-core@1.51.1
           echo "QA_PLAYWRIGHT=$RUNNER_TEMP/tk2m-browser-qa/node_modules/playwright-core" >> "$GITHUB_ENV"
           echo "QA_CHROME=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+      - name: Verify single OS source-detail and Office Intelligence responsive presentation
+        run: node scripts/qa-tk2m-single-os-visual.js
       - name: Prove actual owner to staff CRM upgrade workflow in Chromium
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
