@@ -256,6 +256,7 @@
   '<p class="tk2m-brief-intro" data-tk2m-brief-intro></p>'+
   '<div class="tk2m-brief-numbers"><article><strong data-tk2m-brief-messages>0</strong><span>Received & unfinished</span></article><article><strong data-tk2m-brief-tasks>0</strong><span>Sent & unfinished</span></article></div>'+
   '<p class="tk2m-brief-carry" data-tk2m-brief-carry></p>'+
+  '<div class="tk2m-brief-accountability" data-tk2m-brief-accountability></div>'+
   '<div class="tk2m-brief-list" data-tk2m-brief-list></div>'+
   '<p class="tk2m-brief-error" data-tk2m-brief-error role="alert" hidden></p>'+
   '<footer class="tk2m-brief-actions"><button type="button" data-tk2m-brief-open="communications">Open Communications</button>'+
@@ -268,16 +269,17 @@
    briefOpen=kind;
    const morning=kind==='morning';
    brief.querySelector('[data-tk2m-brief-time]').textContent=morning?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP';
-   brief.querySelector('#tk2m-brief-heading').textContent=morning?'OUTSTANDING FROM PREVIOUS DAYS':'STILL OUTSTANDING TODAY';
+   brief.querySelector('#tk2m-brief-heading').textContent=morning?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY';
    brief.querySelector('[data-tk2m-brief-intro]').textContent=morning
-    ?'Yesterday’s communications remain unfinished. Both sender and recipient can review them.'
-    :'Unfinished communications are shown for both sender and recipient.';
+    ?'Review work carried over, work due today and allocated upgrades, including instructions sent overnight.'
+    :'Review the work that still has no recorded completion, including allocated upgrades.';
    const counts=data.counts||{};
    brief.querySelector('[data-tk2m-brief-messages]').textContent=String(morning?(counts.receivedCarried||0):(counts.received||0));
    brief.querySelector('[data-tk2m-brief-tasks]').textContent=String(morning?(counts.sentCarried||0):(counts.sent||0));
    brief.querySelector('[data-tk2m-brief-carry]').textContent=morning
     ?'Outstanding communications remain in your combined list until completed.'
     :'Received and sent items requiring attention appear in one Communications list.';
+   renderActionBrief(data);
    const list=brief.querySelector('[data-tk2m-brief-list]');
    list.replaceChildren();
    const cutoff=data.day||'';
@@ -289,6 +291,33 @@
    brief.hidden=false;
    document.body.classList.add('tk2m-brief-active');
    brief.querySelector('[data-tk2m-brief-open="dismiss"]').focus();
+ }
+ const actionLabels={task:'Instruction',upgrade:'Upgrade worklist',reminder:'Calendar reminder',followup:'Customer follow-up',callback:'Callback',inquiry:'Inquiry follow-up',review:'Awaiting acceptance'};
+ const statusLabels={unread:'Not opened',seen:'Seen, not completed',in_progress:'In progress',pending:'Not completed',contacted:'Contacted; follow-up open',no_answer:'No answer; retry open',follow_up:'Follow-up open',open:'Open',scheduled:'Scheduled',awaiting_sender_ack:'Completion reported; awaiting acceptance'};
+ function actionDetails(s,name,expanded=false){
+   const d=el('details','tk2m-brief-person');d.open=expanded;
+   d.append(el('summary','',name+' — '+s.dueOrEarlier+' due / overdue, '+s.open+' total open'));
+   const b=s.byBucket||{},u=s.byKind?.upgrade||{};
+   const counts=el('div','tk2m-brief-action-counts');
+   for(const [label,n] of [['Yesterday',b.yesterday],['Prior 2–7 days',b.previousWeek],['Older',b.older],['Today',b.today],['Future planned',b.future],['Upgrade lines open',u.open],['Upgrade lines ready',u.ready],['Not opened',s.unread],['In progress',s.inProgress],['Completion recorded today',s.completedToday],['Declined upgrades today',s.declinedToday],['Awaiting acceptance',s.awaitingAcceptance]]){
+     const tile=el('div','tk2m-brief-action-count');tile.append(el('strong','',Number(n)||0),el('span','',label));counts.append(tile);
+   }
+   d.append(counts,el('p','tk2m-brief-action-note',(s.assignedYesterdayOpen||0)+' items assigned yesterday remain open, including future-planned work. Acknowledged does not mean completed.'));
+   const list=el('div','tk2m-brief-action-items');
+   for(const item of s.items||[]){
+     const title=item.title||((actionLabels[item.kind]||'Work item')+' #'+item.id);
+     const line=(item.date||'')+' · '+(statusLabels[item.status]||item.status||'Open')+(item.kind==='upgrade'?' · '+item.count+' line(s)':'');
+     list.append(briefListItem(actionLabels[item.kind]||'WORK',title,line));
+   }
+   if(!list.childElementCount)list.append(el('p','tk2m-brief-action-note','No open work recorded.'));
+   d.append(list);return d;
+ }
+ function renderActionBrief(data){
+   const box=brief.querySelector('[data-tk2m-brief-accountability]');box.replaceChildren();
+   if(data.actionSummary){box.append(el('h3','','Your work and upgrades'),actionDetails(data.actionSummary,'My outstanding work',true));}
+   if(data.teamActionSummaries?.length){box.append(el('h3','','Staff accountability — select a staff member'));
+     for(const row of data.teamActionSummaries)if(row.staffId!==userId)box.append(actionDetails(row,row.name));
+   }
  }
  function briefListItem(type,summary,sender){
    const row=el('div','tk2m-brief-row');
@@ -339,7 +368,7 @@
    if(brief.hidden)return;
    if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();}
    else if(event.key==='Tab'){
-     const controls=[...brief.querySelectorAll('button:not([disabled])')];
+     const controls=[...brief.querySelectorAll('button:not([disabled]),summary')].filter(node=>node.getClientRects().length);
      if(!controls.length)return;
      const i=controls.indexOf(document.activeElement);
      if(event.shiftKey&&i<=0){event.preventDefault();controls[controls.length-1].focus();}
