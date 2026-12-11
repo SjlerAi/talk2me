@@ -25,7 +25,7 @@ router.post('/api/tk2m/priorities/submit',requireAuth,handle(req=>priority.submi
 router.post('/api/tk2m/priorities/resolve',requireAuth,handle(req=>priority.resolvePriority(db,req.session.user,req.body),{write:true}));
 router.post('/api/tk2m/priorities/observe',requireAuth,handle(async req=>{
  const result=await priority.observe(db,req.session.user,req.body);
- if(result.acknowledged&&!result.replayed)await trackEvent({staffId:req.session.user.id,eventType:'communications_brief_reviewed',screenKey:'communications-briefing',routePath:'/api/tk2m/priorities/observe',moduleName:'communications',httpMethod:'POST',httpStatus:200,metadata:{kind:String(req.body?.context||''),evidence:'observed_dismissal_not_proof_of_reading'}});
+ if(result.acknowledged&&!result.replayed)await trackEvent({staffId:req.session.user.id,eventType:req.body?.context==='early_afternoon'?'early_brief_reviewed':'communications_brief_reviewed',screenKey:'communications-briefing',routePath:'/api/tk2m/priorities/observe',moduleName:'communications',httpMethod:'POST',httpStatus:200,metadata:{kind:String(req.body?.context||''),evidence:'observed_dismissal_not_proof_of_reading'}});
  return result;
 },{write:true}));
 router.post('/api/tk2m/priorities/retire-reference',requireAuth,handle(req=>priority.retireReference(db,req.session.user,req.body),{write:true}));

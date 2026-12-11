@@ -230,6 +230,7 @@ async function observe(db,user,input,now=new Date()){
  if(!uuid.test(String(input.viewId||'')))throw fail(400,'Review session unavailable.');
  return tx(db,async conn=>{
   const actor=await activeActor(conn,user,{lock:true}),viewId=input.viewId;
+  if(early&&actor.role!=='owner')throw fail(403,'Owner access required.');
   const [[start]]=await conn.execute("SELECT context_kind,detail,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,day,viewId]);
   if(!start||start.context_kind!==storedContext||isEarlyEvent(start)!==early)throw fail(409,'Review session expired.');
   const [[closed]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type='dismissed' LIMIT 1",[actor.id,viewId]);

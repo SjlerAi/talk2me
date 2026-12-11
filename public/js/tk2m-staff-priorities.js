@@ -179,7 +179,7 @@
      early.append(el('p','tk2m-prio-meta','Select the Owner accounts to receive the live red reminder. Each recipient receives their own current work. The normal 16:30 reminder is not acknowledged.'));
      const fields=[];
      for(const person of value.recipients){
-      const label=el('label','tk2m-prio-meta'),check=el('input');check.type='checkbox';check.value=String(person.id);check.disabled=person.status!=='not_requested';
+      const label=el('label','tk2m-prio-meta tk2m-prio-early-recipient'),check=el('input');check.type='checkbox';check.value=String(person.id);check.disabled=person.status!=='not_requested';
       label.append(check,document.createTextNode(' '+person.name+' — '+person.status.replaceAll('_',' ')));early.append(label);fields.push(check);
      }
      const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');early.append(feedback);
