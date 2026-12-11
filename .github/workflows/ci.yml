@@ -21,6 +21,14 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Validate exact additive staff-priority migration and UI source
+        run: |
+          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139 --migration-file 042_staff_daily_priorities.sql --migration-sha256 5948ea1d18c13db017eba7850b537dfb170e0461429618b61b1934f3615edcc1
+          node --check src/services/tk2m-staff-priorities.js
+          node --check src/routes/tk2m-staff-priorities.js
+          node --check public/js/tk2m-staff-priorities.js
+          node --check scripts/qa-tk2m-staff-priorities.js
+          node -e "const fs=require('fs'),ejs=require('ejs');['views/os-shell.ejs','views/staff-usage-daily.ejs'].forEach(file=>ejs.compile(fs.readFileSync(file,'utf8')));"
       - name: Validate private incoming mailbox identity and Tasks sender isolation
         run: node scripts/validate-b4s-mail.js
       - name: Validate owner-only release receipt reporting and fail-closed evidence

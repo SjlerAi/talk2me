@@ -94,14 +94,14 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
  let actionSummary=null,teamActionSummaries=[];
  if(options.includeActions&&!acknowledged.has(slot)){
    const team=options.includeTeam?await operationalStaff(db):[];
-   const all=await loadActionBriefs(db,[staffId,...team.map(s=>s.id)],now);
+   const all=await loadActionBriefs(db,[staffId,...team.map(s=>s.id)],now,{includePriorities:Boolean(options.includePriorities),includeAudit:Boolean(options.includePriorities&&options.includeTeam)});
    actionSummary=all.get(staffId);
    teamActionSummaries=team.map(s=>({name:s.name,role:s.role,...all.get(s.id)}));
  }
  const actionDue=actionSummary&&(actionSummary.dueOrEarlier>0||actionSummary.byKind.upgrade.open>0||actionSummary.awaitingAcceptance>0);
  // An Owner always sees the team review; acknowledging it does not mark work done.
- const morningEligible=slot==='morning'&&((counts.carriedTasks+counts.carriedMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam));
- const afternoonEligible=slot==='afternoon'&&((counts.tasks+counts.unreadMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam));
+ const morningEligible=slot==='morning'&&((counts.carriedTasks+counts.carriedMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam)||Boolean(options.includePriorities));
+ const afternoonEligible=slot==='afternoon'&&((counts.tasks+counts.unreadMessages)>0||Boolean(actionDue)||Boolean(options.includeTeam)||Boolean(options.includePriorities));
  return {
   ok:true,day:clock.day,dayId:clock.dayId,localTime:String(clock.hour).padStart(2,'0')+':'+String(clock.minute).padStart(2,'0'),
   counts,actionSummary,teamActionSummaries,prompts:{

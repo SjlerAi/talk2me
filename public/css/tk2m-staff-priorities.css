@@ -1,0 +1,37 @@
+/* My Day right rail and retained red briefing: one personal priority view. */
+.tk2m-prio-panel,.tk2m-prio-brief,.tk2m-prio-team{box-sizing:border-box;min-width:0;max-width:100%;color:#17202b;background:#fff;border:1px solid #d8dee8;border-radius:10px;padding:10px;overflow-wrap:anywhere}
+.tk2m-prio-panel{margin-bottom:8px}
+.tk2m-prio-brief{margin:0 22px 12px}
+.tk2m-prio-brief:empty{display:none}
+.tk2m-prio-team{margin:0 9px 9px}
+.tk2m-prio-header,.tk2m-prio-actions{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.tk2m-prio-panel h3,.tk2m-prio-brief h3,.tk2m-prio-team h4{margin:0 0 8px!important;font-size:15px!important;line-height:1.35!important;color:#17202b!important}
+.tk2m-prio-summary{font-weight:850;color:#9c202d!important;font-size:13px;margin:5px 0 8px}
+.tk2m-prio-scroll{max-height:360px;overflow:auto;overscroll-behavior:contain;padding:2px 4px 4px 1px;min-width:0}
+.tk2m-prio-scroll.compact{max-height:280px}
+.tk2m-prio-group{margin:0 0 8px}
+.tk2m-prio-group h4{font-size:12px!important;color:#3d5066!important;margin:5px 0!important;font-weight:850!important}
+.tk2m-prio-item{border:1px solid #d8dee8;background:#fff;color:#17202b!important;border-radius:7px;margin:0 0 6px;min-width:0}
+.tk2m-prio-item-head{cursor:pointer;padding:8px;min-height:32px;color:#17202b!important}
+.tk2m-prio-item-head strong{font-size:13px;color:#17202b!important;line-height:1.35;overflow-wrap:anywhere}
+.tk2m-prio-state{display:block;margin:4px 0 0 11px;color:#9c202d!important;font-size:11px;font-weight:800}
+.tk2m-prio-state.completed{color:#17653d!important}
+.tk2m-prio-state.cancelled{color:#475569!important}
+.tk2m-prio-state.awaiting_acceptance,.tk2m-prio-state.needs_review{color:#854d0e!important}
+.tk2m-prio-item-body{padding:0 8px 8px;min-width:0}
+.tk2m-prio-meta,.tk2m-prio-outcome,.tk2m-prio-feedback{font-size:12px!important;line-height:1.45!important;color:#475569!important;margin:5px 0!important;overflow-wrap:anywhere}
+.tk2m-prio-outcome{white-space:pre-wrap;color:#17202b!important}
+.tk2m-prio-error{color:#991b1b!important;font-weight:800}
+.tk2m-prio-success{color:#17653d!important;font-size:13px;font-weight:800}
+.tk2m-prio-planner{margin-top:9px;padding-top:10px;border-top:1px solid #d8dee8}
+.tk2m-prio-plan-form,.tk2m-prio-resolve{display:grid;gap:8px;min-width:0;margin-top:7px}
+.tk2m-prio-plan-row{display:grid;gap:6px;min-width:0}
+.tk2m-prio-plan-form label,.tk2m-prio-resolve label{display:grid;gap:3px;font-weight:800;font-size:12px;color:#24364b!important;min-width:0}
+.tk2m-prio-panel input,.tk2m-prio-panel select,.tk2m-prio-panel textarea,.tk2m-prio-brief input,.tk2m-prio-brief select,.tk2m-prio-brief textarea,.tk2m-prio-team textarea{box-sizing:border-box!important;max-width:100%!important;width:100%!important;padding:8px!important;min-height:36px!important;border:1px solid #aebdcc!important;border-radius:6px!important;background:#fff!important;color:#17202b!important;font:inherit!important}
+.tk2m-prio-button{min-height:34px!important;max-width:100%!important;border:1px solid #9dafc0!important;background:#fff!important;color:#22384e!important;padding:6px 9px!important;border-radius:7px!important;font-size:12px!important;font-weight:800!important;cursor:pointer;white-space:normal!important;overflow-wrap:anywhere}
+.tk2m-prio-button.primary{background:#ba1c2b!important;border-color:#ba1c2b!important;color:#fff!important}
+.tk2m-prio-button:disabled{opacity:.6;cursor:wait}
+.tk2m-prio-panel :focus-visible,.tk2m-prio-brief :focus-visible,.tk2m-prio-team :focus-visible{outline:2px solid #ba1c2b!important;outline-offset:2px}
+.tk2m-prio-panel [hidden],.tk2m-prio-brief [hidden],.tk2m-prio-team [hidden]{display:none!important}
+.tk2m-prio-history summary{font-size:12px;color:#22384e;font-weight:800;cursor:pointer}
+@media(max-width:620px){.tk2m-prio-brief{margin:0 12px 10px;padding:8px}.tk2m-prio-scroll.compact{max-height:230px}.tk2m-prio-panel{padding:8px}.tk2m-prio-plan-form select,.tk2m-prio-plan-form input{font-size:16px!important}}

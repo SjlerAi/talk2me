@@ -470,6 +470,9 @@ if (CRM_LIVE_MODE) {
   const communicationsBrief = require('./src/routes/tk2m-communications-brief');
   app.use('/', communicationsBrief);
   if (BASE_PATH) app.use(BASE_PATH, communicationsBrief);
+  const staffPriorities=require('./src/routes/tk2m-staff-priorities');
+  app.use('/',staffPriorities);
+  if(BASE_PATH)app.use(BASE_PATH,staffPriorities);
   const scheduledCommunications=require('./src/routes/tk2m-scheduled-communications');
   app.use('/',scheduledCommunications);
   if(BASE_PATH)app.use(BASE_PATH,scheduledCommunications);

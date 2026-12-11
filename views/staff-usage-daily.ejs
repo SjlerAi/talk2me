@@ -79,6 +79,26 @@
     <p class="subtle">A screen with <strong>no recorded use</strong> is not necessarily unused: the person may not have worked, the screen may be hidden by permissions, or older interactions may lack instrumentation. Compare the 30-day view and individual staff before deciding. Never delete a working screen solely because it has zero events in one day.</p>
     <p class="subtle">Page views = successful CRM HTML responses. Launcher selections = monitored shortcut clicks. Window opens = CRM window-open notifications. Button attempts do not prove a completed action. Document responses count authorised server deliveries and spreadsheet previews, not whether a person read the document (PDF range requests can generate several responses). These categories overlap and should not be added together as work completed.</p>
   </section>
+  <% if(data.priorityAuditUnavailable){ %><section class="panel warning"><h2>Priority planning audit</h2><p>Priority audit unavailable. Existing screen-usage records remain available; reload or contact management.</p></section><% } %>
+  <% if(data.priorityAudit){ const pa=data.priorityAudit; const dismissal=function(s){return s.last?String((Number(s.last.elapsed_ms||0)/1000).toFixed(1))+'s reported; '+s.last.recorded_at:'No dismissal recorded'}; %>
+  <section class="panel" id="priority-planning-audit">
+    <h2>My Priorities — planning and red reminder audit</h2>
+    <p class="subtle">Select a staff member above for the individual event trail. Dates are South African calendar dates. Planning counts show entries for the following day; completion/cancellation figures reflect their current recorded outcomes. No submission does not establish that a person worked that day. Browser display, scroll, detail opening and dismissal are observations, not proof that somebody read or understood the reminder.</p>
+    <div class="scroll"><table><thead><tr><th>Staff member / planning day</th><th>Next-day plan</th><th>Current outcome</th><th>Morning red review</th><th>16:30 red review</th><th>My Day interactions</th></tr></thead><tbody>
+    <% pa.rows.forEach(function(r){ %><tr><td><strong><%= r.name %></strong><div class="detail"><%= r.day %></div></td><td><span class="pill <%= r.planned===3?'':'missing' %>"><%= r.planned %>/3 submitted</span><div class="detail">For <%= r.plannedFor %></div></td><td><%= r.open %> open · <%= r.completed %> completed · <%= r.cancelled %> cancelled</td>
+      <% [r.morning,r.afternoon].forEach(function(s){ %><td><%= s.displayed %> displayed · <%= s.opened %> opened · <%= s.scrolled %> scrolled · <%= s.dismissed %> dismissed<div class="detail"><%= dismissal(s) %></div></td><% }) %>
+      <td><%= r.myDay.displayed %> displayed · <%= r.myDay.opened %> opened · <%= r.myDay.scrolled %> scrolled</td></tr><% }) %>
+    </tbody></table></div>
+    <% if(data.filter.staffId){ %>
+    <h3>Individual priority history</h3><div class="scroll"><table><thead><tr><th>Priority</th><th>Planned date / rank</th><th>Type</th><th>Current outcome</th><th>Recorded outcome / note</th></tr></thead><tbody>
+      <% pa.priorities.forEach(function(p){ %><tr><td><%= p.title %> (#<%= p.id %>)</td><td><%= p.plannedFor %> / <%= p.rank %></td><td><%= p.kind %></td><td><%= p.status %></td><td><%= p.resolvedAt||'' %> <%= p.outcome||'' %></td></tr><% }) %>
+      <% if(!pa.priorities.length){ %><tr><td colspan="5">No priority history in this period.</td></tr><% } %></tbody></table></div>
+    <h3>Individual review and resolution events</h3><div class="scroll"><table><thead><tr><th>Recorded (SAST)</th><th>Actor</th><th>Context</th><th>Event</th><th>Priority</th><th>Reported foreground time</th><th>Evidence / reason</th></tr></thead><tbody>
+      <% pa.events.forEach(function(e){ %><tr><td><%= e.recorded_at %></td><td><%= e.actor_name||('Staff #'+e.actor_staff_id) %></td><td><%= e.context_kind %></td><td><%= e.event_type %></td><td><%= e.priority_id||'' %></td><td><%= e.elapsed_ms==null?'':(Number(e.elapsed_ms)/1000).toFixed(1)+'s' %></td><td><%= e.detail||'' %></td></tr><% }) %>
+      <% if(!pa.events.length){ %><tr><td colspan="7">No priority interactions recorded in this period.</td></tr><% } %></tbody></table></div>
+    <% } %>
+  </section>
+  <% } %>
   <section class="panel">
     <h2>Screen and application usage — observed</h2>
     <p class="subtle">Sorted by measured activity. Choose a staff member above to see which screens that person used.</p>

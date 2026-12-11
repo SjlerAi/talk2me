@@ -1,0 +1,201 @@
+(() => {
+ 'use strict';
+ if(location.hostname!=='crm.tk2m.co.za'||window.top!==window||window.Talk2MePriorities)return;
+ const config=document.getElementById('talk2me-os-config');
+ if(!config)return;
+ const cfg=JSON.parse(config.textContent||'{}'),base=String(cfg.basePath||''),staffId=Number(cfg.user?.id);
+ if(!staffId)return;
+ const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=String(text);return node;};
+ const button=(text,cls,click)=>{const b=el('button',cls,text);b.type='button';b.addEventListener('click',click);return b;};
+ const statusLabel={open:'Outstanding',awaiting_acceptance:'Completion submitted — awaiting acceptance',needs_review:'Management review required',completed:'Completed',cancelled:'Cancelled'};
+ const kindLabel={manual:'Own priority',task:'CRM instruction',upgrade:'Upgrade worklist',reminder:'Calendar reminder',followup:'Customer follow-up',callback:'Callback',inquiry:'Inquiry follow-up'};
+ let csrf=null,loading=null,latest=null;
+ const mounted=new Set();
+ async function request(path,body){
+  const response=await fetch(base+'/api/tk2m/priorities'+path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json','X-TK2M-Priority-CSRF':csrf||''})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const value=await response.json().catch(()=>({}));
+  if(!response.ok||value.ok===false)throw Error(value.error||'Priority service unavailable ('+response.status+')');
+  if(value.csrf)csrf=value.csrf;
+  return value;
+ }
+ async function data(refresh=false){
+  if(!refresh&&latest&&csrf)return latest;
+  if(loading)return loading;
+  loading=request('').then(v=>{latest=v;return v;}).finally(()=>{loading=null;});
+  return loading;
+ }
+ function notify(){for(const fn of mounted)fn();document.dispatchEvent(new CustomEvent('tk2m-priorities-updated'));}
+ function banner(node,message,error=false){node.textContent=message||'';node.classList.toggle('tk2m-prio-error',Boolean(error));node.hidden=!message;}
+ function fmt(s){return s?.replace('T',' ').slice(0,19)||'Not recorded';}
+ // Browser observations, not proof of reading or attention. Send only after
+ // the element has rendered visibly; count foreground time, not time hidden.
+ function observer(context,root){
+  let viewId=null,queue=Promise.resolve(),closed=false,activeAt=null,visibleMs=0,started=false,disposed=false;
+  const recorded=new Set();
+  const active=()=>!disposed&&!closed&&root.isConnected&&!root.hidden&&root.getClientRects().length>0&&document.visibilityState==='visible'&&document.hasFocus();
+  function update(){const now=performance.now();if(active()){if(activeAt===null)activeAt=now;}else if(activeAt!==null){visibleMs+=Math.max(0,now-activeAt);activeAt=null;}}
+  function duration(){update();return Math.floor(visibleMs+(activeAt===null?0:Math.max(0,performance.now()-activeAt)));}
+  function dispose(){if(disposed)return;update();disposed=true;document.removeEventListener('visibilitychange',changed);window.removeEventListener('focus',changed);window.removeEventListener('blur',changed);}
+  function changed(){update();if(!started&&!closed&&active())start();}
+  function start(){
+   if(started||disposed||closed||!active())return;
+   started=true;update();
+   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request('/observe',{event:'displayed',context});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
+   queue.catch(()=>{});
+  }
+  function record(event,priorityId,destination){
+   if(closed||disposed)return Promise.resolve(false);
+   if(!started&&active())start();
+   const key=event+':'+(priorityId||0);if(recorded.has(key))return queue;recorded.add(key);
+   const elapsedMs=duration();
+   queue=queue.catch(()=>{}).then(async()=>{
+    if(!viewId){recorded.delete(key);return false;}
+    const result=await request('/observe',{event,context,viewId,priorityId,destination,elapsedMs});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
+   }).catch(error=>{recorded.delete(key);throw error;});
+   queue.catch(()=>{});
+   return queue;
+  }
+  async function close(destination){
+   if(closed||disposed)return true;
+   const ok=await record('dismissed',undefined,destination);
+   if(ok){closed=true;dispose();}return ok;
+  }
+  document.addEventListener('visibilitychange',changed);window.addEventListener('focus',changed);window.addEventListener('blur',changed);
+  requestAnimationFrame(()=>requestAnimationFrame(changed));
+  return {record,close,dispose,update};
+ }
+ function openOriginal(item){
+  if(!item.path||!/^\/(?:tasks\/[1-9]\d*|my-upgrades|calendar\/items\/[1-9]\d*|os\/productivity\/(?:follow-up|callback)\/[1-9]\d*|queries\/[1-9]\d*)(?:\?.*)?$/.test(item.path))return;
+  if(item.kind==='upgrade'&&window.Talk2MeMyDayUpgrades?.open){window.Talk2MeMyDayUpgrades.open({worklist:item.sourceId});return;}
+  const options={id:'priority-source:'+item.kind+':'+item.sourceId,title:kindLabel[item.kind]||'Original work',url:base+item.path,width:1000,height:720};
+  if(window.Talk2MeOS?.windows?.open)window.Talk2MeOS.windows.open(options);
+  else window.open(options.url,'_blank','noopener,noreferrer');
+ }
+ function itemCard(item,{own=false,observe=null,allowActions=false,onUpdate=null,allowOwnerRetire=false}={}){
+  const details=el('details','tk2m-prio-item'),head=el('summary','tk2m-prio-item-head');
+  const title=el('strong','',item.rank+'. '+item.title),state=el('span','tk2m-prio-state '+item.status,statusLabel[item.status]||'Review required');
+  head.append(title,state);details.append(head);
+  const body=el('div','tk2m-prio-item-body');body.append(el('p','tk2m-prio-meta',(kindLabel[item.kind]||'Priority')+' · Planned for '+item.plannedFor));
+  if(item.resolvedAt)body.append(el('p','tk2m-prio-meta','Recorded outcome: '+fmt(item.resolvedAt)));
+  if(item.outcome)body.append(el('p','tk2m-prio-outcome',item.outcome));
+  head.addEventListener('click',()=>{if(!details.open&&own&&observe)void observe.record('item_opened',item.id);});
+  if(own&&allowActions&&item.path)body.append(button('Open original work','tk2m-prio-button',()=>openOriginal(item)));
+  if(own&&allowActions&&item.kind==='manual'&&item.status==='open'){
+   const form=el('form','tk2m-prio-resolve');form.hidden=true;const label=el('label','','Outcome / reason (required)'),note=el('textarea');note.required=true;note.maxLength=1000;note.rows=3;label.append(note);const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');feedback.hidden=true;
+   const save=el('button','tk2m-prio-button primary','Save outcome');save.type='submit';
+   const close=button('Back','tk2m-prio-button',()=>{form.hidden=true;form.reset();banner(feedback,'');});
+   const actions=el('div','tk2m-prio-actions');actions.append(close,save);form.append(label,feedback,actions);let outcome=null,busy=false;
+   const begin=what=>{outcome=what;form.hidden=false;note.focus();save.textContent=what==='completed'?'Record completion':'Record cancellation';};
+   body.append(button('Complete','tk2m-prio-button',()=>begin('completed')),button('Cancel with reason','tk2m-prio-button',()=>begin('cancelled')),form);
+   form.addEventListener('submit',async ev=>{ev.preventDefault();if(busy)return;busy=true;save.disabled=true;close.disabled=true;
+    try{await data();await request('/resolve',{id:item.id,outcome,note:note.value});form.hidden=true;await data(true);notify();onUpdate?.();}
+    catch(error){banner(feedback,error.message,true);}finally{busy=false;save.disabled=false;close.disabled=false;}
+   });
+  }
+  if(item.kind!=='manual'&&item.status==='needs_review')body.append(el('p','tk2m-prio-meta','The original work is no longer available to this staff member. It remains outstanding until management resolves the reference.'));
+  if(allowOwnerRetire&&item.kind!=='manual'&&item.status==='needs_review'){
+   const form=el('form','tk2m-prio-resolve');form.hidden=true;const label=el('label','','Reason to retire the unavailable planning reference'),note=el('textarea');note.required=true;note.maxLength=900;note.rows=3;label.append(note);const feedback=el('p','tk2m-prio-feedback');feedback.hidden=true;const save=el('button','tk2m-prio-button primary','Confirm retirement');save.type='submit';
+   form.append(label,feedback,save,button('Back','tk2m-prio-button',()=>{form.hidden=true;form.reset();}));const open=button('Retire unavailable reference','tk2m-prio-button',()=>{form.hidden=false;note.focus();});body.append(open,form);
+   form.addEventListener('submit',async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;try{await data();await request('/retire-reference',{id:item.id,note:note.value});state.textContent='Cancelled by Owner';state.className='tk2m-prio-state cancelled';form.hidden=true;open.hidden=true;body.append(el('p','tk2m-prio-success','Planning reference retired and audited. Original CRM work was not changed.'));}catch(error){banner(feedback,error.message,true);}finally{save.disabled=false;}});
+  }
+  details.append(body);return details;
+ }
+ function groups(summary,{own=false,observe=null,allowActions=false,onUpdate=null,compact=false,allowOwnerRetire=false}={}){
+  const wrapper=el('div','tk2m-prio-groups'),scroll=el('div','tk2m-prio-scroll');
+  wrapper.append(el('p','tk2m-prio-summary',summary.outstanding+' outstanding · '+summary.due+' due / carried forward · '+summary.completedToday+' completed today'));
+  const sections=[['Today — '+summary.day,summary.today],['Older outstanding — carried forward',summary.older],['Tomorrow — '+summary.tomorrow,summary.next],['Future planned',summary.future]];
+  for(const [label,list] of sections){const section=el('section','tk2m-prio-group');section.append(el('h4','',label));if(!list.length)section.append(el('p','tk2m-prio-meta',label.startsWith('Tomorrow')?(summary.planDue?'No three-priority submission recorded':'Not submitted yet'):'No priorities recorded.'));else for(const item of list)section.append(itemCard(item,{own,observe,allowActions,onUpdate,allowOwnerRetire}));scroll.append(section);}
+  if(compact)scroll.classList.add('compact');
+  if(observe)scroll.addEventListener('scroll',()=>{if(scroll.scrollTop>0)void observe.record('list_scrolled');},{passive:true});
+  wrapper.append(scroll);
+  return wrapper;
+ }
+ function planForm(host,current,{onSaved,autoOpen=false}={}){
+  host.replaceChildren();
+  const summary=current.summary;
+  const heading=el('h3','','Set My Priorities for Tomorrow');host.append(heading);
+  if(summary.submitted){
+   host.append(el('p','tk2m-prio-success','Saved: 3 priorities for '+summary.tomorrow+'. Your earlier outstanding priorities remain on the list.'));return;
+  }
+  const toggle=button('Set my three priorities','tk2m-prio-button primary',()=>{form.hidden=false;toggle.hidden=true;form.querySelector('select')?.focus();});
+  const form=el('form','tk2m-prio-plan-form');form.hidden=!autoOpen;toggle.hidden=autoOpen;
+  form.append(el('p','tk2m-prio-meta','Choose three different new priorities for '+summary.tomorrow+'. Select existing work or enter your own. Do not enter customer contact details, passwords or other private information.'));
+  const rows=[];
+  for(let i=0;i<3;i++){
+   const row=el('div','tk2m-prio-plan-row'),label=el('label','','Priority '+(i+1)),select=el('select');
+   select.required=true;select.setAttribute('aria-label','Priority '+(i+1)+' source');
+   const empty=el('option','','Choose a priority…');empty.value='';select.append(empty);
+   const manual=el('option','','Enter my own priority');manual.value='manual';select.append(manual);
+   for(const item of current.candidates){const option=el('option','',item.title+(item.kind==='upgrade'?' · '+item.count+' open lines':'')+' · '+item.date);option.value=item.kind+':'+item.id;select.append(option);}
+   label.append(select);row.append(label);
+   const own=el('label','','My own priority'),input=el('input');input.type='text';input.maxLength=255;input.placeholder='e.g. Order stock discussed in the meeting';input.setAttribute('aria-label','Own priority '+(i+1));own.append(input);own.hidden=true;row.append(own);
+   select.addEventListener('change',()=>{own.hidden=select.value!=='manual';input.required=select.value==='manual';if(!own.hidden)input.focus();});
+   form.append(row);rows.push({select,input});
+  }
+  const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');feedback.hidden=true;
+  const save=el('button','tk2m-prio-button primary','Save my three priorities');save.type='submit';
+  form.append(feedback,save);if(!autoOpen)form.append(button('Cancel editing','tk2m-prio-button',()=>{form.hidden=true;toggle.hidden=false;form.reset();for(const row of rows){row.select.dispatchEvent(new Event('change'));}banner(feedback,'');}));host.append(toggle,form);let busy=false;
+  form.addEventListener('submit',async event=>{
+   event.preventDefault();if(busy)return;
+   const choices=rows.map(({select,input})=>{if(select.value==='manual')return {kind:'manual',title:input.value};const [kind,id]=select.value.split(':');return {kind,id:Number(id)};});
+   if(choices.some(c=>!c.kind||(c.kind==='manual'&&!c.title.trim()))){banner(feedback,'Choose all three priorities.',true);return;}
+   busy=true;save.disabled=true;
+   try{await request('/submit',{plannedFor:summary.tomorrow,choices});const refreshed=await data(true);planForm(host,refreshed,{onSaved,autoOpen:false});notify();onSaved?.(refreshed);}
+   catch(error){banner(feedback,error.message,true);}
+   finally{busy=false;save.disabled=false;}
+  });
+ }
+ function ownerSummary(summary){
+  if(!summary)return null;
+  const wrapper=el('section','tk2m-prio-team');
+  wrapper.append(el('h4','','My Priorities / accountability'));
+  wrapper.append(el('p','tk2m-prio-meta',summary.submitted?'Tomorrow: three priorities submitted':summary.planDue?'Tomorrow: no complete three-priority submission recorded':'Tomorrow: not submitted yet'));
+  wrapper.append(groups(summary,{compact:true,allowOwnerRetire:cfg.user.role==='owner'}));
+  if(summary.audit){
+   const a=summary.audit;
+   const last=a.lastDismissal,ms=Number(last?.elapsed_ms||0);
+   wrapper.append(el('p','tk2m-prio-meta','Today’s observed interactions: '+a.displayed+' display(s), '+a.opened+' priority detail(s) opened, '+a.scrolled+' list scroll(s), '+a.dismissed+' dismissal(s). '+(last?'Last dismissal: '+fmt(last.recorded_at)+'; reported foreground review '+(ms/1000).toFixed(1)+'s.':'No dismissal observed.')));
+   const history=el('details','tk2m-prio-history');history.append(el('summary','','Previous seven calendar days — planning history'));
+   for(const day of summary.history||[])history.append(el('p','tk2m-prio-meta',day.day+': '+day.submitted+'/3 planned · '+day.open+' unresolved · '+day.completed+' completed · '+day.cancelled+' cancelled'));
+   history.append(el('p','tk2m-prio-meta','A displayed or dismissed reminder does not prove it was read. View the Owner-only Daily Screen Usage audit for individual recorded events.'));
+   wrapper.append(history);
+  }
+  return wrapper;
+ }
+ function mount(root){
+  if(!root||root.dataset.priorityMounted==='1')return;root.dataset.priorityMounted='1';root.classList.add('tk2m-prio-panel');
+  const header=el('div','tk2m-prio-header');header.append(el('h3','','My Priorities'));
+  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(refresh);root.append(header);
+  const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
+  const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
+  let currentObserver=null,busy=false,first=true;
+  function editing(){return Boolean(root.querySelector('form:not([hidden])'));}
+  async function load(force=false){
+   if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}
+   if(busy||(!force&&editing()))return;
+   if(force&&editing()&&!first){banner(feedback,'Finish or close the open priority form before refreshing.');return;}
+   busy=true;
+   try{const value=await data(true);if(!currentObserver)currentObserver=observer('my_day',root);list.replaceChildren(groups(value.summary,{own:true,observe:currentObserver,allowActions:true,compact:true,onUpdate:()=>{list.replaceChildren();void load();}}));planForm(planner,value,{onSaved:()=>{list.replaceChildren(groups(latest.summary,{own:true,observe:currentObserver,allowActions:true,compact:true}));}});banner(feedback,'');first=false;}
+   catch(error){banner(feedback,error.message,true);}
+   finally{busy=false;}
+  }
+  const refreshListener=()=>{if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}if(!editing())void load();};
+  mounted.add(refreshListener);const timer=setInterval(refreshListener,60000);void load();
+ }
+ function showBrief(host,summary,kind,root,onSaved){
+  if(!host||!summary)return null;
+  host.replaceChildren();host.classList.add('tk2m-prio-brief');
+  const o=observer(kind,root);
+  const heading=el('h3','','My Priorities');host.append(heading);
+  const list=el('div');host.append(list);
+  const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
+  renderSummary(summary);
+  if(kind==='afternoon'){
+   const planner=el('section','tk2m-prio-planner');host.append(planner);
+   planner.append(el('p','tk2m-prio-meta','Loading available priorities…'));
+   void data(true).then(value=>{if(!host.isConnected||root.hidden)return;renderSummary(value.summary);planForm(planner,value,{autoOpen:!value.summary.submitted,onSaved:refreshed=>{renderSummary(refreshed.summary);onSaved?.(refreshed.summary);}});}).catch(error=>{planner.replaceChildren(el('p','tk2m-prio-error',error.message));});
+  }
+  return o;
+ }
+ window.Talk2MePriorities={mount,showBrief,ownerSummary,refresh:()=>{latest=null;notify();}};
+})();

@@ -104,13 +104,13 @@ router.get('/api/tk2m/communications/people',requireAuth,async(req,res,next)=>{
 router.get('/api/tk2m/communications/brief',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
  res.set('Cache-Control','private, no-store');
- try{res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){next(error);}
+ try{res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){next(error);}
 });
 router.post('/api/tk2m/communications/brief/ack',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
  res.set('Cache-Control','private, no-store');
  try{
-  const result=await acknowledgeDailyBrief(db,req.session.user.id,req.body?.kind,new Date(),{includeActions:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'});
+  const result=await acknowledgeDailyBrief(db,req.session.user.id,req.body?.kind,new Date(),{includeActions:true,includePriorities:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'});
   if(result.status!==200)return res.status(result.status).json({ok:false,error:'Brief unavailable'});
   await trackEvent({staffId:req.session.user.id,eventType:'communications_brief_reviewed',
     screenKey:'communications-briefing',routePath:'/api/tk2m/communications/brief/ack',

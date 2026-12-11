@@ -4,6 +4,8 @@ const {requireOwner}=require('../middleware/auth');
 const {guard}=require('../middleware/tk2m-staff-delegation');
 const dailyAccess=guard('staff.usage.daily',['owner','manager'],requireOwner);
 const daily=require('../services/tk2m-daily-screen-usage');
+const priority=require('../services/tk2m-staff-priorities');
+const db=require('../config/db');
 const {captureStatus}=require('../services/usage-telemetry');
 const router=express.Router();
 
@@ -17,6 +19,10 @@ async function build(req,res,next,format){
  try{
   const data=await daily.report(req.query);
   data.captureStatus=captureStatus();
+  if(format==='html'&&process.env.CRM_LIVE_MODE==='true'&&req.session.user.role==='owner'){
+   try{data.priorityAudit=await priority.ownerAuditReport(db,req.session.user,data.filter,data.visibleStaff);}
+   catch(error){console.error('Priority audit unavailable:',error.code||error.message);data.priorityAuditUnavailable=true;}
+  }
   res.set('Cache-Control','private, no-store');
   if(format==='csv'){
    const rows=[['Section','Category','Screen','Tracking route / launcher','Status','Page views','Launcher clicks','Window opens','Button attempts','Staff with observations','Users observed','Logins','Logouts','First login (SAST)','Last login (SAST)','Last logout (SAST)','Alerts acknowledged','Briefings reviewed','Messages sent','Read receipts','Linked replies','Tasks seen','Tasks completed','Staff name','Role','Account status','First recorded activity (SAST)','Last recorded activity (SAST)','Unclassified events','Successful requests','Audited changes','Document responses']];

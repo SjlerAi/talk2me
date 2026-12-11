@@ -254,6 +254,7 @@
   '<section class="tk2m-brief-card">'+
   '<header class="tk2m-brief-red"><span data-tk2m-brief-time></span><h2 id="tk2m-brief-heading"></h2></header>'+
   '<p class="tk2m-brief-intro" data-tk2m-brief-intro></p>'+
+  '<div data-tk2m-brief-priorities></div>'+
   '<div class="tk2m-brief-numbers"><article><strong data-tk2m-brief-messages>0</strong><span>Received & unfinished</span></article><article><strong data-tk2m-brief-tasks>0</strong><span>Sent & unfinished</span></article></div>'+
   '<p class="tk2m-brief-carry" data-tk2m-brief-carry></p>'+
   '<div class="tk2m-brief-accountability" data-tk2m-brief-accountability></div>'+
@@ -264,6 +265,7 @@
   '<button type="button" class="primary" data-tk2m-brief-open="dismiss">Received — continue</button></footer>'+
   '</section>';
  document.body.appendChild(brief);
+ let briefPriorityObserver=null,briefHasPriorities=false;
  const morningOrAfternoon=()=>briefOpen;
  function showBrief(kind,data){
    briefOpen=kind;
@@ -279,6 +281,16 @@
    brief.querySelector('[data-tk2m-brief-carry]').textContent=morning
     ?'Outstanding communications remain in your combined list until completed.'
     :'Received and sent items requiring attention appear in one Communications list.';
+   const priorityHost=brief.querySelector('[data-tk2m-brief-priorities]');
+   priorityHost.replaceChildren();briefPriorityObserver?.dispose();briefPriorityObserver=null;
+   const planning=data.actionSummary?.priorities;briefHasPriorities=Boolean(planning);
+   const close=brief.querySelector('[data-tk2m-brief-open="dismiss"]');
+   const setCloseLabel=s=>{close.textContent=!morning&&s&&!s.submitted?'Dismiss without submitting':'Received — continue';};
+   setCloseLabel(planning);
+   if(planning){
+     briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel)||null;
+     if(!briefPriorityObserver)priorityHost.append(el('p','tk2m-prio-error','Priority review is unavailable. Refresh the CRM before continuing.'));
+   }
    renderActionBrief(data);
    const list=brief.querySelector('[data-tk2m-brief-list]');
    list.replaceChildren();
@@ -290,13 +302,15 @@
    brief.querySelector('[data-tk2m-brief-error]').hidden=true;
    brief.hidden=false;
    document.body.classList.add('tk2m-brief-active');
-   brief.querySelector('[data-tk2m-brief-open="dismiss"]').focus();
+   if(briefHasPriorities){const heading=brief.querySelector('#tk2m-brief-heading');heading.tabIndex=-1;heading.focus();}
+   else brief.querySelector('[data-tk2m-brief-open="dismiss"]').focus();
  }
  const actionLabels={task:'Instruction',upgrade:'Upgrade worklist',reminder:'Calendar reminder',followup:'Customer follow-up',callback:'Callback',inquiry:'Inquiry follow-up',review:'Awaiting acceptance'};
  const statusLabels={unread:'Not opened',seen:'Seen, not completed',in_progress:'In progress',pending:'Not completed',contacted:'Contacted; follow-up open',no_answer:'No answer; retry open',follow_up:'Follow-up open',open:'Open',scheduled:'Scheduled',awaiting_sender_ack:'Completion reported; awaiting acceptance'};
  function actionDetails(s,name,expanded=false){
    const d=el('details','tk2m-brief-person');d.open=expanded;
    d.append(el('summary','',name+' — '+s.dueOrEarlier+' due / overdue, '+s.open+' total open'));
+   if(!expanded&&s.priorities){const section=window.Talk2MePriorities?.ownerSummary(s.priorities);if(section)d.append(section);}
    const b=s.byBucket||{},u=s.byKind?.upgrade||{};
    const counts=el('div','tk2m-brief-action-counts');
    for(const [label,n] of [['Yesterday',b.yesterday],['Prior 2–7 days',b.previousWeek],['Older',b.older],['Today',b.today],['Future planned',b.future],['Upgrade lines open',u.open],['Upgrade lines due / overdue',u.ready],['Not opened',s.unread],['In progress',s.inProgress],['Completion recorded today',s.completedToday],['Declined upgrades today',s.declinedToday],['Awaiting acceptance',s.awaitingAcceptance]]){
@@ -332,8 +346,10 @@
    const errorEl=brief.querySelector('[data-tk2m-brief-error]');
    brief.querySelectorAll('button').forEach(b=>b.disabled=true);
    try{
-     await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
-     briefOpen=null;brief.hidden=true;document.body.classList.remove('tk2m-brief-active');
+     if(briefHasPriorities){
+       if(!briefPriorityObserver||!await briefPriorityObserver.close(where))throw Error('Review observation unavailable. Focus the CRM and try again.');
+     }else await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
+     briefOpen=null;brief.hidden=true;briefPriorityObserver?.dispose();briefPriorityObserver=null;briefHasPriorities=false;document.body.classList.remove('tk2m-brief-active');
      if(where!=='dismiss'){
        window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'?'outstanding':'today'});
      }
@@ -342,6 +358,7 @@
      briefBusy=false;brief.querySelectorAll('button').forEach(b=>b.disabled=false);
    }
  }
+ brief.addEventListener('scroll',event=>{if(briefPriorityObserver&&event.target?.scrollTop>0)void briefPriorityObserver.record('list_scrolled');},true);
  brief.querySelectorAll('[data-tk2m-brief-open]').forEach(btn=>
    btn.addEventListener('click',()=>acknowledgeBrief(btn.dataset.tk2mBriefOpen)));
  async function pollBrief(){
@@ -368,7 +385,7 @@
    if(brief.hidden)return;
    if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();}
    else if(event.key==='Tab'){
-     const controls=[...brief.querySelectorAll('button:not([disabled]),summary')].filter(node=>node.getClientRects().length);
+     const controls=[...brief.querySelectorAll('button:not([disabled]),summary,input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')].filter(node=>node.getClientRects().length);
      if(!controls.length)return;
      const i=controls.indexOf(document.activeElement);
      if(event.shiftKey&&i<=0){event.preventDefault();controls[controls.length-1].focus();}

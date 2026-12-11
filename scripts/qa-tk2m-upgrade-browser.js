@@ -116,7 +116,7 @@ async function run(){
   // real queries against the synthetic database; no live endpoints are used.
   app.get('/workspace',require('../src/middleware/auth').requireAuth,async(req,res)=>{
    if(req.query.open)return renderOsNavigation(req,res);
-   const u=req.session.user,config={basePath:'',isStaging:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
+   const u=req.session.user,config={basePath:'',isStaging:true,isLive:true,isManagement:u.role!=='staff',user:{id:u.id,name:u.full_name,role:u.role},status:{}};
    res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
     ['calendar-home-uat.css','tk2m-my-upgrades.css','tk2m-workspace-preview.css','tk2m-blue-red-refresh.css'].map(file=>'<link rel="stylesheet" href="/public/css/'+file+'">').join('')+
     '</head><body><div id="talk2me-os" class="t2m-approved-home-shell" data-tk2m-environment="TK2M LIVE"><aside class="t2m-os-sidebar"></aside><main id="os-workspace"></main></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify(config)+'</script><script defer src="/public/js/tk2m-my-upgrades.js"></script><script defer src="/public/js/calendar-home-uat.js"></script></body></html>');
@@ -630,6 +630,7 @@ async function run(){
   await goto(staff.p,'/workspace');
   const root=staff.p.locator('[data-home-upgrade-panel]');
   const top=staff.p.locator('[data-home-upgrades]'),right=staff.p.locator('[data-home-upgrades-carry]');
+  assert.equal(await right.evaluate(node=>node.previousElementSibling?.hasAttribute('data-home-personal-priorities')),true,'My Priorities must immediately precede My Upgrades in the actual right-hand rail');
   const waitCount=async n=>staff.p.waitForFunction(expected=>[...document.querySelectorAll('[data-my-upgrade-count]')].length===2&&[...document.querySelectorAll('[data-my-upgrade-count]')].every(e=>e.textContent===String(expected)),n);
   await waitCount(3);assert.equal(await staff.p.locator('[data-home-quick-send]').count(),1);
   assert.equal(await staff.p.locator('[data-os-app="messages"]').first().isVisible(),true);

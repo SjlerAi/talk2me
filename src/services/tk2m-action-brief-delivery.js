@@ -48,7 +48,7 @@ async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_UR
   await conn.beginTransaction();transaction=true;
   const [rows]=await conn.execute("SELECT s.id,s.full_name,s.role,s.email,COALESCE(p.work_digest_enabled,1) enabled FROM staff_users s LEFT JOIN staff_digest_preferences p ON p.staff_id=s.id WHERE "+staffSql.replace(/\b(id|is_active|deleted_at|password_hash|role|username|full_name)\b/g,'s.$1')+" ORDER BY s.full_name,s.id");
   const plan=deliveryPlan(rows);
-  const summaries=await loadActionBriefs(conn,plan.map(s=>s.id),now);
+  const summaries=await loadActionBriefs(conn,plan.map(s=>s.id),now,{includePriorities:true,includeAudit:true});
   const team=plan.map(s=>({name:s.full_name,role:s.role,...summaries.get(Number(s.id))}));
   await conn.commit();transaction=false;
   const results=[];

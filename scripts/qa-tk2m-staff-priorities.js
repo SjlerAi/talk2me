@@ -1,0 +1,166 @@
+'use strict';
+// Called only by the existing disposable MariaDB + Chromium CI fixture.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const svc=require('../src/services/tk2m-staff-priorities');
+const {dailyBrief}=require('../src/services/tk2m-communications-brief');
+const {loadActionBriefs}=require('../src/services/tk2m-staff-action-brief');
+const {render}=require('../src/services/tk2m-action-brief-mail');
+const staff={id:10,role:'staff'},other={id:20,role:'staff'},owner={id:1,role:'owner'},manager={id:2,role:'manager'};
+const afternoon=new Date('2026-12-11T14:30:00Z');
+const day2=new Date('2026-12-12T14:30:00Z'),day3=new Date('2026-12-13T14:30:00Z'),morning4=new Date('2026-12-14T05:00:00Z');
+const manual=title=>({kind:'manual',title});
+const linked=(kind,id)=>({kind,id});
+const plan=(plannedFor,choices)=>({plannedFor,choices});
+const read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
+async function migrate(db){
+ const [[identity]]=await db.query('SELECT DATABASE() db');
+ assert.equal(identity.db,'tk2m_staff_action_brief_qa');
+ // Old synthetic fixtures intentionally omitted columns that exist in live.
+ for(const table of ['calendar_personal_items','customer_followups','customer_callbacks','inquiries'])await db.query('ALTER TABLE '+table+' ADD COLUMN completed_at DATETIME NULL');
+ const tables=['staff_users','staff_tasks','staff_task_workflow','tk2m_upgrade_worklists','tk2m_upgrade_worklist_items','tk2m_upgrade_worklist_events','staff_attention_acknowledgments','calendar_personal_items','customer_followups','customer_callbacks','inquiries','daily_email_log'];
+ const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async t=>{const [rows]=await db.query('SELECT * FROM '+t+' ORDER BY 1');return [t,JSON.stringify(rows)];})));
+ const before=await snapshot();
+ const sql=read('migrations/042_staff_daily_priorities.sql');
+ await db.query(sql);assert.deepEqual(await snapshot(),before);
+ const [[p]]=await db.query('SELECT COUNT(*) n FROM tk2m_staff_priorities'),[[a]]=await db.query('SELECT COUNT(*) n FROM tk2m_priority_audit');
+ assert.equal(Number(p.n),0);assert.equal(Number(a.n),0);
+ console.log('TK2M_PRIORITY_ADDITIVE_MIGRATION_EXISTING_ROWS_PRESERVED_PASS');
+}
+async function exercise(db,browser){
+ const mine=await svc.getMine(db,staff,afternoon);
+ assert.ok(mine.candidates.some(x=>x.kind==='task'&&x.id===1));assert.ok(mine.candidates.some(x=>x.kind==='upgrade'&&x.id===100));
+ assert.ok(!mine.candidates.some(x=>x.kind==='task'&&x.id===20));
+ assert.ok(mine.summary.planDue);assert.equal(svc.saMinutes(new Date('2026-12-11T14:29:00Z')),989);
+ await assert.rejects(svc.submitPlan(db,staff,plan('2026-12-12',[manual('One'),manual('Two')]),afternoon),/exactly three/i);
+ await assert.rejects(svc.submitPlan(db,staff,plan('2026-12-12',[manual('Valid first'),linked('task',20),manual('Valid third')]),afternoon),/no longer available/i);
+ assert.equal((await svc.getMine(db,staff,afternoon)).summary.outstanding,0,'Partial batch must roll back');
+ const first=plan('2026-12-12',[linked('task',1),linked('upgrade',100),manual('Order stock discussed in the meeting')]);
+ const submits=await Promise.all([svc.submitPlan(db,staff,first,afternoon),svc.submitPlan(db,staff,first,afternoon)]);
+ assert.equal(submits.filter(x=>x.replayed).length,1);assert.equal(submits.filter(x=>!x.replayed).length,1);
+ assert.equal((await svc.getMine(db,staff,afternoon)).summary.outstanding,3);
+ await assert.rejects(svc.submitPlan(db,staff,plan('2026-12-12',[manual('Different 1'),manual('Different 2'),manual('Different 3')]),afternoon),/already been saved/i);
+ await assert.rejects(svc.submitPlan(db,staff,plan('2026-12-13',[manual('  order STOCK discussed in the meeting  '),manual('Check alarm'),manual('Check stock')]),day2),/already outstanding/i);
+ await assert.rejects(svc.submitPlan(db,staff,plan('2026-12-13',[linked('task',1),manual('Check alarm'),manual('Check stock')]),day2),/already planned/i);
+ await svc.submitPlan(db,staff,plan('2026-12-13',[linked('task',2),manual('Check alarm'),manual('Count stock')]),day2);
+ assert.equal((await svc.getMine(db,staff,day2)).summary.outstanding,6);
+ await svc.submitPlan(db,staff,plan('2026-12-14',[linked('followup',1),manual('Prepare display'),manual('Review store supplies')]),day3);
+ let s=(await svc.getMine(db,staff,morning4)).summary;assert.equal(s.outstanding,9);assert.equal(s.today.length,3);assert.equal(s.older.length,6);
+ const personal=s.older.find(x=>x.kind==='manual'),task=s.older.find(x=>x.kind==='task'&&x.sourceId===1),upgrade=s.older.find(x=>x.kind==='upgrade');
+ await assert.rejects(svc.resolvePriority(db,other,{id:personal.id,outcome:'completed',note:'Not my work'},morning4),/not available/i);
+ await assert.rejects(svc.resolvePriority(db,staff,{id:task.id,outcome:'completed',note:'Cannot close original'},morning4),/underlying CRM work/i);
+ await assert.rejects(svc.resolvePriority(db,staff,{id:personal.id,outcome:'completed',note:''},morning4),/reason/i);
+ await svc.resolvePriority(db,staff,{id:personal.id,outcome:'completed',note:'Stock order submitted'},morning4);
+ assert.equal((await svc.getMine(db,staff,morning4)).summary.outstanding,8);
+ await db.query("UPDATE staff_tasks SET status='completed',completed_at='2026-12-14 08:00:00' WHERE id=1");
+ await db.query("INSERT INTO staff_task_workflow VALUES(1,'awaiting_sender_ack')");
+ s=(await svc.getMine(db,staff,morning4)).summary;assert.equal(s.older.find(x=>x.id===task.id).status,'awaiting_acceptance');assert.equal(s.outstanding,8);
+ await db.query("UPDATE staff_task_workflow SET workflow_state='accepted' WHERE task_id=1");
+ assert.equal((await svc.getMine(db,staff,morning4)).summary.outstanding,7);
+ await db.query("UPDATE staff_tasks SET status='in_progress',completed_at=NULL WHERE id=1");
+ await db.query("UPDATE staff_task_workflow SET workflow_state='returned' WHERE task_id=1");
+ assert.equal((await svc.getMine(db,staff,morning4)).summary.outstanding,8);
+ await db.query("UPDATE staff_tasks SET assigned_to=20 WHERE id=1");
+ s=(await svc.getMine(db,staff,morning4)).summary;const moved=s.older.find(x=>x.id===task.id);assert.equal(moved.status,'needs_review');assert.equal(moved.path,null);assert.doesNotMatch(moved.title,/Late-night instruction/);
+ await assert.rejects(svc.retireReference(db,manager,{id:task.id,note:'Wrong role'},morning4),/Owner access/i);
+ await svc.retireReference(db,owner,{id:task.id,note:'Reassigned original work; retire reference only'},morning4);
+ const [[source]]=await db.query('SELECT assigned_to,status FROM staff_tasks WHERE id=1');assert.equal(Number(source.assigned_to),20);assert.equal(source.status,'in_progress');
+ await db.query("UPDATE tk2m_upgrade_worklist_items SET status='upgraded' WHERE worklist_id=100");
+ await db.query("UPDATE staff_tasks SET status='completed',completed_at='2026-12-14 08:00:00' WHERE id=9");
+ await db.query("INSERT INTO staff_task_workflow VALUES(9,'awaiting_sender_ack')");
+ assert.equal((await svc.getMine(db,staff,morning4)).summary.older.find(x=>x.id===upgrade.id).status,'awaiting_acceptance');
+ await db.query("UPDATE staff_task_workflow SET workflow_state='accepted' WHERE task_id=9");
+ assert.equal((await svc.getMine(db,staff,morning4)).summary.outstanding,6);
+ const owned=(await svc.getMine(db,staff,morning4)).summary.today[0];
+ const a=await svc.observe(db,staff,{event:'displayed',context:'morning'},morning4);
+ await assert.rejects(svc.observe(db,other,{event:'dismissed',context:'morning',viewId:a.viewId,elapsedMs:1},morning4),/expired/i);
+ await svc.observe(db,staff,{event:'item_opened',context:'morning',viewId:a.viewId,priorityId:owned.id,elapsedMs:1000},morning4);
+ await svc.observe(db,staff,{event:'list_scrolled',context:'morning',viewId:a.viewId,elapsedMs:1000},morning4);
+ const dismiss=await svc.observe(db,staff,{event:'dismissed',context:'morning',viewId:a.viewId,elapsedMs:999999999},morning4);assert.ok(dismiss.acknowledged);
+ assert.ok((await svc.observe(db,staff,{event:'dismissed',context:'morning',viewId:a.viewId,elapsedMs:1},morning4)).replayed);
+ const [[ack]]=await db.query("SELECT COUNT(*) n FROM staff_attention_acknowledgments WHERE staff_id=10 AND source_kind='morning' AND source_id=20261214");assert.equal(Number(ack.n),1);
+ await assert.rejects(svc.ownerHistory(db,staff,{staffId:20,day:'2026-12-14',days:7},morning4),/Owner access/i);
+ const history=await svc.ownerHistory(db,owner,{staffId:10,day:'2026-12-14',days:7},morning4);
+ assert.equal(history.events.filter(e=>e.event_type==='submitted').length,9);
+ assert.equal(history.events.filter(e=>e.event_type==='dismissed').length,1);
+ assert.ok(history.events.find(e=>e.event_type==='cancelled'&&Number(e.actor_staff_id)===1));
+ assert.ok(history.events.find(e=>e.event_type==='dismissed').elapsed_ms<999999999);
+ const audit=await svc.ownerAuditReport(db,owner,{first:'2026-12-08',last:'2026-12-14',days:7,staffId:10},[{id:10,full_name:'QA Staff A'}]);
+ assert.equal(audit.rows.length,7);assert.ok(audit.events.some(e=>e.event_type==='item_opened'));
+ const all=await loadActionBriefs(db,[1,10,20],morning4,{includePriorities:true,includeAudit:true});
+ const personalEmail=render({staff:{full_name:'QA Staff A'},summary:all.get(10),slot:'07:00',appUrl:'https://crm.tk2m.co.za'});
+ assert.match(personalEmail.text,/MY PRIORITIES/);assert.ok(personalEmail.text.indexOf('MY PRIORITIES')<personalEmail.text.indexOf('Total open:'));
+ assert.match(personalEmail.text,/Prepare display/);assert.doesNotMatch(personalEmail.text,/Observed today:/);
+ const team=[{name:'QA Staff A',...all.get(10)},{name:'QA Staff B',...all.get(20)}];
+ const managerEmail=render({staff:{full_name:'QA Gerda'},summary:all.get(1),team,slot:'18:00',appUrl:'https://crm.tk2m.co.za'});
+ assert.match(managerEmail.text,/NO COMPLETE THREE-PRIORITY SUBMISSION RECORDED|Not yet submitted/);
+ assert.match(managerEmail.text,/Observed today:/);assert.match(managerEmail.text,/Prepare display/);
+ console.log('TK2M_PRIORITY_3_6_9_ATOMIC_CARRY_LINKED_WORK_OWNER_AUDIT_EMAIL_PASS');
+ // Real route module under synthetic sessions. No production configuration or network.
+ const dbPath=require.resolve('../src/config/db'),previous=require.cache[dbPath],oldMode=process.env.CRM_LIVE_MODE;
+ require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:db};
+ process.env.CRM_LIVE_MODE='true';
+ const express=require('express'),{businessDate}=require('../src/middleware/auth');
+ const app=express();app.use(express.json());
+ const sessions={staff:{user:staff,loginDate:businessDate()},owner:{user:owner,loginDate:businessDate()},manager:{user:manager,loginDate:businessDate()}};
+ app.use((req,res,next)=>{req.session=sessions[req.get('X-QA-Actor')]||{};next();});
+ app.use(require('../src/routes/tk2m-staff-priorities'));
+ app.use((error,req,res,next)=>res.status(500).json({error:error.code||error.message}));
+ const server=app.listen(0,'127.0.0.1');
+ await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
+ const base='http://127.0.0.1:'+server.address().port;
+ try{
+  const call=(url,actor,body,csrf)=>fetch(base+url,{redirect:'manual',method:body?'POST':'GET',headers:{'X-QA-Actor':actor||'',...(body?{'Content-Type':'application/json','X-TK2M-Priority-CSRF':csrf||''}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  assert.equal((await call('/api/tk2m/priorities','')).status,302);
+  const got=await call('/api/tk2m/priorities','staff');assert.equal(got.status,200);const {csrf}=await got.json();assert.match(csrf,/^[a-f0-9]{64}$/);
+  assert.equal((await call('/api/tk2m/priorities/resolve','staff',{id:personal.id,outcome:'completed',note:'duplicate'},'wrong')).status,403);
+  assert.equal((await call('/api/tk2m/priorities/resolve','staff',{id:personal.id,outcome:'completed',note:'duplicate'},csrf)).status,409);
+  const foreign=(await svc.getMine(db,other,morning4)).summary;
+  assert.equal(foreign.outstanding,0);
+  assert.equal((await call('/api/tk2m/priorities/history?staffId=10&day='+businessDate()+'&days=7','manager')).status,403);
+  assert.equal((await call('/api/tk2m/priorities/history?staffId=10&day='+businessDate()+'&days=7','owner')).status,200);
+ }finally{await new Promise(r=>server.close(r));if(previous)require.cache[dbPath]=previous;else delete require.cache[dbPath];if(oldMode===undefined)delete process.env.CRM_LIVE_MODE;else process.env.CRM_LIVE_MODE=oldMode;}
+ console.log('TK2M_PRIORITY_ACTUAL_ROUTE_AUTH_CSRF_OWNER_ISOLATION_PASS');
+ // Render the exact client modules and styles with the real service and the
+ // same disposable database. All other requests are intercepted/aborted.
+ const js=read('public/js/tk2m-staff-priorities.js')+'\n'+read('public/js/tk2m-quick-communications.js');
+ const css=read('public/css/tk2m-quick-communications.css')+'\n'+read('public/css/tk2m-staff-priorities.css');
+ const context=await browser.newContext({viewport:{width:390,height:850}}),page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await context.route('**/*',async route=>{
+  const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
+  if(url.pathname==='/qa-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script></body></html>'});
+  try{
+   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,afternoon,{includeActions:true,includePriorities:true})});
+   if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,afternoon),csrf:'synthetic-csrf'}});
+   const body=route.request().postDataJSON();
+   if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,afternoon)});
+   if(url.pathname==='/api/tk2m/priorities/submit')return route.fulfill({json:await svc.submitPlan(db,other,body,afternoon)});
+  }catch(e){return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  return route.abort();
+ });
+ try{
+  await page.goto('https://crm.tk2m.co.za/qa-priority-brief');await page.bringToFront();
+  const dialog=page.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.getByRole('heading',{name:'Set My Priorities for Tomorrow'}).waitFor();
+  await dialog.getByRole('combobox',{name:'Priority 1 source'}).selectOption('task:20');
+  await dialog.getByRole('combobox',{name:'Priority 2 source'}).selectOption('manual');
+  await dialog.getByRole('textbox',{name:'Own priority 2'}).fill('Order new stock');
+  await dialog.getByRole('combobox',{name:'Priority 3 source'}).selectOption('manual');
+  await dialog.getByRole('textbox',{name:'Own priority 3'}).fill('Check shop alarm');
+  assert.equal(await dialog.getByRole('button',{name:'Dismiss without submitting'}).count(),1);
+  const bounds=await dialog.locator('.tk2m-brief-card').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=391);
+  fs.mkdirSync(path.join(process.cwd(),'qa-upgrade-browser-evidence'),{recursive:true});
+  await page.screenshot({path:path.join(process.cwd(),'qa-upgrade-browser-evidence','priority-16h30-mixed-plan-mobile.png'),fullPage:false});
+  await dialog.getByRole('button',{name:'Save my three priorities'}).click();
+  await dialog.getByText('Saved: 3 priorities for 2026-12-12.',{exact:false}).waitFor();
+  await dialog.locator('.tk2m-prio-item').filter({hasText:'Order new stock'}).locator('summary').click();
+  await dialog.getByRole('button',{name:'Received — continue'}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+ const verified=(await svc.getMine(db,other,afternoon)).summary;assert.equal(verified.outstanding,3);assert.equal(verified.next.length,3);
+ const [[dismissed]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND event_type='dismissed' AND context_kind='afternoon' AND detail LIKE '%3/3'");assert.equal(Number(dismissed.n),1);
+ console.log('TK2M_PRIORITY_RED_POPUP_MIXED_PLAN_MOBILE_DISMISSAL_PASS');
+}
+module.exports={migrate,exercise};
