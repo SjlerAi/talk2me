@@ -274,8 +274,13 @@ async function run(){
   await managerForm.locator('input[value="'+cap+'"]').check();
   await managerForm.locator('input[value="ownership.resolve"]').check();
   await managerForm.locator('input[value="tasks.coordinate"]').check();
-  await managerForm.getByRole('button',{name:'Save responsibilities'}).click();
-  await manager.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  const [managerSaveReply]=await Promise.all([
+    manager.p.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/my-responsibilities/10/delegations'),
+    managerForm.getByRole('button',{name:'Save responsibilities'}).click()
+  ]);
+  assert.equal(managerSaveReply.status(),303,await managerSaveReply.text().catch(()=>'(redirect)'));
+  await manager.p.waitForLoadState('domcontentloaded');
+  assert.ok(await manager.p.getByText('Additional responsibilities saved.',{exact:true}).isVisible(),'Manager grant save readback '+manager.p.url()+' '+(await manager.p.locator('body').innerText()).slice(0,1800));
   assert.equal(await code(staff.c,report),200);
   assert.equal(await code(staff.c,base+'/approvals?tab=client_claims'),200);
   await goto(staff.p,'/my-responsibilities');
