@@ -7,6 +7,7 @@ const {listInbox}=require('../services/tk2m-unified-inbox');
 const {myDayCommunications,CUTOVER_DAY}=require('../services/tk2m-myday-communications');
 const {positiveId,chatToken}=require('../services/tk2m-staff-attention');
 const {trackEvent}=require('../services/usage-telemetry');
+const reminders=require('../services/tk2m-owner-reminders');
 const router=express.Router();
 const enabled=String(process.env.CRM_LIVE_MODE||'').toLowerCase()==='true';
 router.post('/api/tk2m/communications/hide-team',requireAuth,async(req,res,next)=>{
@@ -104,7 +105,7 @@ router.get('/api/tk2m/communications/people',requireAuth,async(req,res,next)=>{
 router.get('/api/tk2m/communications/brief',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
  res.set('Cache-Control','private, no-store');
- try{res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeEarly:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){next(error);}
+ try{const manual=req.query.reminderId?await reminders.recipientRequest(db,req.session.user,req.query.reminderId,req.query.clientId):null;res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeEarly:true,manual,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){if(error.expose&&[400,403,404,409].includes(error.status))return res.status(error.status).json({ok:false,error:error.message});next(error);}
 });
 router.post('/api/tk2m/communications/brief/ack',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
