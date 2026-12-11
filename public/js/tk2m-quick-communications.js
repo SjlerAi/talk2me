@@ -348,8 +348,7 @@
    try{
      if(briefHasPriorities){
        if(!briefPriorityObserver||!await briefPriorityObserver.close(where))throw Error('Review observation unavailable. Focus the CRM and try again.');
-     }
-     await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
+     }else await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
      briefOpen=null;brief.hidden=true;briefPriorityObserver?.dispose();briefPriorityObserver=null;briefHasPriorities=false;document.body.classList.remove('tk2m-brief-active');
      if(where!=='dismiss'){
        window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'?'outstanding':'today'});

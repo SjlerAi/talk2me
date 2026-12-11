@@ -40,7 +40,7 @@
   function start(){
    if(started||disposed||closed||!active())return;
    started=true;update();
-   queue=queue.then(async()=>{await data();const r=await request('/observe',{event:'displayed',context});viewId=r.viewId;});
+   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request('/observe',{event:'displayed',context});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
    queue.catch(()=>{});
   }
   function record(event,priorityId,destination){
@@ -49,8 +49,8 @@
    const key=event+':'+(priorityId||0);if(recorded.has(key))return queue;recorded.add(key);
    const elapsedMs=duration();
    queue=queue.catch(()=>{}).then(async()=>{
-    if(!viewId)return false;
-    await request('/observe',{event,context,viewId,priorityId,destination,elapsedMs});return true;
+    if(!viewId){recorded.delete(key);return false;}
+    const result=await request('/observe',{event,context,viewId,priorityId,destination,elapsedMs});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
    }).catch(error=>{recorded.delete(key);throw error;});
    queue.catch(()=>{});
    return queue;
@@ -71,7 +71,7 @@
   if(window.Talk2MeOS?.windows?.open)window.Talk2MeOS.windows.open(options);
   else window.open(options.url,'_blank','noopener,noreferrer');
  }
- function itemCard(item,{own=false,observe=null,allowActions=false,onUpdate=null}={}){
+ function itemCard(item,{own=false,observe=null,allowActions=false,onUpdate=null,allowOwnerRetire=false}={}){
   const details=el('details','tk2m-prio-item'),head=el('summary','tk2m-prio-item-head');
   const title=el('strong','',item.rank+'. '+item.title),state=el('span','tk2m-prio-state '+item.status,statusLabel[item.status]||'Review required');
   head.append(title,state);details.append(head);
@@ -93,13 +93,18 @@
    });
   }
   if(item.kind!=='manual'&&item.status==='needs_review')body.append(el('p','tk2m-prio-meta','The original work is no longer available to this staff member. It remains outstanding until management resolves the reference.'));
+  if(allowOwnerRetire&&item.kind!=='manual'&&item.status==='needs_review'){
+   const form=el('form','tk2m-prio-resolve');form.hidden=true;const label=el('label','','Reason to retire the unavailable planning reference'),note=el('textarea');note.required=true;note.maxLength=900;note.rows=3;label.append(note);const feedback=el('p','tk2m-prio-feedback');feedback.hidden=true;const save=el('button','tk2m-prio-button primary','Confirm retirement');save.type='submit';
+   form.append(label,feedback,save,button('Back','tk2m-prio-button',()=>{form.hidden=true;form.reset();}));const open=button('Retire unavailable reference','tk2m-prio-button',()=>{form.hidden=false;note.focus();});body.append(open,form);
+   form.addEventListener('submit',async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;try{await data();await request('/retire-reference',{id:item.id,note:note.value});state.textContent='Cancelled by Owner';state.className='tk2m-prio-state cancelled';form.hidden=true;open.hidden=true;body.append(el('p','tk2m-prio-success','Planning reference retired and audited. Original CRM work was not changed.'));}catch(error){banner(feedback,error.message,true);}finally{save.disabled=false;}});
+  }
   details.append(body);return details;
  }
- function groups(summary,{own=false,observe=null,allowActions=false,onUpdate=null,compact=false}={}){
+ function groups(summary,{own=false,observe=null,allowActions=false,onUpdate=null,compact=false,allowOwnerRetire=false}={}){
   const wrapper=el('div','tk2m-prio-groups'),scroll=el('div','tk2m-prio-scroll');
   wrapper.append(el('p','tk2m-prio-summary',summary.outstanding+' outstanding · '+summary.due+' due / carried forward · '+summary.completedToday+' completed today'));
   const sections=[['Today — '+summary.day,summary.today],['Older outstanding — carried forward',summary.older],['Tomorrow — '+summary.tomorrow,summary.next],['Future planned',summary.future]];
-  for(const [label,list] of sections){const section=el('section','tk2m-prio-group');section.append(el('h4','',label));if(!list.length)section.append(el('p','tk2m-prio-meta',label.startsWith('Tomorrow')?(summary.planDue?'No three-priority submission recorded':'Not submitted yet'):'No priorities recorded.'));else for(const item of list)section.append(itemCard(item,{own,observe,allowActions,onUpdate}));scroll.append(section);}
+  for(const [label,list] of sections){const section=el('section','tk2m-prio-group');section.append(el('h4','',label));if(!list.length)section.append(el('p','tk2m-prio-meta',label.startsWith('Tomorrow')?(summary.planDue?'No three-priority submission recorded':'Not submitted yet'):'No priorities recorded.'));else for(const item of list)section.append(itemCard(item,{own,observe,allowActions,onUpdate,allowOwnerRetire}));scroll.append(section);}
   if(compact)scroll.classList.add('compact');
   if(observe)scroll.addEventListener('scroll',()=>{if(scroll.scrollTop>0)void observe.record('list_scrolled');},{passive:true});
   wrapper.append(scroll);
@@ -145,7 +150,7 @@
   const wrapper=el('section','tk2m-prio-team');
   wrapper.append(el('h4','','My Priorities / accountability'));
   wrapper.append(el('p','tk2m-prio-meta',summary.submitted?'Tomorrow: three priorities submitted':summary.planDue?'Tomorrow: no complete three-priority submission recorded':'Tomorrow: not submitted yet'));
-  wrapper.append(groups(summary,{compact:true}));
+  wrapper.append(groups(summary,{compact:true,allowOwnerRetire:cfg.user.role==='owner'}));
   if(summary.audit){
    const a=summary.audit;
    const last=a.lastDismissal,ms=Number(last?.elapsed_ms||0);

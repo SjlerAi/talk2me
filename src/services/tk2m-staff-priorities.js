@@ -52,7 +52,7 @@ function stateFor(p){
  if(state==='archived')return {status:'needs_review',when:null,canOpen:false};
  if(p.source_kind==='task'&&state==='completed'&&p.workflow_state==='awaiting_sender_ack')return {status:'awaiting_acceptance',when:null,canOpen:true};
  if(p.source_kind==='task'&&state==='completed'&&p.workflow_state&&!['accepted','awaiting_sender_ack'].includes(p.workflow_state))return {status:'needs_review',when:null,canOpen:false};
- if(state==='completed'||(p.source_kind==='inquiry'&&state==='closed'))return {status:'completed',when:p.source_when,canOpen:false};
+ if(state==='completed'||(p.source_kind==='inquiry'&&state==='resolved'))return {status:'completed',when:p.source_when,canOpen:false};
  if(p.source_kind==='inquiry'&&!openInquiries.has(state))return {status:'needs_review',when:null,canOpen:false};
  if(p.source_kind==='followup'&&p.source_archived)return {status:'needs_review',when:null,canOpen:false};
  if(p.source_kind==='callback'&&p.source_archived)return {status:'needs_review',when:null,canOpen:false};
@@ -70,7 +70,7 @@ async function priorityRows(db,ids){
  " CASE p.source_kind WHEN 'task' THEN t.assigned_to WHEN 'upgrade' THEN w.recipient_staff_id WHEN 'reminder' THEN r.assigned_to WHEN 'followup' THEN f.assigned_to WHEN 'callback' THEN c.assigned_to WHEN 'inquiry' THEN COALESCE(q.assigned_staff_id,q.staff_id) END source_owner,"+
  " CASE p.source_kind WHEN 'task' THEN t.status WHEN 'upgrade' THEN ut.status WHEN 'reminder' THEN r.status WHEN 'followup' THEN f.status WHEN 'callback' THEN c.status WHEN 'inquiry' THEN q.status END source_status,"+
  " CASE p.source_kind WHEN 'task' THEN tw.workflow_state WHEN 'upgrade' THEN uw.workflow_state END workflow_state,"+
- " DATE_FORMAT(CASE p.source_kind WHEN 'task' THEN t.completed_at WHEN 'upgrade' THEN ut.completed_at WHEN 'reminder' THEN r.completed_at WHEN 'followup' THEN f.completed_at WHEN 'callback' THEN c.completed_at END,'%Y-%m-%d %H:%i:%s') source_when,"+
+ " DATE_FORMAT(CASE p.source_kind WHEN 'task' THEN t.completed_at WHEN 'upgrade' THEN ut.completed_at WHEN 'reminder' THEN r.completed_at WHEN 'followup' THEN f.completed_at WHEN 'callback' THEN c.completed_at WHEN 'inquiry' THEN q.completed_at END,'%Y-%m-%d %H:%i:%s') source_when,"+
  " CASE p.source_kind WHEN 'followup' THEN f.archived_at WHEN 'callback' THEN c.archived_at END source_archived,q.follow_up_at source_due,"+
  " (SELECT COUNT(*) FROM tk2m_upgrade_worklist_items i WHERE i.worklist_id=w.id) upgrade_total,"+
  " (SELECT COUNT(*) FROM tk2m_upgrade_worklist_items i WHERE i.worklist_id=w.id AND i.status NOT IN ('upgraded','declined')) upgrade_open"+
@@ -228,7 +228,7 @@ async function observe(db,user,input,now=new Date()){
   const [[start]]=await conn.execute("SELECT context_kind,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,day,viewId]);
   if(!start||start.context_kind!==context)throw fail(409,'Review session expired.');
   const [[closed]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type='dismissed' LIMIT 1",[actor.id,viewId]);
-  if(closed)return {ok:true,closed:true};
+  if(closed)return {ok:true,closed:true,replayed:true,acknowledged:event==='dismissed'&&context!=='my_day'};
   let priorityId=0;
   if(event==='item_opened'){
    priorityId=int(input.priorityId);if(!priorityId)throw fail(400,'Invalid priority.');
@@ -243,7 +243,9 @@ async function observe(db,user,input,now=new Date()){
   }
   const [[prior]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type=? AND priority_id=?",[actor.id,viewId,event,priorityId]);
   if(!prior)await appendAudit(conn,{staffId:actor.id,day,context,viewId,event,priorityId,elapsed,detail});
-  return {ok:true};
+  const acknowledged=event==='dismissed'&&context!=='my_day';
+  if(acknowledged)await conn.execute("INSERT IGNORE INTO staff_attention_acknowledgments (staff_id,source_kind,source_id,source_key,ack_method) VALUES (?,?,?,'communications-brief','reviewed')",[actor.id,context,Number(day.replace(/-/g,''))]);
+  return {ok:true,acknowledged,replayed:Boolean(prior)};
  });
 }
 async function ownerHistory(db,user,{staffId,day,days=7}={},now=new Date()){
@@ -257,4 +259,25 @@ async function ownerHistory(db,user,{staffId,day,days=7}={},now=new Date()){
  const [events]=await db.execute("SELECT id,actor_staff_id,DATE_FORMAT(business_day,'%Y-%m-%d') business_day,context_kind,view_id,event_type,priority_id,elapsed_ms,detail,DATE_FORMAT(recorded_at,'%Y-%m-%d %H:%i:%s') recorded_at FROM tk2m_priority_audit WHERE staff_id=? AND business_day BETWEEN ? AND ? ORDER BY recorded_at,id",[selected,first,day]);
  return {ok:true,staff:{id:selected,name:person.full_name},first,day,priorities:rows,events:events.map(r=>({...r,elapsed_ms:r.elapsed_ms==null?null:Number(r.elapsed_ms)}))};
 }
-module.exports={saMinutes,priorityRows,summarise,loadPriorityBriefs,getMine,submitPlan,resolvePriority,retireReference,observe,ownerHistory};
+async function ownerAuditReport(db,user,filter,people){
+ const actor=await activeActor(db,user);
+ if(actor.role!=='owner')throw fail(403,'Owner access required.');
+ const ids=[...new Set(people.map(p=>int(p.id)).filter(Boolean))];
+ if(!ids.length)return {rows:[],events:[],priorities:[]};
+ const first=filter.first,last=filter.last;
+ if(![1,7,30].includes(Number(filter.days))||shift(first,Number(filter.days)-1)!==last)throw fail(400,'Invalid audit dates.');
+ const ph=ids.map(()=>'?').join(',');
+ const [events]=await db.execute("SELECT a.id,a.staff_id,a.actor_staff_id,DATE_FORMAT(a.business_day,'%Y-%m-%d') business_day,a.context_kind,a.view_id,a.event_type,a.priority_id,a.elapsed_ms,a.detail,DATE_FORMAT(a.recorded_at,'%Y-%m-%d %H:%i:%s') recorded_at,actor.full_name actor_name FROM tk2m_priority_audit a LEFT JOIN staff_users actor ON actor.id=a.actor_staff_id WHERE a.staff_id IN ("+ph+") AND a.business_day BETWEEN ? AND ? ORDER BY a.recorded_at,a.id",[...ids,first,last]);
+ const priorities=await priorityRows(db,ids),rows=[];
+ for(const person of people)for(let offset=0;offset<Number(filter.days);offset++){
+  const day=shift(last,-offset),plannedFor=shift(day,1),own=priorities.filter(p=>p.staffId===Number(person.id)&&p.plannedFor===plannedFor);
+  const observed=events.filter(e=>Number(e.staff_id)===Number(person.id)&&e.business_day===day);
+  const summarize=context=>{
+   const list=observed.filter(e=>e.context_kind===context),dismissals=list.filter(e=>e.event_type==='dismissed');
+   return {displayed:list.filter(e=>e.event_type==='displayed').length,opened:list.filter(e=>e.event_type==='item_opened').length,scrolled:list.filter(e=>e.event_type==='list_scrolled').length,dismissed:dismissals.length,last:dismissals.at(-1)||null};
+  };
+  rows.push({staffId:Number(person.id),name:person.full_name,day,plannedFor,planned:own.length,open:own.filter(p=>!terminal.has(p.status)).length,completed:own.filter(p=>p.status==='completed').length,cancelled:own.filter(p=>p.status==='cancelled').length,morning:summarize('morning'),afternoon:summarize('afternoon'),myDay:summarize('my_day')});
+ }
+ return {rows,events:filter.staffId?events:[],priorities:filter.staffId?priorities.filter(p=>p.plannedFor>=first&&p.plannedFor<=shift(last,1)):[]};
+}
+module.exports={saMinutes,priorityRows,summarise,loadPriorityBriefs,getMine,submitPlan,resolvePriority,retireReference,observe,ownerHistory,ownerAuditReport};
