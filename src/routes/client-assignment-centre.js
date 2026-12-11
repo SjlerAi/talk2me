@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto=require('node:crypto');
 const delegation=require('../middleware/tk2m-staff-delegation');
-const {reassignAccount}=require('../services/legacy-client-claim-decision');
+const {reassignAccount,changeCanonicalOwnership}=require('../services/legacy-client-claim-decision');
 const ownership=require('../services/customer-ownership-evidence');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -93,12 +93,12 @@ async function loadAccountGroups() {
     WHERE a.is_active=1
     ORDER BY a.client_id,a.id`);
 
-  const [accountRows]=await db.query(`SELECT a.id,a.account_number,a.account_number_normalised,a.account_status,a.assigned_staff_id,s.full_name assigned_staff_name
+  const [accountRows]=await db.query(`SELECT a.id,a.account_number,a.account_number_normalised,a.account_status,a.assigned_staff_id,a.display_name,a.assignment_confirmed_at,s.full_name assigned_staff_name
     FROM customer_accounts a LEFT JOIN staff_users s ON s.id=a.assigned_staff_id ORDER BY a.id`);
-  const [fixedRows]=await db.query(`SELECT f.id,f.account_id,f.account_number,f.account_number_normalised,f.linked_mobile_account_number,f.linked_client_id,f.account_status,f.assigned_staff_id,s.full_name assigned_staff_name
+  const [fixedRows]=await db.query(`SELECT f.id,f.account_id,f.account_number,f.account_number_normalised,f.linked_mobile_account_number,f.linked_client_id,f.account_status,f.assigned_staff_id,f.customer_name,s.full_name assigned_staff_name
     FROM fixed_accounts f LEFT JOIN staff_users s ON s.id=f.assigned_staff_id ORDER BY f.id`);
 
-  const [pendingRows] = await db.query(`SELECT r.id,r.request_type,r.record_id,r.client_id,r.account_number,r.requested_by,r.created_at,
+  const [pendingRows] = await db.query(`SELECT r.id,r.request_type,r.record_id,r.client_id,r.account_number,r.requested_by,r.status,r.created_at,
       c.account_id,c.account_number client_account_number,u.full_name pending_requested_by_name
     FROM data_change_requests r
     LEFT JOIN clients c ON c.id=r.client_id
@@ -125,15 +125,17 @@ async function loadAccountGroups() {
     groupedRows.get(key).push(row);
   }
 
-  const groups = [];
-  for (const [key, rows] of groupedRows.entries()) {
-    const main = selectMainRecord(rows);
-    const accountNumber = rows.map(row => clean(row.account_number)).find(Boolean) || null;
-    const keys=[key,...rows.flatMap(r=>[numberKey(r.account_number),idKey(r.account_id),clientKey(r.id)])].filter(Boolean);
-    const evidence=ownership.inspect({clients:rows,accounts:matches(accounts,keys),assignments:matches(assignments,keys),fixedAccounts:matches(fixed,keys),accountNumber});
-    const assignment=!evidence.disputed&&evidence.owners.length===1?evidence.owners[0]:null;
+  const groups = [],coveredFixed=new Set();
+  function makeGroup(key,rows,canonical=null){
+    const main=rows.length?selectMainRecord(rows):{id:null,client_name:canonical?.display_name||'Fixed account',lifecycle_status:'fixed'};
+    const accountNumber=rows.map(row=>clean(row.account_number)).find(Boolean)||canonical?.account_number||null;
+    const keys=[key,numberKey(accountNumber),idKey(canonical?.id),...rows.flatMap(r=>[numberKey(r.account_number),idKey(r.account_id),clientKey(r.id)])].filter(Boolean);
+    const relatedFixed=matches(fixed,keys),relatedAccounts=matches(accounts,keys);
     const pendingClaims=matches(claims,keys).sort((a,b)=>Number(a.id)-Number(b.id));
-    const pending=pendingClaims[0]||null;
+    const input={clients:rows,accounts:relatedAccounts,assignments:matches(assignments,keys),fixedAccounts:relatedFixed,accountNumber,pendingClaims};
+    const evidence=ownership.inspect(input),pending=pendingClaims[0]||null;
+    relatedFixed.forEach(f=>coveredFixed.add(Number(f.id)));
+    const assignment=!evidence.disputed&&evidence.owners.length===1?evidence.owners[0]:null;
     groups.push({
       ...main,
       account_number: accountNumber,
@@ -147,23 +149,39 @@ async function loadAccountGroups() {
       ownership_evidence:evidence.owners,
       ownership_issues:evidence.issues,
       linked_fixed_count:evidence.fixedCount,
-      can_reallocate:!evidence.disputed&&Boolean(evidence.account)&&!evidence.fixedCount,
+      fixed_only:rows.length===0,
+      fixed_record_id:relatedFixed.find(ownership.activeFixed)?.id||null,
+      canonical_account_id:evidence.account?.id||null,
+      ownership_revision:ownership.revision(input),
+      ownership_incomplete:evidence.incomplete,
+      ownership_verified:evidence.verified,
+      can_reallocate:!evidence.disputed&&evidence.verified,
+      can_reconcile:evidence.verified&&(evidence.disputed||evidence.incomplete),
       pending_claim_count:pendingClaims.length,
       pending_claim_id: pending?.id || null,
       pending_requested_by: pending?.requested_by || null,
       pending_requested_by_name: pending?.pending_requested_by_name || null,
       pending_requested_at: pending?.created_at || null,
-      search_text: rows.flatMap(row => [row.client_name,row.cell_number,row.email,row.account_number,row.city_town,row.main_contact_name])
+      search_text: [...rows.flatMap(row => [row.client_name,row.cell_number,row.email,row.account_number,row.city_town,row.main_contact_name]),accountNumber,evidence.account?.display_name,...relatedFixed.map(f=>f.customer_name)]
         .filter(Boolean).join(' ').toLowerCase()
     });
   }
-
+  for(const [key,rows] of groupedRows)makeGroup(key,rows);
+  // Include canonical fixed-only accounts in management, assigned and review
+  // views, without fabricating a mobile client ID for the staff bulk form.
+  const mobileCanonical=new Set(groups.map(g=>Number(g.canonical_account_id)).filter(Boolean));
+  for(const account of accountRows){
+    if(mobileCanonical.has(Number(account.id)))continue;
+    const k=numberKey(account.account_number),keys=[k,idKey(account.id)].filter(Boolean);
+    const rows=matches(fixed,keys).filter(ownership.activeFixed);
+    if(rows.some(f=>!coveredFixed.has(Number(f.id))))makeGroup(k||idKey(account.id),[],account);
+  }
   return groups;
 }
 
 async function unassignedCount() {
   const groups = await loadAccountGroups();
-  return groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length;
+  return groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length;
 }
 
 async function loadScopeClients(conn, client, lock = false) {
@@ -244,7 +262,7 @@ router.get('/api/client-assignments/status', requireAuth, async (req, res, next)
       WHERE request_type IN ('claim_client','claim_account') AND requested_by=:userId AND status IN ('pending_manager','pending_owner')`, { userId });
     res.json({
       ok: true,
-      unassignedCount: groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length,
+      unassignedCount: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length,
       myClientCount: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       myPendingClaimCount: Number(requests?.total || 0)
     });
@@ -267,11 +285,11 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     if(view==='manage'&&!canAssign)return res.status(403).render('error',{title:'Access denied',message:'Account reassignment has not been granted.'});
     const q = clean(req.query.q, 200);
     let assignmentStaff=[];
-    if(view==='manage'){
+    if(view==='manage'||(view==='review'&&canResolve)){
       res.set('Cache-Control','private, no-store');
       if(!req.session.assignmentManagementCsrf)req.session.assignmentManagementCsrf=crypto.randomBytes(32).toString('hex');
-      [assignmentStaff]=await db.query('SELECT id,full_name FROM staff_users WHERE is_active=1 AND deleted_at IS NULL ORDER BY full_name,id');
-      if(!['owner','manager'].includes(req.session.user.role))assignmentStaff=assignmentStaff.filter(x=>Number(x.id)!==userId);
+      [assignmentStaff]=await db.query('SELECT id,full_name,role FROM staff_users WHERE is_active=1 AND deleted_at IS NULL ORDER BY full_name,id');
+      if(!['owner','manager'].includes(req.session.user.role))assignmentStaff=assignmentStaff.filter(x=>Number(x.id)!==userId&&x.role!=='owner');
     }
     let clients = [];
     let requests = [];
@@ -297,10 +315,10 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests = requests.map(requestDetails);
     } else {
       clients = groups.filter(group => {
-        if (view === 'unassigned' && (group.assigned_staff_id||group.ownership_disputed)) return false;
+        if (view === 'unassigned' && (group.fixed_only||group.assigned_staff_id||group.ownership_disputed)) return false;
         if (view === 'mine' && Number(group.assigned_staff_id) !== userId) return false;
         if (view === 'all' && !group.assigned_staff_id&&!group.ownership_disputed) return false;
-        if (view === 'review' && !group.ownership_disputed&&!group.pending_claim_id) return false;
+        if (view === 'review' && !group.ownership_disputed&&!group.ownership_incomplete&&!group.pending_claim_id) return false;
         if(view==='manage'&&!q)return false;
         if (q && !group.search_text.includes(q.toLowerCase())) return false;
         return true;
@@ -316,12 +334,12 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       FROM data_change_requests WHERE request_type IN ('claim_client','claim_account')`, { userId });
 
     const counts = {
-      unassigned_count: groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length,
+      unassigned_count: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length,
       mine_count: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       requests_count: Number(requestCounts?.requests_count || 0),
       pending_count: Number(requestCounts?.pending_count || 0),
       assigned_count: groups.filter(group => group.assigned_staff_id).length,
-      ownership_review_count:groups.filter(group=>group.ownership_disputed||group.pending_claim_id).length
+      ownership_review_count:groups.filter(group=>group.ownership_disputed||group.ownership_incomplete||group.pending_claim_id).length
     };
 
     res.render('client-assignment-centre', {
@@ -354,6 +372,24 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
   } catch (error) {
     next(error);
   }
+});
+
+router.post('/accounts/:id/ownership',requireAuth,async(req,res,next)=>{
+  const a=req.body?.csrf,b=req.session.assignmentManagementCsrf;
+  if(typeof a!=='string'||typeof b!=='string'||!/^[a-f0-9]{64}$/.test(a)||!/^[a-f0-9]{64}$/.test(b)||!crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex')))return res.sendStatus(403);
+  if(req.body.confirm!=='1')return res.status(400).render('error',{title:'Confirmation required',message:'Confirm the complete account ownership decision before saving.'});
+  const operation=String(req.body.operation||'');
+  const query=new URLSearchParams({view:operation==='reconcile'?'review':'manage',q:clean(req.body.q,200)});
+  if(String(req.body.panel||'')==='1')query.set('panel','1');
+  try{
+    await changeCanonicalOwnership(req.params.id,req.body.staff_id,{user:req.session.user,allowDelegated:delegation.enabled(res),reason:req.body.reason,operation,revision:req.body.ownership_revision});
+    query.set('reassigned','1');
+  }catch(e){
+    if(e.statusCode===403)return res.sendStatus(403);
+    if(!e.statusCode)return next(e);
+    query.set('assignment_error',e.message);
+  }
+  return res.redirect(res.locals.basePath+'/clients/assignment-centre?'+query.toString());
 });
 
 router.post('/clients/:id/reassign', requireAuth, async (req,res,next)=>{

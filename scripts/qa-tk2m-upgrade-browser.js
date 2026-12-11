@@ -55,7 +55,7 @@ async function run(){
   `);
   // Existing contact-audience query columns, synthetic database only.
   await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20), ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD linked_client_id BIGINT UNSIGNED NULL');
-  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20); UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
+  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20), ADD assignment_confirmed_at DATETIME NULL; UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
   await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
@@ -894,7 +894,18 @@ async function run(){
   await shot(owner.p,'canonical-ownership-evidence-conflict');
   await goto(owner.p,'/clients/assignment-centre?view=manage&q=QA-ACCOUNT');
   await evidenceFrame.getByText('Resolve conflicting evidence before transferring.',{exact:true}).waitFor();
-  assert.equal(await evidenceFrame.locator('form[action$="/reassign"]').count(),0);
+  assert.equal(await evidenceFrame.locator('form[action$="/ownership"]').count(),0);
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  const evidenceResolution=evidenceFrame.locator('.assignment-client-card').filter({hasText:'Synthetic Line 101'});
+  await evidenceResolution.getByText('Resolve account ownership evidence',{exact:true}).click();
+  const evidenceForm=evidenceResolution.locator('form[action="/accounts/1/ownership"]');
+  assert.equal(await evidenceForm.locator('input[name=operation]').inputValue(),'reconcile');
+  await evidenceForm.locator('select[name=staff_id]').selectOption('10');
+  await evidenceForm.locator('input[name=reason]').fill('Synthetic browser decision');
+  await evidenceForm.locator('input[name=confirm]').check();
+  await shot(owner.p,'canonical-ownership-resolution-form');
+  // This early fixture does not mount all transaction tables; the real
+  // canonical write is exercised against the complete MariaDB fixture.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
   await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
   await evidenceFrame.getByRole('heading',{name:'No matching accounts'}).waitFor();

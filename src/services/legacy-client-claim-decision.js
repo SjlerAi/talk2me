@@ -3,6 +3,7 @@
 const db = require('../config/db');
 const { normaliseAccount } = require('./client-claim');
 const {decodeProposal,requiresOwner}=require('./approval-proposal');
+const ownership=require('./customer-ownership-evidence');
 
 const PENDING = new Set(['pending_manager', 'pending_owner']);
 const TERMINAL = new Set(['applied', 'rejected', 'cancelled']);
@@ -542,6 +543,60 @@ async function reassignAccount(clientIdValue, recipientValue, options = {}, data
   }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
 
+// Canonical account ownership action used by the management register. This
+// is deliberately not a fabricated claim: existing pending claims must be
+// resolved in their own audited workflow. Supports mobile, fixed and mixed
+// accounts with exact, unambiguous relational evidence.
+async function changeCanonicalOwnership(accountIdValue,recipientValue,options={},database=db){
+  const actor=options.user,actorId=positiveId(actor?.id),accountId=positiveId(accountIdValue),recipient=positiveId(recipientValue);
+  const operation=String(options.operation||''),reason=clean(options.reason,1000),revision=String(options.revision||'');
+  if(!actorId||!accountId||!recipient||!reason||!['transfer','reconcile'].includes(operation)||!/^[a-f0-9]{64}$/.test(revision))
+    throw decisionError('Select a valid account, staff member, decision and reason. Reload the account before confirming.',400);
+  const baseline=['owner','manager'].includes(actor.role),cap=operation==='reconcile'?'ownership.resolve':'customers.assign';
+  if(!baseline&&(!options.allowDelegated||recipient===actorId))throw decisionError('This ownership responsibility is not authorised for this recipient.',403);
+  const conn=await database.getConnection();
+  try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await conn.beginTransaction();
+    const staffIds=uniqueIds([actorId,recipient]).sort((a,b)=>a-b);
+    const [people]=await conn.query('SELECT id,full_name,role,is_active,deleted_at FROM staff_users WHERE id IN ('+placeholders(staffIds)+') ORDER BY id FOR UPDATE',staffIds);
+    const who=people.find(p=>Number(p.id)===actorId),target=people.find(p=>Number(p.id)===recipient);
+    if(!who||who.role!==actor.role||Number(who.is_active)!==1||who.deleted_at!=null)throw decisionError('Staff identity changed.',403);
+    if(!target||Number(target.is_active)!==1||target.deleted_at!=null)throw decisionError('The selected staff member is not active.');
+    if(!baseline&&(target.role==='owner'||!await require('./tk2m-staff-delegations').allowedInTransaction(conn,actor,cap)))throw decisionError('This ownership responsibility is unavailable for that recipient.',403);
+    const scope=await loadLockedScope(conn,{request_type:'claim_account',record_id:accountId},{});
+    const input={clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber,pendingClaims:scope.pendingClaims};
+    const evidence=ownership.inspect(input);
+    const account=evidence.account;
+    if(!evidence.verified||Number(account?.id)!==accountId)throw decisionError('Account identity or linked records are ambiguous or inactive. Verify the account linkage first.');
+    if(ownership.revision(input)!==revision)throw decisionError('Ownership or linked records changed. Reload the account and review the current evidence.');
+    if(scope.pendingClaims.length)throw decisionError('Resolve the pending ownership claims in the Approval Centre before changing this account.');
+    if(operation==='transfer'&&evidence.disputed)throw decisionError('Resolve conflicting ownership evidence before transferring.');
+    if(operation==='reconcile'&&!evidence.disputed&&!evidence.incomplete)throw decisionError('Ownership evidence is already consistent. Use ordinary reallocation for a transfer.');
+    if(!baseline&&operation==='reconcile'&&evidence.owners.some(o=>o.id===actorId))throw decisionError('A delegated reviewer cannot resolve their own account ownership.',403);
+    if(operation==='transfer'&&!evidence.incomplete&&evidence.owners.length===1&&evidence.owners[0].id===recipient)throw decisionError('This account is already assigned to that staff member.');
+    const active=[...scope.clientIds].sort((a,b)=>a-b),fixedIds=scope.fixedAccounts.filter(ownership.activeFixed).map(f=>Number(f.id)).sort((a,b)=>a-b);
+    if(active.length){
+      const [open]=await conn.query("SELECT id FROM tk2m_upgrade_worklist_items WHERE client_id IN ("+placeholders(active)+") AND status NOT IN ('upgraded','declined') ORDER BY id FOR UPDATE",active);
+      if(open.length)throw decisionError('An active upgrade worklist exists. Complete or reconcile the outstanding work first.');
+    }
+    const before={account_id:accountId,staff_id:account.assigned_staff_id,client_assignments:scope.assignments.map(a=>({id:a.id,client_id:a.client_id,staff_id:a.assigned_staff_id})),fixed_accounts:scope.fixedAccounts.filter(ownership.activeFixed).map(f=>({id:f.id,staff_id:f.assigned_staff_id}))};
+    if(active.length){
+      await conn.query('UPDATE client_assignments SET is_active=0,updated_at=NOW() WHERE is_active=1 AND client_id IN ('+placeholders(active)+')',active);
+      for(const id of active)await conn.execute('INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES (?,?,?,?,1) ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',[id,account.account_number,recipient,actorId]);
+    }
+    await conn.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=?',[recipient,actorId,accountId]);
+    if(fixedIds.length)await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+placeholders(fixedIds)+')',[recipient,...fixedIds]);
+    const [[proof]]=await conn.execute('SELECT assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[accountId]);
+    const [lines]=active.length?await conn.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN ('+placeholders(active)+') ORDER BY client_id,id FOR UPDATE',active):[[]];
+    const [fixed]=fixedIds.length?await conn.query('SELECT id,assigned_staff_id FROM fixed_accounts WHERE id IN ('+placeholders(fixedIds)+') ORDER BY id FOR UPDATE',fixedIds):[[]];
+    if(Number(proof?.assigned_staff_id)!==recipient||lines.length!==active.length||lines.some((r,i)=>Number(r.client_id)!==active[i]||Number(r.assigned_staff_id)!==recipient)||
+      fixed.length!==fixedIds.length||fixed.some((r,i)=>Number(r.id)!==fixedIds[i]||Number(r.assigned_staff_id)!==recipient))throw decisionError('Complete ownership readback failed. No changes were saved.');
+    const after={account_id:accountId,staff_id:recipient,client_ids:active,fixed_ids:fixedIds,reason,operation};
+    await conn.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[actorId,operation==='reconcile'?'account_ownership_reconciled':'account_reassigned','customer_accounts',accountId,operation==='reconcile'?'Verified ownership evidence reconciliation':'Verified complete account reassignment',JSON.stringify(before),JSON.stringify(after)]);
+    await conn.commit();return {accountId,lines:active.length,fixedAccounts:fixedIds.length};
+  }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+}
+
 async function decorateLegacyClaimTasks(tasks, user, database = db) {
   const requestIds = uniqueIds(tasks.map(extractLegacyClaimRequestId));
   if (!requestIds.length) return tasks.map(task => ({ ...task, legacyClaim: null }));
@@ -560,4 +615,4 @@ async function decorateLegacyClaimTasks(tasks, user, database = db) {
   });
 }
 
-module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts, reassignAccount };
+module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts, reassignAccount, changeCanonicalOwnership };
