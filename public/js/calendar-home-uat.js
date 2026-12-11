@@ -368,11 +368,12 @@
         </section>
         <aside class="t2m-home-agenda${tk2mPreview?' t2m-home-carry-panel':''}">
           ${tk2mPreview ? `
+            ${isLive?`<section data-home-personal-priorities aria-label="My Priorities"></section>`:'' }
+            <button type="button" data-home-upgrades-carry aria-label="Open My Upgrades from outstanding work" aria-expanded="false">My Upgrades <b data-my-upgrade-count>—</b></button>
             <header class="t2m-home-carry-header">
               <div><span>Unfinished instructions from previous days</span><strong>Outstanding Work</strong></div>
               <b data-home-carry-count>0</b>
             </header>
-            <button type="button" data-home-upgrades-carry aria-label="Open My Upgrades from outstanding work" aria-expanded="false">My Upgrades <b data-my-upgrade-count>—</b></button>
             <div data-home-carry-feedback class="t2m-home-carry-feedback" role="status" aria-live="polite" hidden></div>
             <div class="t2m-home-carry-list" data-home-carry-list aria-label="Outstanding work that requires a reply or completion"></div>
             <details class="t2m-home-calendar-fold" data-home-calendar-fold>
@@ -455,6 +456,7 @@
       return true;
     }
     window.Talk2MeMyDayUpgrades={open:openMyUpgrades};
+    if(isLive)window.Talk2MePriorities?.mount(workspace.querySelector('[data-home-personal-priorities]'));
     upgradeButtons.forEach(button=>button.addEventListener('click',()=>openMyUpgrades()));
 
     const visibleEvents = () => state.staffFilter

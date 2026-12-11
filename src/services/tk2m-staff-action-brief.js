@@ -19,7 +19,7 @@ async function operationalStaff(db){
  const [rows]=await db.execute("SELECT id,full_name,role FROM staff_users WHERE "+staffSql+" ORDER BY full_name,id");
  return rows.map(r=>({id:int(r.id),name:String(r.full_name||'Staff'),role:String(r.role)})).filter(r=>r.id);
 }
-async function loadActionBriefs(db,staffIds,now=new Date()){
+async function loadActionBriefs(db,staffIds,now=new Date(),{includePriorities=false,includeAudit=false}={}){
  const ids=[...new Set(staffIds.map(int).filter(Boolean))];if(!ids.length)return new Map();
  const day=dayAt(now),inSql=ids.map(()=>'?').join(',');
  const summaries=new Map(ids.map(id=>[id,empty(id,day)]));
@@ -54,6 +54,10 @@ async function loadActionBriefs(db,staffIds,now=new Date()){
  }
  for(const r of calendar)add(r,r.kind);
  for(const s of summaries.values())s.items.sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||a.kind.localeCompare(b.kind)||a.id-b.id);
+ if(includePriorities){
+  const priority=await require('./tk2m-staff-priorities').loadPriorityBriefs(db,ids,now,{includeAudit});
+  for(const [id,summary] of summaries)summary.priorities=priority.get(id);
+ }
  return summaries;
 }
 module.exports={TZ,dayAt,shift,bucket,operationalStaff,staffSql,loadActionBriefs};

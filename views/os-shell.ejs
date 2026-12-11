@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="<%= basePath %>/public/css/client-assignment-centre.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <link rel="stylesheet" href="<%= basePath %>/public/css/os-sidebar-collapse.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <link rel="stylesheet" href="<%= basePath %>/public/css/os-window-geometry.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
+  <% if(isLive){ %><link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-staff-priorities.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>"><% } %>
   <link rel="stylesheet" data-calendar-home-uat href="<%= basePath %>/public/css/calendar-home-uat.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-my-upgrades.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>">
   <% if(isStaging || isLive){ %><link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-workspace-preview.css?v=<%= encodeURIComponent(assetVersion || appVersion) %>"><% } %>
@@ -249,6 +250,7 @@
   </script>
   <% } %>
   <% if(isLive){ %>
+  <script id="tk2m-staff-priorities-inline-bootstrap"><%- include('../public/js/tk2m-staff-priorities.js') %></script>
   <script id="tk2m-quick-communications-inline-bootstrap"><%- include('../public/js/tk2m-quick-communications.js') %></script>
   <script id="tk2m-unified-communications-inline-bootstrap"><%- include('../public/js/tk2m-unified-communications.js') %></script>
   <script id="tk2m-attention-inline-bootstrap"><%- include('../public/js/tk2m-staff-attention.js') %></script>
