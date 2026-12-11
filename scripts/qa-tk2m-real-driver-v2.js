@@ -211,7 +211,7 @@ function exercise(options,body){
   const args=[man.release_branch,man.release_sha,request,mode];
   let runArgs=[driverPath,...args];
   if(busy)runArgs=['-c','exec 7>>"$1"; flock -n 7; shift; exec bash "$@"','qa',ops+'/deploy.lock',driverPath,...args];
-  else if(!direct&&['run','finalize','rollback'].includes(mode))
+  else if(!direct&&['run','finalize','rollback','reconcile-preparing'].includes(mode))
    runArgs=['-c','exec 8>>"$1"; flock -n 8; shift; exec bash "$@"','qa',ops+'/production-poller.lock',driverPath,...args];
   const r=spawnSync('bash',runArgs,{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,env:{PATH:process.env.PATH,HOME:root,QA_ROOT:root,QA_STATE:stateFile,TK2M_INVOKE_ROUTE:options.manual?'manual':'automatic'}});
   assert.ifError(r.error);return {status:r.status,output:(r.stdout+r.stderr).trim()};
@@ -341,6 +341,44 @@ try{
   f.setState({...f.getState(),recoveryFault});f.ok('dry-run');f.no('run');
   assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);assert.equal(f.receipt(),f.priorReceipt);
   assert.equal(f.journal().sourceStarted,undefined);assert.match(f.no('rollback'),/recovery attempt unresolved/);f.no('run');
+ });
+ function putBaselineHold(f){
+  const origin=path.join(path.dirname(f.app),'origin');
+  const [request_id,release_sha,release_branch]=f.priorReceipt.split(' ');
+  const m={schema:2,route:'none',environment:'tk2m-production',production_cutover:true,action:'hold',owner_approved:false,request_id,release_sha,release_branch,expected_previous_sha:release_sha};
+  fs.writeFileSync(origin+'/deploy/tk2m-crm-live-control.json',JSON.stringify(m));
+  exec('git',['-C',origin,'add','deploy/tk2m-crm-live-control.json']);
+  exec('git',['-C',origin,'commit','-m','fixture baseline HOLD']);
+  const r=f.runPoller();assert.equal(r.status,0,r.output);assert.match(r.output,/HOLD_ACK/);
+ }
+ scenario('operator reconciles only unactivated code-only incident under verified HOLD',{},f=>{
+  f.setState({...f.getState(),recoveryFails:true});f.no('run');
+  assert.equal(f.status(),'TK2M_DRIVER_V2_PREPARING');
+  assert.match(f.no('rollback'),/recovery attempt unresolved/);
+  assert.match(f.no('reconcile-preparing',{direct:true}),/inherited poller lock absent/);
+  assert.match(f.no('reconcile-preparing'),/control identity mismatch|requires current verified baseline HOLD/);
+  assert.equal(f.journal().reconciliation,undefined);
+  putBaselineHold(f);
+  f.setState({...f.getState(),recoveryFails:false});
+  assert.match(f.ok('reconcile-preparing'),/RECONCILED_PREPARING_NO_ACTIVATION/);
+  assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');
+  assert.equal(f.journal().recovery.request,f.request);
+  assert.equal(f.journal().recovery.cleaned,true);
+  assert.ok(f.journal().reconciliation.completedAt);
+  assert.equal(f.head(),f.old);assert.equal(f.getState().worker,f.old);assert.equal(f.receipt(),f.priorReceipt);
+  f.no('reconcile-preparing');f.no('run');
+ });
+ scenario('failed reconciliation stays quarantined; cannot repeat or activate',{},f=>{
+  f.setState({...f.getState(),recoveryFails:true});f.no('run');putBaselineHold(f);
+  f.no('reconcile-preparing');assert.equal(f.status(),'TK2M_DRIVER_V2_PREPARING');
+  assert.ok(f.journal().reconciliation.startedAt);assert.equal(f.journal().recovery,undefined);
+  f.setState({...f.getState(),recoveryFails:false});f.no('reconcile-preparing');f.no('rollback');f.no('run');
+  assert.equal(f.head(),f.old);assert.equal(f.receipt(),f.priorReceipt);
+ });
+ scenario('migration recovery incident cannot use code-only reconciliation',{migration:true},f=>{
+  f.setState({...f.getState(),recoveryFails:true});f.no('run');putBaselineHold(f);
+  assert.match(f.no('reconcile-preparing'),/not an unactivated code-only recovery incident/);
+  assert.equal(f.head(),f.old);assert.equal(f.getState().migrationCalls,0);
  });
  scenario('failed recovery rehearsal prevents adoption receipt replacement',{adopt:true},f=>{
   f.setState({...f.getState(),recoveryFails:true});const marker=fs.statSync(f.app+'/tmp/restart.txt').mtimeMs;
