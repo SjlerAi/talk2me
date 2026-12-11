@@ -17,7 +17,7 @@ if [[ "${4:-}" == adopt ]]; then
   [[ -f "$OPS/production-poller.lock" && ! -L "$OPS/production-poller.lock" ]] || exit 1
   exec 8>>"$OPS/production-poller.lock"
   flock -n 8 || { echo 'TK2M_DRIVER_REFUSED poller busy' >&2; exit 1; }
-elif [[ "${4:-}" == run || "${4:-}" == finalize || "${4:-}" == rollback ]]; then
+elif [[ "${4:-}" == run || "${4:-}" == finalize || "${4:-}" == rollback || "${4:-}" == reconcile-preparing ]]; then
   # Routine mutations require the inherited native poller lock, not a direct
   # invocation of a candidate release through a different terminal route.
   [[ -f "$OPS/production-poller.lock" && ! -L "$OPS/production-poller.lock" &&
@@ -131,7 +131,7 @@ function freshControl(){
  assert(cmd('git',['-C',CONTROL,'status','--porcelain','--untracked-files=all'])==='','dirty release control checkout');
  return local;
 }
-function manifest(){
+function manifest(identity={request,sha,branch}){
  const local=freshControl(), rel='deploy/tk2m-crm-live-control.json';
  const manifestPath=path.join(CONTROL,rel);
  dir(CONTROL);const s=regular(manifestPath);
@@ -148,7 +148,7 @@ function manifest(){
  assert(m&&Object.getPrototypeOf(m)===Object.prototype&&fields.every(k=>Object.hasOwn(m,k))&&
   Object.keys(m).every(k=>fields.includes(k)||['migration','adoption','route'].includes(k))&&
   m.schema===2&&m.environment==='tk2m-production'&&m.production_cutover===true&&
-  m.request_id===request&&m.release_sha===sha&&m.release_branch===branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
+  m.request_id===identity.request&&m.release_sha===identity.sha&&m.release_branch===identity.branch&&shaOk(m.expected_previous_sha),'control identity mismatch');
  assert((m.action==='hold'&&m.route==='none'&&m.owner_approved===false)||(m.action==='deploy'&&['automatic','manual'].includes(m.route)&&m.owner_approved===true&&releaseBranchOk(m.release_branch)),'control route or owner approval');
  if(m.migration!==undefined){
   const x=m.migration;
@@ -379,7 +379,7 @@ function backup(){
 // Fixed reviewed recovery-only dependency, not an alternate deployment route.
 // The helper cannot create users/databases or use the application credentials.
 // Pin its exact reviewed Git blob; a changed helper requires paired review.
-const RECOVERY_HELPER_BLOB='ae645237e89f5533e027422347e3f9fae0454ec9';
+const RECOVERY_HELPER_BLOB='6c479c1810a95145ca217ebd85fca471096a248d';
 const PLAN_HELPER_BLOB='3dff98a816e7290bfeb179fb116e9847a74f6a1a';
 function planCapability(){
  const helper=path.join(OPS,'tk2m_migration_plan.py'),s=regular(helper);
@@ -518,7 +518,7 @@ function adopt(){
 }
 function main(){
  assert(process.argv.length===6&&shaOk(sha)&&branchOk(branch)&&requestOk(request)&&
-  ['contract-v2','status','dry-run','run','finalize','rollback','adopt'].includes(mode),'invalid driver request');
+  ['contract-v2','status','dry-run','run','finalize','rollback','adopt','reconcile-preparing'].includes(mode),'invalid driver request');
  if(mode==='contract-v2'){console.log('TK2M_DRIVER_V2_ACTIVATION_JOURNAL_AND_RECEIPT');return}
  if(mode==='status'){console.log('TK2M_DRIVER_V2_'+(journal()?.state||'NEW'));return}
  if(mode==='adopt')return adopt();
@@ -577,6 +577,44 @@ function main(){
  const j=journal();
  assert(j&&j.kind==='release','release journal missing');
  const p=j.plan;
+ if(mode==='reconcile-preparing'){
+  // Explicit owner-authorized operator reconciliation only. No automatic
+  // replay, no source activation, no schema operation, no fabricated receipt.
+  assert(j.state==='PREPARING'&&j.recoveryStarted===true&&!j.recovery&&
+    !j.sourceStarted&&!j.migrationStarted&&!p.migration&&!p.depChange&&
+    !j.reconciliation,'not an unactivated code-only recovery incident');
+  const hold=()=>{
+   const m=manifest(p.prior);
+   assert(m.action==='hold'&&m.route==='none'&&m.owner_approved===false&&
+    m.expected_previous_sha===p.prior.sha&&!m.migration&&!m.adoption,
+    'reconciliation requires current verified baseline HOLD');
+   return m.controlCommit;
+  };
+  const baseline=()=>{
+   assert(read(RECEIPT)===p.prior.raw&&git('rev-parse','HEAD')===p.prior.sha&&
+     metadata().commit===p.prior.sha&&metadata().sourceBranch===p.prior.branch,
+     'reconciliation baseline differs');
+   checkRoots();clean();verifyBaselinePermissions(p);
+   proof(p.prior.sha,p.prior.branch);
+   assert(digest(path.join(d,'previous-tracked.tar.gz'))===j.sourceBackupSha256,
+     'retained source archive differs');
+  };
+  const controlCommit=hold();baseline();
+  // The pinned helper independently refuses an active quarantine marker,
+  // any completed exact-request receipt, nonempty target or unsafe backup.
+  // It uses the original exact backup; only the isolated recovery schema
+  // can be written. Keep the original recoveryStarted intent intact.
+  j.reconciliation={startedAt:new Date().toISOString(),controlCommit,kind:'pre-activation-code-only'};
+  save(j);
+  const verified=rehearseBackup(j.backup,null,null,p.priorPlanSha256);
+  j.recovery=verified;
+  j.reconciliation.recoveryVerifiedAt=new Date().toISOString();save(j);
+  assert(hold()===controlCommit,'HOLD changed during reconciliation');
+  baseline();
+  j.state='ROLLED_BACK';j.rolledBackAt=new Date().toISOString();
+  j.reconciliation.completedAt=j.rolledBackAt;
+  save(j);console.log('TK2M_DRIVER_V2_RECONCILED_PREPARING_NO_ACTIVATION');return;
+ }
  if(mode==='finalize'){
   approval(p.controlCommit);
   assert(j.state==='ACTIVATED'&&git('rev-parse','HEAD')===sha&&read(RECEIPT)===p.prior.raw,'finalization baseline differs');
