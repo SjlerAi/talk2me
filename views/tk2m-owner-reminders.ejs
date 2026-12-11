@@ -1,0 +1,33 @@
+<style>
+.owner-reminder-control{max-width:1050px;margin:0 auto;padding:18px;color:#20364b;display:grid;gap:16px}
+.owner-reminder-control *{box-sizing:border-box}.owner-reminder-control h1{font-size:26px;margin:0 0 5px}
+.owner-reminder-control h2{font-size:18px;margin:0 0 8px}
+.owner-reminder-control p{line-height:1.5;margin:5px 0}.owner-reminder-control .panel{background:#fff;border:1px solid #d5dfe9;border-radius:12px;padding:16px;min-width:0}
+.owner-reminder-control .muted{color:#475569;font-size:13px}.owner-reminder-control .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:7px}
+.owner-reminder-control label{display:flex;align-items:center;gap:8px;min-height:40px;cursor:pointer}.owner-reminder-control input[type=checkbox]{width:18px;height:18px;accent-color:#b51f31}
+.owner-reminder-control select,.owner-reminder-control button{min-height:40px;border:1px solid #93a7bc;border-radius:7px;padding:8px 12px;background:white;color:#20364b;font:inherit}
+.owner-reminder-control button{font-weight:700;cursor:pointer}.owner-reminder-control button.primary{background:#b51f31;border-color:#b51f31;color:#fff}.owner-reminder-control button:disabled{opacity:.6;cursor:wait}
+.owner-reminder-control :focus-visible{outline:3px solid #b51f31;outline-offset:2px}.owner-reminder-control .error{color:#991b1b;font-weight:bold}
+.owner-reminder-control .scroll{overflow:auto}.owner-reminder-control table{border-collapse:collapse;width:100%;min-width:660px}.owner-reminder-control td,.owner-reminder-control th{padding:10px 8px;border-bottom:1px solid #dce4ee;text-align:left;vertical-align:top;font-size:13px}.owner-reminder-control th{background:#edf3f8}
+.owner-reminder-control .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+@media(max-width:480px){.owner-reminder-control{padding:8px}.owner-reminder-control .panel{padding:12px}.owner-reminder-control .actions button{width:100%}}
+</style>
+<main id="tk2m-owner-reminders" class="owner-reminder-control" data-endpoint="<%= basePath %>/api/tk2m/priorities/owner-reminders" data-csrf="<%= reminderCsrf %>">
+ <header class="panel"><h1>Daily Reminder Control Centre</h1><p>Send or resend the real red CRM reminder to selected staff at any time.</p><p class="muted">Each send creates a separate request. It does not mark work completed, acknowledge a scheduled briefing, or change the normal reminder and email schedule.</p></header>
+ <section class="panel" aria-labelledby="reminder-send-heading">
+  <h2 id="reminder-send-heading">Send a reminder now</h2>
+  <label for="reminder-kind">Reminder type</label>
+  <select id="reminder-kind"><option value="afternoon">16:30 — Outstanding work and priorities</option><option value="morning">Morning — Daily start-up review</option></select>
+  <h2 style="margin-top:16px">Recipients</h2>
+  <label><input id="reminder-all" type="checkbox" disabled> All active staff (including Owners)</label>
+  <div id="reminder-people" class="grid" aria-label="Staff recipients">Loading active staff…</div>
+  <div class="actions"><button id="reminder-send" class="primary" type="button" disabled>Send live pop-up now</button><button id="reminder-refresh" type="button">Refresh status</button></div>
+  <p id="reminder-feedback" role="status" aria-live="polite"></p>
+ </section>
+ <section class="panel">
+  <h2>Recent reminder requests</h2>
+  <p class="muted">Displayed means a browser reported the visible reminder. Acknowledged means someone dismissed that request in a browser; neither proves it was read or acted on. Each browser is tracked separately. Active updated CRM sessions check for new requests about every 10 seconds; an open review is not replaced until it is closed.</p>
+  <div class="scroll"><table><thead><tr><th>Requested (SAST)</th><th>Recipient</th><th>Reminder</th><th>Requested by</th><th>Delivery evidence</th></tr></thead><tbody id="reminder-history"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
+ </section>
+</main>
+<script defer src="<%= basePath %>/public/js/tk2m-owner-reminders.js?v=<%= encodeURIComponent(typeof assetVersion!=='undefined'?assetVersion:'1') %>"></script>
