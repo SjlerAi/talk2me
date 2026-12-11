@@ -93,7 +93,7 @@ for(const o of [{manual:true,invokeManual:true,wrongRequest:true},{invokeManual:
 r=exercise('success',{legacy:true,hold:true,unapproved:true});assert.equal(r.status,0);assert.match(r.output,/HOLD_ACK/);assert.deepEqual(r.state.trace,[]);
 r=exercise('restart-success');success(r);assert.ok(r.state.trace.includes('scoped-restart'));
 r=exercise('success',{hold:true,unapproved:true});assert.equal(r.status,0);assert.deepEqual(r.state.trace,[]);assert.equal(r.receipt,oldReceipt);
-assert.equal(r.output.trim(),'TK2M_PRODUCTION_HOLD_ACK control='+control+' request='+req);
+assert.equal(r.output.trim(),'TK2M_PRODUCTION_HOLD_ACK control='+control+' request='+req+'\nTK2M_RELEASE_REPORT_UNAVAILABLE');
  for(const o of [{foreignOrigin:true},{foreignOrigin:true,hold:true,unapproved:true}]){
   const refused=exercise('success',o);noActivation(refused);assert.match(refused.output,/unexpected control origin/);assert.doesNotMatch(refused.output,/HOLD_ACK/);assert.deepEqual(refused.state.trace,[]);assert.equal(refused.receipt,oldReceipt);
  }
