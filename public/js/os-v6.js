@@ -575,6 +575,9 @@
       '/my-responsibilities': ['My Responsibilities', '◆'],
       '/backoffice': ['Administration', '⚙'],
       '/library': ['Library', 'L'],
+      '/backoffice/daily-reminders': ['Daily Reminders', '!'],
+      '/backoffice/reports/new-contacts': ['New Walk-in Contacts', '▦'],
+      '/office-intelligence': ['Office Intelligence', '▦'],
       '/backoffice/staff-usage/daily': ['Daily Screen Usage', '▦'],
       '/backoffice/staff-usage': ['Weekly Detailed Staff Audit', '▦'],
       '/backoffice/staff': ['Staff Management', '⚙'],
@@ -608,7 +611,7 @@
     const [title, icon] = routes[relative];
     // Assignment and approval views are tabs within the same business function.
     // Preserve the actual query for navigation, but never duplicate their window.
-    const singleWindow = ['/approvals','/clients/assignment-centre','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/my-responsibilities'].includes(relative);
+    const singleWindow = ['/approvals','/clients/assignment-centre','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/my-responsibilities','/backoffice/daily-reminders','/backoffice/reports/new-contacts','/office-intelligence'].includes(relative);
     const key = singleWindow ? path : path + destination.search + destination.hash;
     return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };
