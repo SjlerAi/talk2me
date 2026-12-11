@@ -224,6 +224,16 @@
             if (actual.origin === requested.origin && actual.pathname === requested.pathname && !requestedKeys.length && !requested.hash) urlChanged = false;
           } catch (_) {}
         }
+        // One existing-record editor per customer. Reopening it normally
+        // retains the exact current form/draft, including a duplicate review.
+        if (options.canonicalEdit && existingFrame) {
+          const oldMode = existing.options.editContinuation || '';
+          const newMode = options.editContinuation || '';
+          if (!newMode || oldMode === newMode) urlChanged = false;
+          else if (!window.confirm('Change the edit workflow? Unsaved customer changes in this window will be lost.')) {
+            this.restore(options.id); this.focus(options.id); return existing;
+          }
+        }
         // Tabs share a window, but do not silently lose unsubmitted account selections.
         if (urlChanged && existingFrame && options.id === `route:${basePath}/clients/assignment-centre`) {
           try {
@@ -587,6 +597,22 @@
     const relative = path.slice(basePath.length);
     destination.searchParams.delete('panel');
     destination.pathname = path;
+    // The old management-only editor URL is a compatibility entry, not a
+    // distinct work window. The server continues to guard that old endpoint.
+    const editMatch = relative.match(/^\/customers\/([1-9]\d*)\/details$/) ||
+      (['owner','manager'].includes(config.user?.role) ? relative.match(/^\/backoffice\/clients\/([1-9]\d*)\/edit$/) : null);
+    if (editMatch && config.isLive) {
+      const editPath = basePath + '/customers/' + editMatch[1] + '/details';
+      destination.pathname = editPath;
+      const requested = destination.searchParams.get('account_required');
+      const editContinuation = ['mobile','fixed'].includes(requested) ? requested : '';
+      const saved = destination.searchParams.get('saved') === '1';
+      destination.search = '';
+      if (editContinuation) destination.searchParams.set('account_required',editContinuation);
+      if (saved) destination.searchParams.set('saved','1');
+      return {id:'route:'+editPath,appKey:'route',title:'Edit Customer Details · #'+editMatch[1],icon:'C',subtitle:'Customer 360',
+        url:destination.href,width:1100,height:690,canonicalRoute:true,canonicalEdit:true,editContinuation};
+    }
     // Use the same identity for a record opened by search, an account list,
     // a linked line or a return link. Separate record TYPES never collide.
     const recordRoutes = [
