@@ -43,7 +43,7 @@ function render({staff,summary,team=[],slot,appUrl}){
 }
 async function sendActionBrief(args){
  if(!smtpConfigured())return {sent:false,error:'SMTP disabled or not configured'};
- const transporter=createTransporter();if(!transporter)return {sent:false,error:'Email module unavailable'};
+ const transporter=createTransporter('primary',{connectionTimeout:6000,greetingTimeout:6000,socketTimeout:8000});if(!transporter)return {sent:false,error:'Email module unavailable'};
  const content=render(args);
  try{const result=await transporter.sendMail({from:talk2meSender(),to:args.staff.email,...content});return {sent:true,messageId:result.messageId||null};}
  catch(error){return {sent:false,error:String(error.message||'Email delivery failed').slice(0,500)};}
