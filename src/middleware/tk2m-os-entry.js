@@ -35,4 +35,15 @@ function tk2mOsEntry(req,res,next) {
   res.set('Cache-Control','private, no-store');
   return res.redirect(302,location);
 }
-module.exports={entryTarget,tk2mOsEntry};
+// Presentation only: an authenticated same-origin live iframe is already
+// inside the OS. Render its HTML directly in panel mode, including POST
+// validation/preview responses and redirects. Never change the HTTP method
+// or replay a navigation to append a query flag.
+function panelModeFor(req,isLive){
+  if(String(req.query?.panel||'')==='1')return true;
+  if(!isLive||!req.session?.user)return false;
+  return String(req.get('sec-fetch-dest')||'').toLowerCase()==='iframe'
+    && String(req.get('sec-fetch-site')||'').toLowerCase()==='same-origin'
+    && String(req.get('accept')||'').includes('text/html');
+}
+module.exports={entryTarget,tk2mOsEntry,panelModeFor};
