@@ -346,7 +346,9 @@ def validate_ddl(ddl):
         comma = n != len(lines[1:-1]) - 1
         require(line.endswith(b",") == comma, "unsupported table DDL separator")
         body = line[:-1] if comma else line
-        require(any(pattern.fullmatch(body) for pattern in (COLUMN, KEY, FK, CHECK)),
+        # MariaDB SHOW CREATE TABLE for the two reviewed 042 constraints only.
+        priority_check = lines[0] == b"CREATE TABLE `tk2m_staff_priorities` (" and body in (b'CONSTRAINT `ck_tk2m_priority_rank` CHECK (`priority_rank` between 1 and 3)', b"CONSTRAINT `ck_tk2m_priority_source` CHECK (`source_kind` = 'manual' and `source_id` is null or `source_kind` <> 'manual' and `source_id` is not null and `source_id` > 0)")
+        require(priority_check or any(pattern.fullmatch(body) for pattern in (COLUMN, KEY, FK, CHECK)),
                 "unsupported table DDL definition")
 
 
