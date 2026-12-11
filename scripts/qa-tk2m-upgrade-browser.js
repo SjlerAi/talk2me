@@ -174,7 +174,7 @@ async function run(){
   const attendanceRoutes=require('../src/routes/attendance');
   app.use((req,res,next)=>req.path.startsWith('/backoffice/attendance')?attendanceRoutes(req,res,next):next());
   const staffRoutes=require('../src/routes/index');
-  app.use((req,res,next)=>req.path==='/backoffice/attendance/login-report'||req.path==='/backoffice/attendance.csv'||req.path==='/my-responsibilities'||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
+  app.use((req,res,next)=>req.path==='/backoffice/attendance/login-report'||req.path==='/backoffice/attendance.csv'||/^\/my-responsibilities(?:\/[1-9]\d*\/delegations)?$/.test(req.path)||/^\/backoffice\/staff(?:\/new|\/[1-9]\d*(?:\/(?:photo|delegations))?)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use((req,res,next)=>['/work-centre','/reports','/command-centre'].includes(req.path)||/^\/(?:dashboard|backoffice)\/inquiries\/\d+$/.test(req.path)||/^\/inquiries\/\d+\/close$/.test(req.path)?staffRoutes(req,res,next):next());
   const fixedRoutes=require('../src/routes/fixed');
   app.use((req,res,next)=>req.path==='/fixed-centre'||req.path==='/fixed-centre.csv'||req.path==='/fixed/services/new'||/^\/fixed\/(?:services|accounts)\/\d+\/edit$/.test(req.path)||req.method==='POST'&&/^\/fixed\/(?:services|accounts)(?:\/\d+)?$/.test(req.path)?fixedRoutes(req,res,next):next());
