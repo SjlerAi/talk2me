@@ -904,11 +904,24 @@ async function run(){
   await owner.p.evaluate(()=>window.Talk2MeOS.openRoute('/backoffice/clients/990/edit','Edit Line'));
   assert.equal(await cancelWindow.count(),1);
   assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
-  owner.p.once('dialog',d=>d.dismiss());
-  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
-  assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
-  owner.p.once('dialog',d=>d.accept());
-  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
+  // Require the actual confirmation dialog, not merely a click that might
+  // race script readiness and navigate without asking.
+  const cancelButton=cancelFrame.getByRole('button',{name:'Cancel',exact:true});
+  await cancelButton.waitFor({state:'visible'});
+  assert.equal(await cancelButton.getAttribute('type'),'button');
+  for(let attempt=0;attempt<3;attempt++){
+   const dialog=owner.p.waitForEvent('dialog');
+   const click=cancelButton.click();
+   const observed=await dialog;
+   assert.match(observed.message(),/Discard unsaved changes to this customer/);
+   await observed.dismiss();await click;
+   assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
+  }
+  const acceptedDialog=owner.p.waitForEvent('dialog');
+  const acceptedClick=cancelButton.click();
+  const observed=await acceptedDialog;
+  assert.match(observed.message(),/Discard unsaved changes to this customer/);
+  await observed.accept();await acceptedClick;
   await cancelWindow.waitFor({state:'detached'});
   await cancelRecord.frameLocator('iframe').getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
   assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=990 AND client_name='Synthetic Prospect'"),1);
