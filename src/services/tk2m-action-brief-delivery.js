@@ -1,7 +1,7 @@
 'use strict';
 const {dayAt,staffSql,loadActionBriefs}=require('./tk2m-staff-action-brief');
 const {sendActionBrief}=require('./tk2m-action-brief-mail');
-const {GERDA_PRIMARY_EMAIL,smtpConfigured}=require('./mailer');
+const {GERDA_PRIMARY_EMAIL,tk2mTasksConfigured}=require('./mailer');
 const APP_URL='https://crm.tk2m.co.za';
 function slotAt(now=new Date()){
  const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Johannesburg',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
@@ -29,7 +29,7 @@ function deliveryPlan(rows){
  if(result.find(x=>x.manager)?.unavailable)throw Error('Gerda management mailbox is unavailable or ambiguous');
  return result;
 }
-async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_URL,send=sendActionBrief,mailReady=smtpConfigured,budgetMs=24000}={}){
+async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_URL,send=sendActionBrief,mailReady=tk2mTasksConfigured,budgetMs=24000}={}){
  const started=Date.now(),slot=slotAt(now);
  if(!enabled||!slot)return {status:'not_due',results:[]};
  if(appUrl!==APP_URL)throw Error('Staff action brief refused: wrong application URL');

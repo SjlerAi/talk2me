@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { rangeSql } = require('./office-intelligence');
 const { ensureAttendanceSchema } = require('./attendance');
 const { parseImportedMessage } = require('./imported-email');
-const { createTransporter, smtpConfigured, outboundEmailEnabled, talk2meSender, escapeHtml } = require('./mailer');
+const { createTransporter, smtpConfigured, outboundEmailEnabled, talk2meSender, escapeHtml, tk2mTasksConfigured } = require('./mailer');
 const { communicationStatus } = require('./staff-communications');
 
 const ACTIVE_TASK = "('unread','seen','in_progress')";
@@ -229,7 +229,7 @@ function notificationProviderStatus() {
   const status=communicationStatus();
   return {
     email:Boolean(status.email.readyProfiles.length),
-    crmEmailConfigured:smtpConfigured(),
+    crmEmailConfigured:process.env.CRM_LIVE_MODE==='true'?tk2mTasksConfigured():smtpConfigured(),
     actionBriefsEnabled:process.env.TK2M_ACTION_BRIEFS_ENABLED==='true',
     emailProfiles:status.email.profiles,
     whatsapp:Boolean(status.whatsapp.ready),

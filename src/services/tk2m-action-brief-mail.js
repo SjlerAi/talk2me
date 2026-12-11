@@ -1,7 +1,7 @@
 'use strict';
 // One personal/management summary format; no customer contact details or chat
 // bodies are copied into emails. The authenticated CRM remains authoritative.
-const {escapeHtml,firstName,smtpConfigured,createTransporter,talk2meSender}=require('./mailer');
+const {escapeHtml,firstName,tk2mTasksConfigured,createTk2mTasksTransporter,TK2M_TASKS_FROM,TK2M_TASKS_NAME}=require('./mailer');
 const labels={task:'Instructions',upgrade:'Allocated upgrade lines',reminder:'Calendar reminders',followup:'Customer follow-ups',callback:'Callbacks',inquiry:'Inquiry follow-ups'};
 const buckets=[['yesterday','Yesterday'],['previousWeek','Previous 2–7 days'],['older','Older outstanding'],['today','Today'],['future','Future planned']];
 const status={unread:'Not opened',seen:'Seen; no completion',in_progress:'In progress',pending:'Not completed',contacted:'Contacted; follow-up open',no_answer:'No answer; retry open',follow_up:'Follow-up open',open:'Open',scheduled:'Scheduled',awaiting_sender_ack:'Completion reported; awaiting acceptance'};
@@ -42,10 +42,10 @@ function render({staff,summary,team=[],slot,appUrl}){
  return {subject,text:text.join('\n'),html:html.join('')};
 }
 async function sendActionBrief(args){
- if(!smtpConfigured())return {sent:false,error:'SMTP disabled or not configured'};
- const transporter=createTransporter('primary',{connectionTimeout:6000,greetingTimeout:6000,socketTimeout:8000});if(!transporter)return {sent:false,error:'Email module unavailable'};
+ if(process.env.TK2M_ACTION_BRIEFS_ENABLED!=='true'||!tk2mTasksConfigured())return {sent:false,error:'CRM action briefing email disabled or not configured'};
+ const transporter=createTk2mTasksTransporter({connectionTimeout:6000,greetingTimeout:6000,socketTimeout:8000});if(!transporter)return {sent:false,error:'Email module unavailable'};
  const content=render(args);
- try{const result=await transporter.sendMail({from:talk2meSender(),to:args.staff.email,...content});return {sent:true,messageId:result.messageId||null};}
+ try{const result=await transporter.sendMail({from:{name:TK2M_TASKS_NAME,address:TK2M_TASKS_FROM},to:args.staff.email,...content});return {sent:true,messageId:result.messageId||null};}
  catch(error){return {sent:false,error:String(error.message||'Email delivery failed').slice(0,500)};}
 }
 module.exports={render,sendActionBrief};

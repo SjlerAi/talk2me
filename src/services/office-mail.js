@@ -2,7 +2,7 @@
 // Controlled, single-recipient Office email for the two verified Talk2Me owners.
 // Never infer the sender from AI text or a request body.
 const crypto=require('node:crypto'),fs=require('node:fs');
-const {createTransporter,smtpConfigured,TK2M_TASKS_FROM,TK2M_TASKS_NAME}=require('./mailer');
+const {createTk2mTasksTransporter,tk2mTasksConfigured,TK2M_TASKS_FROM,TK2M_TASKS_NAME}=require('./mailer');
 const db=require('../config/db');
 const docs=require('./office-artifacts');
 const FROM=TK2M_TASKS_FROM,REPLY_TO='gerda@talk-online.co.za';
@@ -58,12 +58,12 @@ async function ensureSchema(){
  await schemaPromise;
 }
 function transporter(){
- return createTransporter('primary',{connectionTimeout:8000,greetingTimeout:8000,socketTimeout:15000});
+ return createTk2mTasksTransporter({connectionTimeout:8000,greetingTimeout:8000,socketTimeout:15000});
 }
 async function verify(actor){
  const i=identity(actor);
  if(process.env[i.flag]!=='true')return {ready:false,from:i.from,replyTo:i.replyTo,reason:'This sender is not enabled'};
- if(!smtpConfigured())return {ready:false,from:i.from,replyTo:i.replyTo,reason:'The approved CRM Tasks sender is not enabled'};
+ if(!tk2mTasksConfigured())return {ready:false,from:i.from,replyTo:i.replyTo,reason:'The approved CRM Tasks sender is not enabled'};
  const mail=transporter();
  if(!mail)return {ready:false,from:i.from,replyTo:i.replyTo,reason:'Mail transport unavailable'};
  try{await mail.verify();return {ready:true,from:i.from,replyTo:i.replyTo};}

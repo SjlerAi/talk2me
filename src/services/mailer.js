@@ -13,6 +13,16 @@ const GERDA_PRIMARY_NAME = 'Gerda';
 const TK2M_TASKS_FROM = 'tasks@tk2m.co.za';
 const TK2M_TASKS_NAME = 'TK2M CRM Tasks';
 const liveMode = () => String(process.env.CRM_LIVE_MODE||'').trim().toLowerCase()==='true';
+// Explicit new capability, restricted to the already approved Office paths and
+// scheduled action brief. Keep the old broad OUTBOUND_EMAIL_ENABLED gate intact.
+function tk2mTasksConfigured(){
+  return Boolean(liveMode() && process.env.APP_URL==='https://crm.tk2m.co.za' && process.env.TK2M_TASKS_RELAY_ENABLED==='true' && nodemailer);
+}
+function createTk2mTasksTransporter(timeouts=null){
+  if(!tk2mTasksConfigured())return null;
+  return nodemailer.createTransport({host:'127.0.0.1',port:25,secure:false,ignoreTLS:true,
+    connectionTimeout:timeouts?.connectionTimeout||8000,greetingTimeout:timeouts?.greetingTimeout||8000,socketTimeout:timeouts?.socketTimeout||15000,disableUrlAccess:true});
+}
 
 function outboundEmailEnabled() {
   return String(process.env.OUTBOUND_EMAIL_ENABLED || 'true').trim().toLowerCase() === 'true';
@@ -25,8 +35,7 @@ function emailProfileConfig(key='primary') {
     // external host, arbitrary From or legacy personal sender in production.
     return {key:selected,route:'tk2m-local-relay',host:'127.0.0.1',port:25,secure:false,user:'',password:'',
       address:TK2M_TASKS_FROM,name:TK2M_TASKS_NAME,
-      configured:Boolean(selected==='primary' && process.env.APP_URL==='https://crm.tk2m.co.za' &&
-        process.env.TK2M_TASKS_RELAY_ENABLED==='true' && outboundEmailEnabled() && nodemailer)};
+      configured:Boolean(selected==='primary' && tk2mTasksConfigured() && outboundEmailEnabled())};
   }
   const prefix = selected === 'primary' ? 'TALK2ME_EMAIL_PRIMARY_' : 'TALK2ME_EMAIL_SECONDARY_';
   const fallback = selected === 'primary';
@@ -70,8 +79,7 @@ function smtpConfigured(key='primary') {
 function createTransporter(key='primary',timeouts=null) {
   const profile=emailProfileConfig(key);
   if (!profile.configured || !nodemailer) return null;
-  if(profile.route==='tk2m-local-relay')return nodemailer.createTransport({host:'127.0.0.1',port:25,secure:false,ignoreTLS:true,
-    connectionTimeout:timeouts?.connectionTimeout||8000,greetingTimeout:timeouts?.greetingTimeout||8000,socketTimeout:timeouts?.socketTimeout||15000,disableUrlAccess:true});
+  if(profile.route==='tk2m-local-relay')return createTk2mTasksTransporter(timeouts);
   return nodemailer.createTransport({
     host:profile.host,
     port:profile.port,
@@ -175,4 +183,4 @@ function formatDateOnly(value) {
   return new Intl.DateTimeFormat('en-ZA', { day:'2-digit', month:'long', year:'numeric', timeZone:process.env.TZ || 'Africa/Johannesburg' }).format(date);
 }
 
-module.exports = { sendTaskEmail, createTransporter, smtpConfigured, outboundEmailEnabled, talk2meSender, emailProfileConfig, emailSenderProfiles, GERDA_PRIMARY_EMAIL, GERDA_PRIMARY_NAME, TK2M_TASKS_FROM, TK2M_TASKS_NAME, escapeHtml, firstName, formatDateTime, formatDateOnly };
+module.exports = { sendTaskEmail, createTransporter, smtpConfigured, outboundEmailEnabled, talk2meSender, emailProfileConfig, emailSenderProfiles, GERDA_PRIMARY_EMAIL, GERDA_PRIMARY_NAME, TK2M_TASKS_FROM, TK2M_TASKS_NAME, tk2mTasksConfigured, createTk2mTasksTransporter, escapeHtml, firstName, formatDateTime, formatDateOnly };
