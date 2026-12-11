@@ -52,6 +52,7 @@ function scanJournals(ops, baseline) {
   const entries = fs.readdirSync(root);
   check(entries.length > 0 && entries.length <= 256);
   let total = 0, selected = null;
+  const rolledBackMigrations=[];
   for (const name of entries) {
     check(match(REQUEST,name));
     const dir = path.join(root,name); privateDir(dir);
@@ -59,9 +60,14 @@ function scanJournals(ops, baseline) {
     total += raw.bytes;
     const j = JSON.parse(raw.text);
     check(j.request===name && match(SHA,j.sha) && branchOk(j.branch) && ['COMMITTED','ADOPTED','ROLLED_BACK'].includes(j.state));
+    if(j.state==='ROLLED_BACK' && j.migrationStarted) {
+      check(j.migrationVerified===true && date(j.rolledBackAt));
+      rolledBackMigrations.push(j.rolledBackAt);
+    }
     if(name===baseline.request) selected=j;
   }
   check(selected && selected.sha===baseline.commit && selected.branch===baseline.branch);
+  check(date(selected.finalizedAt) && rolledBackMigrations.every(v=>Date.parse(v)<=Date.parse(selected.finalizedAt)));
   return selected;
 }
 function makeReport({baseline,journal:j,hold,sourceCommit,release,health,observedAt}) {
@@ -74,9 +80,10 @@ function makeReport({baseline,journal:j,hold,sourceCommit,release,health,observe
     date(j.finalizedAt) && date(j.verifiedBoot) && date(observedAt) && Date.parse(j.verifiedBoot)<=Date.parse(j.finalizedAt) &&
     Date.parse(j.finalizedAt)<=Date.parse(observedAt) && Date.parse(release.workerBootTime)>=Date.parse(j.verifiedBoot) && Date.parse(release.workerBootTime)<=Date.parse(observedAt));
   const b=j.backup, r=j.recovery, m=j.plan?.migration;
-  check(j.plan && match(SHA,j.plan.controlCommit) && b && match(DIGEST,b.sha256) && integer(b.size,1,Number.MAX_SAFE_INTEGER) && date(b.time) &&
+  check(j.plan && match(SHA,j.plan.controlCommit) && b && match(/^[A-Za-z0-9_.-]+\.sql\.gz$/,b.name) && match(DIGEST,b.sha256) && integer(b.size,1,Number.MAX_SAFE_INTEGER) && date(b.time) &&
     Date.parse(b.time)<=Date.parse(j.finalizedAt));
-  check(r?.request===j.request && r.release===j.sha && r.backup===b.name && r.sha256===b.sha256 && r.size===b.size &&
+  check(r?.request===j.request && r.release===j.sha && r.backup===b.name && r.sha256===b.sha256 && r.size===b.size && r.priorPlanSha256===j.plan.priorPlanSha256 &&
+    (r.priorPlanSha256===null || match(DIGEST,r.priorPlanSha256)) &&
     integer(r.tableCount,1,1000) && integer(r.viewCount,0,1000) && integer(r.triggerCount,0,1024) &&
     positive(r.rowCountsVerified) && positive(r.viewsVerified) && positive(r.triggersVerified) && positive(r.cleaned));
   let migration={status:'not_required'};
