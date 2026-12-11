@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
 const CATALOG = Object.freeze([
+  Object.freeze({key:'library.publish',label:'Library — publish new all-staff documents in standard categories (no Manuals, Deals, private documents, replacement or deletion)',group:'Library & deals',path:'/library?responsibility=publish',icon:'▤',baseline:Object.freeze(['owner','manager','admin'])}),
+  Object.freeze({key:'deals.publish',label:'Deals — publish new all-staff deal documents (no other Library categories, replacement or deletion)',group:'Library & deals',path:'/library?category=Deals&responsibility=publish',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'campaign.report',label:'Black Friday Campaign — team calling-list progress and current source evidence (read only)',group:'Upgrades',path:'/black-friday?view=team',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'campaign.allocate',label:'Black Friday Campaign — allocate verified due lines to their existing active staff owner (no new import, unassigned or conflicting ownership, or external communication)',group:'Upgrades',path:'/black-friday?view=allocation',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'work.inquiries_coordinate',label:'Team Inquiry Coordination — manage open inquiry category, deadline, priority and staff assignment (no customer ownership, closure or owner notes)',group:'Staff & team work',path:'/work-centre?view=all',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),

@@ -9,7 +9,7 @@
 
   const requestedCategory=new URLSearchParams(window.location.search).get('category');
   const initialCategory=String(requestedCategory||'').trim().slice(0,80)||'all';
-  const state={documents:[],categories:[],suggestedCategories:[],canManage:false,canManageManuals:false,canRestore:false,category:initialCategory,search:'',status:'active',selected:null};
+  const state={documents:[],categories:[],suggestedCategories:[],canManage:false,canManageManuals:false,canPublishLibrary:false,canPublishDeals:false,publishToken:null,publicationCategories:[],canRestore:false,category:initialCategory,search:'',status:'active',selected:null};
   const grid=app.querySelector('[data-library-grid]');
   const count=app.querySelector('[data-library-count]');
   const resultTitle=app.querySelector('[data-library-result-title]');
@@ -112,7 +112,7 @@
     const dynamicCategories=state.categories.filter(category=>category!=='Deals'&&category!=='Manuals');
     categoryList.innerHTML=dynamicCategories.map(category=>`<button type="button" class="${state.category===category?'is-active':''}" data-library-category="${esc(category)}"><span>▣</span><strong>${esc(category)}</strong></button>`).join('');
     app.querySelectorAll('[data-library-category]').forEach(button=>button.classList.toggle('is-active',button.dataset.libraryCategory===state.category));
-    categoryOptions.innerHTML=state.suggestedCategories.map(category=>`<option value="${esc(category)}"></option>`).join('');
+    categoryOptions.innerHTML=(state.canManage?state.suggestedCategories:state.publicationCategories).map(category=>`<option value="${esc(category)}"></option>`).join('');
   }
 
   function renderFilters(){
@@ -148,16 +148,22 @@
     state.suggestedCategories=data.suggestedCategories||[];
     state.canManage=Boolean(data.canManage);
     state.canManageManuals=Boolean(data.canManageManuals);
+    state.canPublishLibrary=Boolean(data.canPublishLibrary);
+    state.canPublishDeals=Boolean(data.canPublishDeals);
+    state.publishToken=data.publishToken||null;
+    state.publicationCategories=data.publicationCategories||[];
     state.canRestore=Boolean(data.canRestore);
-    adminButton.hidden=!(state.canManage||state.canManageManuals);
+    adminButton.hidden=!(state.canManage||state.canManageManuals||state.canPublishLibrary||state.canPublishDeals);
+    if(adminButton.hidden&&adminDialog.open)adminDialog.close();
     if(archiveTab)archiveTab.hidden=!state.canRestore;
     if(manualsPublishersTab)manualsPublishersTab.hidden=!state.canRestore;
     if(documentsTab)documentsTab.hidden=!state.canManage;
     if(snapshotsTab)snapshotsTab.hidden=!state.canManage;
-    if(uploadDeals)uploadDeals.hidden=!state.canManage;
+    if(uploadDeals)uploadDeals.hidden=!(state.canManage||state.canPublishDeals);
     if(uploadManuals)uploadManuals.hidden=!state.canManageManuals;
-    uploadCategory.readOnly=!state.canManage&&state.canManageManuals;
-    if(uploadCategory.readOnly)uploadCategory.value='Manuals';
+    uploadCategory.readOnly=!state.canManage&&!state.canPublishLibrary;
+    if(!state.canManage&&!state.publicationCategories.includes(uploadCategory.value))
+      uploadCategory.value=state.publicationCategories.includes(state.category)?state.category:(state.publicationCategories[0]||'');
     syncUploadDeals();
     renderFilters();
     render();
@@ -263,26 +269,27 @@
   }
 
   // Deals and Manuals are categories in the same Library upload workflow.
-  // Delegated staff are locked to Manuals in the UI and on the server.
+  // The server enforces the exact granted category; navigation does not grant management.
   function syncUploadDeals(){
     if(!uploadCategory)return;
-    if(!state.canManage&&state.canManageManuals)uploadCategory.value='Manuals';
+    if(uploadCategory.readOnly&&!state.publicationCategories.includes(uploadCategory.value))
+      uploadCategory.value=state.publicationCategories[0]||'';
     const selected=uploadCategory.value.trim().toLowerCase();
     const manual=selected==='manuals';
     uploadDeals?.classList.toggle('is-active',selected==='deals');
     uploadManuals?.classList.toggle('is-active',manual);
     if(uploadAccess){
-      if(manual)uploadAccess.value='all';
-      uploadAccess.disabled=manual;
+      if(manual||!state.canManage)uploadAccess.value='all';
+      uploadAccess.disabled=manual||!state.canManage;
     }
     if(uploadFavourite){
-      if(manual)uploadFavourite.checked=false;
-      uploadFavourite.disabled=manual;
+      if(manual||!state.canManage)uploadFavourite.checked=false;
+      uploadFavourite.disabled=manual||!state.canManage;
     }
   }
 
   uploadDeals?.addEventListener('click',()=>{
-    if(!state.canManage)return;
+    if(!state.canManage&&!state.canPublishDeals)return;
     uploadCategory.value='Deals';
     syncUploadDeals();
     uploadCategory.focus();
@@ -369,9 +376,10 @@
 
   refreshButton.onclick=()=>load().catch(error=>alert(error.message));
   adminButton.onclick=()=>{
-    if(state.category==='Deals'&&state.canManage)uploadCategory.value='Deals';
+    if(state.category==='Deals'&&(state.canManage||state.canPublishDeals))uploadCategory.value='Deals';
     else if(state.category==='Manuals'&&state.canManageManuals)uploadCategory.value='Manuals';
-    else if(!state.canManage&&state.canManageManuals)uploadCategory.value='Manuals';
+    else if(!state.canManage&&!state.publicationCategories.includes(uploadCategory.value))
+      uploadCategory.value=state.publicationCategories[0]||'';
     syncUploadDeals();
     adminDialog.showModal();
     if(state.canManage){renderAdminDocuments();loadSnapshots().catch(()=>{});}
@@ -421,6 +429,10 @@
       const selectedCategory=uploadCategory.value;
       const form=new FormData(uploadForm);
       form.set('company_favourite',uploadFavourite.checked?'1':'0');
+      if(!state.canManage&&selectedCategory.toLowerCase()!=='manuals'){
+        form.set('access_level','all');
+        form.set('library_publish_token',state.publishToken||'');
+      }
       const result=await request('/api/uat/library/documents/batch',{method:'POST',body:form});
       uploadForm.reset();
       uploadCategory.value=selectedCategory;

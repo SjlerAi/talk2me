@@ -92,7 +92,7 @@ async function run(){
   app.use(express.urlencoded({extended:true}));app.use(express.json());app.use(session({secret:'isolated-synthetic-ci-session',resave:false,saveUninitialized:false}));
   app.use('/public',express.static(path.join(ROOT,'public')));
   app.use((req,res,next)=>{Object.assign(res.locals,{basePath:'',appVersion:'synthetic-qa',assetVersion:'synthetic-qa',currentUser:req.session.user||null,panelMode:String(req.query.panel||req.body?.panel||'')==='1',isStaging:false,isUat:false,isLive:true,cudoDisabled:true,unreadTaskCount:0,approvalCentreCount:0});
-   const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
+   const orig=res.render.bind(res);res.render=(view,data={})=>{orig(view,data,(err,body)=>{if(err)return next(err);if(view==='uat-library'||view==='uat-deals')return res.send(body);ejs.renderFile(path.join(ROOT,'views/layout.ejs'),{...res.locals,...data,body},(error,html)=>error?next(error):res.send(html));});};next();});
   // Preserve the existing isolated direct-route tests of server responses.
   // Enable the actual live entry middleware for the additional OS journeys.
   let exerciseOsEntry=false;
@@ -187,6 +187,12 @@ async function run(){
   app.use(require('../src/routes/account-intelligence'));
   app.use(require('../src/routes/grouped-upgrade-accounts'));
   app.use(require('../src/routes/black-friday-campaign'));
+  // Existing Library route is mounted by server.js under UAT_MODE.
+  const oldUat=process.env.UAT_MODE;
+  process.env.UAT_MODE='true';
+  const libraryRoutes=require('../src/routes/uat-library');
+  if(oldUat===undefined)delete process.env.UAT_MODE;else process.env.UAT_MODE=oldUat;
+  app.use(libraryRoutes);
   app.use(require('../src/routes/grouped-upgrade-line-review'));
   const officeRoot=path.join(privateFixture,'office');fs.mkdirSync(officeRoot,{mode:0o700});
   const actualOfficeStore=require('../src/services/office-artifacts').createOfficeStore({database:db,root:officeRoot,checkEnvironment:()=>{assert.equal(cfg.host,'127.0.0.1');assert.equal(identity.db,DB);}});
@@ -1807,6 +1813,58 @@ async function run(){
   await setCampaign([]);assert.equal(await code(staff.c,base+campaignAllocatePath),403);await goto(manager.p,'/black-friday?staff=20&pool=own');await has(manager.p,'Synthetic verified campaign line');
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_CAMPAIGN_BROWSER_PASS: real current campaign report and verified existing owner allocation, locked current ownership/source, atomic no partial creation, actual internal staff task/audit, protected new import/unassigned/outcome, replay/revoke and manager baseline');
+  // Independent new Library/Deals publishing through the existing route and UI.
+  const libraryCaps=['library.publish','deals.publish'];
+  const setLibrary=async keys=>{const f=await openGrant();for(const cap of libraryCaps)await f.form.locator('input[value="'+cap+'"]').setChecked(keys.includes(cap));await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
+  const bootLibrary=async c=>(await c.request.get(base+'/api/uat/library/bootstrap')).json();
+  const uploadLibrary=(c,category,token,fields={})=>c.request.post(base+'/api/uat/library/documents/batch',{multipart:{category,library_publish_token:token||'',access_level:'all',company_favourite:'0',description:'Synthetic publication',files:{name:'qa-publication.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic file only')},...fields},maxRedirects:0});
+  let lib=await bootLibrary(staff.c);
+  assert.equal(lib.canManage,false);assert.equal(lib.canPublishLibrary,false);assert.equal(lib.canPublishDeals,false);
+  assert.equal((await uploadLibrary(staff.c,'Deals','')).status(),403);
+  await setLibrary(['deals.publish']);lib=await bootLibrary(staff.c);
+  assert.equal(lib.canPublishDeals,true);assert.equal(lib.canPublishLibrary,false);assert.deepEqual(lib.publicationCategories,['Deals']);
+  assert.equal((await uploadLibrary(staff.c,'Pricing',lib.publishToken)).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Manuals',lib.publishToken)).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Deals','bad')).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken,{access_level:'management'})).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken,{company_favourite:'1'})).status(),403);
+  await goto(staff.p,'/library?category=Deals&panel=1');
+  const adminLibrary=staff.p.locator('[data-library-admin]');
+  await adminLibrary.waitFor({state:'visible'});await adminLibrary.click();
+  assert.equal(await staff.p.locator('[data-library-upload-form] [name=category]').inputValue(),'Deals');
+  assert.equal(await staff.p.locator('[data-admin-tab=documents]').isVisible(),false);
+  assert.equal(await staff.p.locator('[data-admin-tab=snapshots]').isVisible(),false);
+  await staff.p.locator('[data-library-upload-form] [name=files]').setInputFiles({name:'qa-deal.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic deal only')});
+  await staff.p.setViewportSize({width:820,height:1180});await shot(staff.p,'ipad-delegated-deals-publish');
+  await staff.p.locator('[data-library-upload-form] button[type=submit]').click();
+  await staff.p.waitForFunction(()=>document.querySelector('[data-upload-status]')?.textContent.includes('Published 1 file'));
+  const [[publishedDeal]]=await db.query("SELECT d.id,d.created_by,d.access_level,d.company_favourite,v.uploaded_by,v.stored_filename,v.id version_id FROM library_documents d JOIN library_versions v ON v.id=d.current_version_id WHERE d.category='Deals'");
+  assert.deepEqual([Number(publishedDeal.created_by),publishedDeal.access_level,Number(publishedDeal.company_favourite),Number(publishedDeal.uploaded_by)],[10,'all',0,10]);
+  assert.equal(fs.readFileSync(path.join(privateFixture,'library','files',publishedDeal.stored_filename),'utf8'),'Synthetic deal only');
+  const deals=(await (await staff.c.request.get(base+'/api/uat/deals')).json()).documents;assert(deals.some(d=>Number(d.id)===Number(publishedDeal.id)));
+  assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken)).status(),403);
+  const docId=publishedDeal.id;
+  assert.equal((await staff.c.request.post(base+'/api/uat/library/documents/'+docId+'/meta',{form:{title:'Forged edit',category:'Deals'}})).status(),403);
+  assert.equal((await staff.c.request.post(base+'/api/uat/library/documents/'+docId+'/archive',{form:{}})).status(),403);
+  assert.equal((await staff.c.request.delete(base+'/api/uat/library/documents/'+docId)).status(),403);
+  assert.equal((await staff.c.request.get(base+'/api/uat/library/export/current')).status(),403);
+  assert.equal((await staff.c.request.get(base+'/api/uat/manuals/publishers')).status(),403);
+  lib=await bootLibrary(staff.c);await setLibrary([]);assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken)).status(),403);
+  await setLibrary(['library.publish']);lib=await bootLibrary(staff.c);
+  assert.equal(lib.canPublishLibrary,true);assert.equal(lib.canPublishDeals,false);
+  assert.equal((await uploadLibrary(staff.c,'Deals',lib.publishToken)).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Manuals',lib.publishToken)).status(),403);
+  assert.equal((await uploadLibrary(staff.c,'Pricing',lib.publishToken)).status(),200);
+  assert.equal(await count("SELECT COUNT(*) n FROM library_documents WHERE category='Pricing' AND access_level='all' AND created_by=10"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE staff_id=10 AND action_type='delegated_library_published'"),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM library_documents"),2);
+  await setLibrary([]);
+  assert.equal((await bootLibrary(staff.c)).canPublishLibrary,false);
+  assert.equal((await bootLibrary(manager.c)).canManage,true);
+  for(let i=0;i<30&&fs.readdirSync(path.join(privateFixture,'library','files')).length!==2;i++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(fs.readdirSync(path.join(privateFixture,'library','files')).length,2);
+  await staff.p.setViewportSize({width:1280,height:900});
+  console.log('TK2M_DELEGATED_LIBRARY_DEALS_BROWSER_PASS: independent grants, actual document and Deals publication, scoped all-staff categories, private file readback, actual actor audit, wrong-category/CSRF/replay/revoke/protected operations denied and rejected uploads cleaned');
   // Independent task coordination, actual status and recipient history retained.
   const coordinatePath='/tasks?view=coordinate',coordCap='tasks.coordinate';
   const setCoord=async on=>{const f=await openGrant();await f.form.locator('input[value="'+coordCap+'"]').setChecked(on);await f.form.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();};
