@@ -14,9 +14,41 @@ function render({staff,summary,team=[],slot,appUrl}){
  const text=[],html=[];
  text.push(h+' — '+summary.day+' (South African time)', 'Hi '+firstName(staff.full_name)+',','No completion recorded is not a claim that no work was done. Receipt or opening an instruction does not complete it. Work submitted for acceptance is shown separately.');
  html.push('<!doctype html><html><body style="font-family:Arial,sans-serif;background:#f5f6f8;color:#17202b"><main style="max-width:740px;margin:auto;background:#fff;padding:20px"><header style="background:#ba1c2b;color:#fff;padding:16px"><h1 style="font-size:22px;margin:0">Talk2Me — '+escapeHtml(h)+'</h1><p>'+escapeHtml(summary.day)+' · '+escapeHtml(slot)+' SAST</p></header><p>Hi '+escapeHtml(firstName(staff.full_name))+',</p><p>No completion recorded is not a claim that no work was done. Acknowledging work does not complete it. Submitted completions awaiting acceptance are separate.</p>');
+ function priorities(p,management){
+  if(!p)return;
+  const statusName={open:'Outstanding',awaiting_acceptance:'Awaiting acceptance',needs_review:'Management review required',completed:'Completed',cancelled:'Cancelled'};
+  const summary=p.outstanding+' outstanding priorities | '+p.due+' due or carried forward | '+p.completedToday+' completed today | '+p.cancelledToday+' cancelled today';
+  text.push('MY PRIORITIES',summary);
+  html.push('<div style="border:1px solid #d8dee8;border-radius:8px;padding:12px;margin:14px 0"><h3 style="font-size:18px;color:#9c202d;margin:0 0 8px">My Priorities</h3><p><strong>'+escapeHtml(summary)+'</strong></p>');
+  const nextState=p.submitted?'3/3 submitted':p.planDue?'NO COMPLETE THREE-PRIORITY SUBMISSION RECORDED':'Not yet submitted';
+  const sections=morning?[['Today — '+p.day,p.today],['Older outstanding — carried forward',p.older],['Tomorrow — '+p.tomorrow+' ('+nextState+')',p.next],['Future planned',p.future]]:[['Tomorrow — '+p.tomorrow+' ('+nextState+')',p.next],['Today — '+p.day,p.today],['Older outstanding — carried forward',p.older],['Future planned',p.future]];
+  for(const [label,list] of sections){
+   text.push(label);html.push('<h4 style="margin:12px 0 5px;color:#334155">'+escapeHtml(label)+'</h4>');
+   if(!list.length){text.push('No priorities recorded.');html.push('<p style="color:#475569;margin:5px 0">No priorities recorded.</p>');continue;}
+   html.push('<ol style="padding-left:24px">');
+   for(const item of list){
+    const line=safeTitle(item.title)+' — '+(statusName[item.status]||'Review required')+' — planned '+item.plannedFor;
+    text.push(item.rank+'. '+line);html.push('<li value="'+Number(item.rank)+'" style="margin-bottom:5px">'+escapeHtml(line)+'</li>');
+   }
+   html.push('</ol>');
+  }
+  if(management&&p.audit){
+   const a=p.audit,last=a.lastDismissal;
+   const observed='Observed today: '+a.displayed+' display(s), '+a.opened+' priority detail(s) opened, '+a.scrolled+' list scroll(s), '+a.dismissed+' dismissal(s). '+(last?'Last dismissal '+last.recorded_at+'; reported foreground review '+(Number(last.elapsed_ms||0)/1000).toFixed(1)+' seconds.':'No dismissal observed.');
+   text.push(observed,'These are recorded interactions, not proof that someone read or understood the message.');
+   html.push('<p style="font-size:12px;color:#475569">'+escapeHtml(observed)+' Recorded interactions do not prove reading or understanding.</p>');
+   const plannedHistory=(p.history||[]).map(d=>d.day+': '+d.submitted+'/3 planned; '+d.open+' unresolved; '+d.completed+' completed; '+d.cancelled+' cancelled');
+   text.push('Previous seven calendar days (current outcomes)',...plannedHistory);
+   html.push('<p style="font-size:12px;color:#475569"><strong>Previous seven calendar days (current outcomes)</strong></p><ul style="font-size:12px;padding-left:18px">'+plannedHistory.map(x=>'<li>'+escapeHtml(x)+'</li>').join('')+'</ul>');
+  }
+  html.push('</div>');
+ }
  function section(name,s,personal){
-  text.push('',name,'Total open: '+s.open+' | Due or overdue: '+s.dueOrEarlier,'Assigned yesterday and still open: '+s.assignedYesterdayOpen,'Completion recorded today: '+s.completedToday+' | Declined upgrades today: '+s.declinedToday+' | Awaiting acceptance: '+s.awaitingAcceptance);
-  html.push('<section style="border-top:2px solid #ba1c2b;margin-top:22px;padding-top:12px"><h2 style="font-size:19px">'+escapeHtml(name)+'</h2><p><strong>'+s.dueOrEarlier+' due / overdue · '+s.open+' total open</strong></p><p>'+s.assignedYesterdayOpen+' assigned yesterday and still open. '+s.completedToday+' completions recorded today; '+s.declinedToday+' declined upgrades; '+s.awaitingAcceptance+' awaiting acceptance.</p><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Work type</th>'+buckets.map(([,l])=>'<th>'+escapeHtml(l)+'</th>').join('')+'<th>Total</th></tr></thead><tbody>');
+  text.push('',name);
+  html.push('<section style="border-top:2px solid #ba1c2b;margin-top:22px;padding-top:12px"><h2 style="font-size:19px">'+escapeHtml(name)+'</h2>');
+  priorities(s.priorities,team.length>0);
+  text.push('Total open: '+s.open+' | Due or overdue: '+s.dueOrEarlier,'Assigned yesterday and still open: '+s.assignedYesterdayOpen,'Completion recorded today: '+s.completedToday+' | Declined upgrades today: '+s.declinedToday+' | Awaiting acceptance: '+s.awaitingAcceptance);
+  html.push('<p><strong>'+s.dueOrEarlier+' due / overdue · '+s.open+' total open</strong></p><p>'+s.assignedYesterdayOpen+' assigned yesterday and still open. '+s.completedToday+' completions recorded today; '+s.declinedToday+' declined upgrades; '+s.awaitingAcceptance+' awaiting acceptance.</p><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Work type</th>'+buckets.map(([,l])=>'<th>'+escapeHtml(l)+'</th>').join('')+'<th>Total</th></tr></thead><tbody>');
   for(const [kind,label] of Object.entries(labels)){
    const k=s.byKind[kind];
    text.push(label+': '+buckets.map(([b,l])=>l+' '+k[b]).join(', ')+'; total '+k.open);

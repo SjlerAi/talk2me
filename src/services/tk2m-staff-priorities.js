@@ -236,7 +236,11 @@ async function observe(db,user,input,now=new Date()){
    if(!p)throw fail(404,'Priority not available.');
   }
   const elapsed=Math.min(Number(start.elapsed)||0,Math.max(0,Math.floor(Number(input.elapsedMs)||0)));
-  const detail=event==='dismissed'?(input.destination==='communications'?'Opened communications':'Dismissed review'):null;
+  let detail=event==='dismissed'?(input.destination==='communications'?'Opened communications':'Dismissed review'):null;
+  if(event==='dismissed'&&context==='afternoon'){
+   const [[n]]=await conn.execute('SELECT COUNT(*) n FROM tk2m_staff_priorities WHERE staff_id=? AND planned_for=?',[actor.id,shift(day,1)]);
+   detail+='; next-day plan '+Number(n.n)+'/3';
+  }
   const [[prior]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type=? AND priority_id=?",[actor.id,viewId,event,priorityId]);
   if(!prior)await appendAudit(conn,{staffId:actor.id,day,context,viewId,event,priorityId,elapsed,detail});
   return {ok:true};
