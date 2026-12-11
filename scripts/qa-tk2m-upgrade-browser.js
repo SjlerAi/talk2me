@@ -181,6 +181,7 @@ async function run(){
   app.use((req,res,next)=>req.path==='/fixed-centre'||req.path==='/fixed-centre.csv'||req.path==='/fixed/services/new'||/^\/fixed\/(?:services|accounts)\/\d+\/edit$/.test(req.path)||req.method==='POST'&&/^\/fixed\/(?:services|accounts)(?:\/\d+)?$/.test(req.path)?fixedRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
+  app.use((req,res,next)=>/^\/backoffice\/clients\/[1-9]\d*(?:\/edit)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/monthly-data-import'));
   app.use(require('../src/routes/monthly-import-management'));
   app.use(require('../src/routes/monthly-source-evidence-refresh'));
@@ -823,7 +824,8 @@ async function run(){
    await customer.getByRole('heading',{name:'Synthetic Line 101',exact:true}).waitFor();
    await customer.locator('[data-tk2m-customer-navigation] [aria-current="page"]').filter({hasText:'Customer 360'}).waitFor();
    assert.ok(await customer.getByText('Synthetic Line 102',{exact:true}).count()>0,'Linked account lines must remain visible');
-   assert.equal(await customer.getByRole('link',{name:'Edit Line',exact:true}).count(),actor===staff?0:1);
+   assert.equal(await customer.getByRole('link',{name:'Edit Line',exact:true}).count(),0);
+   assert.equal(await customer.getByRole('link',{name:'Edit Customer Details',exact:true}).count(),1);
    assert.equal(await customer.getByRole('link',{name:'Request Line Change',exact:true}).count(),actor===staff?1:0);
    assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
    await shot(actor.p,'customer360-linked-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
@@ -885,6 +887,13 @@ async function run(){
    assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
    await shot(actor.p,'customer-details-save-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
   }
+  // Both legacy management entry and ordinary edit share one form and write contract.
+  for(const actor of [owner,manager]){
+   const legacy=await actor.c.request.get(base+'/backoffice/clients/990/edit?panel=1',{maxRedirects:0});
+   assert.equal(legacy.status(),302);assert.equal(legacy.headers().location,'/customers/990/details?panel=1');
+   const oldDraft=await actor.c.request.post(base+'/backoffice/clients/990',{form:{client_name:'Must not save legacy draft'},maxRedirects:0});assert.equal(oldDraft.status(),403);
+  }
+  assert.equal(await code(staff.c,base+'/backoffice/clients/990/edit'),403);
   // Actual current ownership evidence, not the latest mobile assignment.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
   await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
