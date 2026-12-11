@@ -23,7 +23,8 @@ jobs:
       - run: npm run check
       - name: Validate exact additive staff-priority migration and UI source
         run: |
-          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139 --migration-file 042_staff_daily_priorities.sql --migration-sha256 5948ea1d18c13db017eba7850b537dfb170e0461429618b61b1934f3615edcc1
+          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 e9994b4c2dc1f7c91127a49c93bdef59225ec8f9385d8b9160622fb44258ecf3 --migration-file 043_merge_proposal_storage.sql --migration-sha256 91a706a793fb2242d58da8c33d0b4fa065913012101ea002826a764e6a478efb
+          node --check scripts/qa-tk2m-merge-planner-mariadb.js
           node --check src/services/tk2m-early-priority-review.js
           node --check scripts/qa-tk2m-early-priority-review.js
           node --check src/services/tk2m-owner-reminders.js
@@ -236,7 +237,14 @@ jobs:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
-        run: node scripts/qa-tk2m-plan-source.js
+        run: |
+          node scripts/qa-tk2m-plan-source.js
+          node scripts/qa-tk2m-plan-source.js --exact-chain
+      - name: Prove committed 043 Merge Planner proposal workflow
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-merge-planner-mariadb.js
       - name: Run real MariaDB identity correction and rollback tests
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
