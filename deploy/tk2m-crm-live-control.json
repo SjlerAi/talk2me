@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr402-merge-planner-storage-20261211-01",
-  "release_branch": "release/tk2m-pr402-merge-planner-storage-20261211",
-  "release_sha": "b8c525c6a61fa50537c274b86963a58b623dbe9b",
+  "request_id": "tk2m-pr404-single-os-panel-20261211-01",
+  "release_branch": "release/tk2m-pr404-single-os-panel-20261211",
+  "release_sha": "7aa13e1357ec2eb6b21d2a1813943e20917e9ae7",
   "expected_previous_sha": "b8c525c6a61fa50537c274b86963a58b623dbe9b",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
