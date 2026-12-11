@@ -162,5 +162,6 @@ async function exercise(db,browser){
  const verified=(await svc.getMine(db,other,afternoon)).summary;assert.equal(verified.outstanding,3);assert.equal(verified.next.length,3);
  const [[dismissed]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND event_type='dismissed' AND context_kind='afternoon' AND detail LIKE '%3/3'");assert.equal(Number(dismissed.n),1);
  console.log('TK2M_PRIORITY_RED_POPUP_MIXED_PLAN_MOBILE_DISMISSAL_PASS');
+ await require('./qa-tk2m-early-priority-review').exercise(db,browser);
 }
 module.exports={migrate,exercise};

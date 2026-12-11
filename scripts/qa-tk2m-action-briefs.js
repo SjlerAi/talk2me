@@ -24,7 +24,7 @@ async function run(){
    "CREATE TABLE staff_digest_preferences(staff_id BIGINT PRIMARY KEY,work_digest_enabled INT)",
    "CREATE TABLE staff_tasks(id BIGINT PRIMARY KEY,type VARCHAR(20),title VARCHAR(180),priority VARCHAR(20),status VARCHAR(20),assigned_to BIGINT,created_by BIGINT,created_at DATETIME,due_at DATETIME NULL,completed_at DATETIME NULL)",
    "CREATE TABLE staff_task_workflow(task_id BIGINT PRIMARY KEY,workflow_state VARCHAR(40))",
-   "CREATE TABLE staff_attention_acknowledgments(staff_id BIGINT,source_kind VARCHAR(40),source_id BIGINT,source_key VARCHAR(100),ack_method VARCHAR(20),UNIQUE KEY uq(staff_id,source_kind,source_id,source_key))",
+   "CREATE TABLE staff_attention_acknowledgments(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,staff_id BIGINT UNSIGNED NOT NULL,source_kind VARCHAR(16) NOT NULL,source_id BIGINT UNSIGNED NOT NULL,source_key VARCHAR(80) NOT NULL,ack_method VARCHAR(16) NOT NULL,acknowledged_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY uq(staff_id,source_kind,source_id))",
    "CREATE TABLE staff_chat_messages(id BIGINT PRIMARY KEY,body TEXT,created_at DATETIME,sender_staff_id BIGINT,conversation_key VARCHAR(100))",
    "CREATE TABLE staff_chat_reads(staff_id BIGINT,conversation_key VARCHAR(100),last_read_message_id BIGINT)",
    "CREATE TABLE tk2m_upgrade_worklists(id BIGINT PRIMARY KEY,recipient_staff_id BIGINT,task_id BIGINT UNIQUE,created_at DATETIME)",

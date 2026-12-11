@@ -24,6 +24,8 @@ jobs:
       - name: Validate exact additive staff-priority migration and UI source
         run: |
           python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139 --migration-file 042_staff_daily_priorities.sql --migration-sha256 5948ea1d18c13db017eba7850b537dfb170e0461429618b61b1934f3615edcc1
+          node --check src/services/tk2m-early-priority-review.js
+          node --check scripts/qa-tk2m-early-priority-review.js
           node --check src/services/tk2m-staff-priorities.js
           node --check src/routes/tk2m-staff-priorities.js
           node --check public/js/tk2m-staff-priorities.js
