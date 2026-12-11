@@ -8,7 +8,7 @@ const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
 const { bulkClaimClients } = require('../services/bulk-client-claim');
-const { decodeProposal, ownershipConflict } = require('../services/approval-proposal');
+const { decodeProposal } = require('../services/approval-proposal');
 
 const router = express.Router();
 const MANAGEMENT_ROLES = ['owner', 'admin', 'manager'];
@@ -78,7 +78,7 @@ function parseProposal(value) {
   return decodeProposal(value) || {};
 }
 
-async function loadAccountGroups() {
+async function loadAccountGroups({includeRevision=false}={}) {
   const [clientRows] = await db.query(`SELECT c.id,c.account_id,c.account_number,c.client_name,c.cell_number,c.email,c.city_town,
       c.lifecycle_status,c.line_status,c.next_upgrade_date,c.created_at,c.account_authority_status,c.main_contact_name
     FROM clients c
@@ -118,12 +118,19 @@ async function loadAccountGroups() {
   const claims=index(pendingRows,r=>[numberKey(r.account_number),numberKey(r.client_account_number),idKey(r.account_id),clientKey(r.client_id),r.request_type==='claim_account'?idKey(r.record_id):null]);
   const matches=(map,keys)=>[...new Map(keys.flatMap(k=>map.get(k)||[]).map(r=>[Number(r.id),r])).values()];
 
-  const groupedRows = new Map();
-  for (const row of clientRows) {
-    const key = accountKey(row);
-    if (!groupedRows.has(key)) groupedRows.set(key, []);
-    groupedRows.get(key).push(row);
+  // Group inconsistent canonical links together for review, not for merging.
+  // A contradictory number must never appear as a second actionable account.
+  const parent=clientRows.map((_,i)=>i),byKey=new Map();
+  function root(i){while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;}
+  for(let i=0;i<clientRows.length;i++){
+    const row=clientRows[i];
+    for(const k of [numberKey(row.account_number),idKey(row.account_id)].filter(Boolean)){
+      if(byKey.has(k))parent[root(i)]=root(byKey.get(k));
+      else byKey.set(k,i);
+    }
   }
+  const groupedRows=new Map();
+  clientRows.forEach((row,i)=>{const k=root(i);if(!groupedRows.has(k))groupedRows.set(k,[]);groupedRows.get(k).push(row);});
 
   const groups = [],coveredFixed=new Set();
   function makeGroup(key,rows,canonical=null){
@@ -152,7 +159,7 @@ async function loadAccountGroups() {
       fixed_only:rows.length===0,
       fixed_record_id:relatedFixed.find(ownership.activeFixed)?.id||null,
       canonical_account_id:evidence.account?.id||null,
-      ownership_revision:ownership.revision(input),
+      ownership_revision:includeRevision&&evidence.verified?ownership.revision(input):null,
       ownership_incomplete:evidence.incomplete,
       ownership_verified:evidence.verified,
       can_reallocate:!evidence.disputed&&evidence.verified,
@@ -166,7 +173,7 @@ async function loadAccountGroups() {
         .filter(Boolean).join(' ').toLowerCase()
     });
   }
-  for(const [key,rows] of groupedRows)makeGroup(key,rows);
+  for(const rows of groupedRows.values())makeGroup(accountKey(rows[0]),rows);
   // Include canonical fixed-only accounts in management, assigned and review
   // views, without fabricating a mobile client ID for the staff bulk form.
   const mobileCanonical=new Set(groups.map(g=>Number(g.canonical_account_id)).filter(Boolean));
@@ -182,65 +189,6 @@ async function loadAccountGroups() {
 async function unassignedCount() {
   const groups = await loadAccountGroups();
   return groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length;
-}
-
-async function loadScopeClients(conn, client, lock = false) {
-  const normalised = normaliseAccount(client.account_number);
-  const accountId = positiveId(client.account_id);
-  const [rows] = await conn.execute(`SELECT id,account_id,account_number,client_name,cell_number,email,
-      account_authority_status,lifecycle_status,line_status,main_contact_name
-    FROM clients
-    WHERE is_active=1 AND (
-      id=:clientId
-      OR (:normalised<>'' AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:normalised)
-      OR (:accountId IS NOT NULL AND account_id=:accountId)
-    )
-    ORDER BY id${lock ? ' FOR UPDATE' : ''}`, {
-    clientId: client.id,
-    normalised,
-    accountId
-  });
-  return rows;
-}
-
-function idPlaceholders(rows) {
-  return rows.map(() => '?').join(',');
-}
-
-async function findGroupAssignment(conn, scopeClients, normalised, lock = false) {
-  const ids = scopeClients.map(row => Number(row.id));
-  const params = [...ids];
-  let where = `a.client_id IN (${idPlaceholders(scopeClients)})`;
-  if (normalised) {
-    where += ` OR UPPER(REPLACE(TRIM(COALESCE(a.account_number,'')),' ',''))=?`;
-    params.push(normalised);
-  }
-  const [rows] = await conn.query(`SELECT a.assigned_staff_id,s.full_name
-    FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id
-    WHERE a.is_active=1 AND (${where})
-    ORDER BY a.updated_at DESC,a.id DESC LIMIT 1${lock ? ' FOR UPDATE' : ''}`, params);
-  return rows[0] || null;
-}
-
-async function findPendingGroupClaim(conn, scopeClients, normalised, excludeId = null, lock = false) {
-  const ids = scopeClients.map(row => Number(row.id));
-  const params = [...ids];
-  let where = `r.client_id IN (${idPlaceholders(scopeClients)})`;
-  if (normalised) {
-    where += ` OR UPPER(REPLACE(TRIM(COALESCE(r.account_number,'')),' ',''))=?`;
-    params.push(normalised);
-  }
-  let exclude = '';
-  if (excludeId) {
-    exclude = ' AND r.id<>?';
-    params.push(excludeId);
-  }
-  const [rows] = await conn.query(`SELECT r.id,r.requested_by
-    FROM data_change_requests r
-    WHERE r.request_type='claim_client' AND r.status IN ('pending_manager','pending_owner')
-      AND (${where})${exclude}
-    ORDER BY r.created_at,r.id LIMIT 1${lock ? ' FOR UPDATE' : ''}`, params);
-  return rows[0] || null;
 }
 
 router.use(async (req, res, next) => {
@@ -293,7 +241,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     }
     let clients = [];
     let requests = [];
-    const groups = await loadAccountGroups();
+    const groups = await loadAccountGroups({includeRevision:view==='manage'||view==='review'});
 
     if (view === 'requests') {
       [requests] = await db.execute(`SELECT r.*,c.client_name,c.cell_number,c.email,c.city_town,
@@ -471,186 +419,13 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
   }
 });
 
-// Record the decision in the same transaction as the request and assignment.
-async function auditOwnerDecision(conn,req,{actionType,entityType,entityId,description,after}){
-  await conn.execute(`INSERT INTO audit_log
-    (staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent)
-    VALUES (:staffId,:actionType,:entityType,:entityId,:description,NULL,:afterJson,:ip,:userAgent)`,
-    {staffId:req.session.user.id,actionType,entityType,entityId,description:clean(description,500),
-      afterJson:JSON.stringify(after),ip:clean(req.ip,64),userAgent:clean(req.headers['user-agent'],255)});
-}
-
-// Existing owner-only reassignment mechanism. Ordinary legacy claim decisions use
-// legacy-client-claim-decisions.js and can never overwrite trusted ownership.
-router.post('/client-claims/:id/owner-decision', requireAuth, async (req, res, next) => {
-  if (!isManagement(req.session.user)) {
-    return res.status(403).render('error', { title: 'Access denied', message: 'Only management can approve or reject client claims.' });
-  }
-  const requestId = positiveId(req.params.id);
-  if (!requestId) return next();
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    const [[request]] = await conn.execute(`SELECT * FROM data_change_requests
-      WHERE id=:requestId AND request_type='claim_client' FOR UPDATE`, { requestId });
-    if (!request || !['pending_manager', 'pending_owner'].includes(request.status)) throw new Error('This claim request has already been reviewed.');
-    const proposedRequest = decodeProposal(request.proposed_data_json);
-    if (!proposedRequest) throw new Error('The stored claim details are invalid. No decision was made.');
-    if (!ownershipConflict(proposedRequest)) {
-      throw new Error('This route is only for owner resolution of an ownership conflict.');
-    }
-    if (String(req.session.user.role || '').toLowerCase() !== 'owner') {
-      await conn.rollback();
-      return res.status(403).render('error', { title: 'Owner decision required', message: 'Only an owner can resolve a client ownership conflict.' });
-    }
-    const decision = String(req.body.decision || '');
-    const comment = clean(req.body.comment, 2000) || null;
-
-    if (decision === 'reject') {
-      await conn.execute(`UPDATE data_change_requests SET status='rejected',reviewed_by=:reviewedBy,
-        reviewed_at=NOW(),review_comment=:comment WHERE id=:requestId`, {
-        reviewedBy: req.session.user.id, comment, requestId
-      });
-      await conn.execute(`INSERT INTO staff_tasks
-        (type,title,message,priority,status,assigned_to,created_by,due_at,related_client_id,email_status)
-        VALUES ('notification',:title,:message,'normal','unread',:assignedTo,:createdBy,NOW(),:clientId,'not_configured')`, {
-        title: proposedRequest.ownership_conflict ? 'Client ownership decision' : 'Client claim not approved',
-        message: `${proposedRequest.ownership_conflict ? 'The owner kept the current client assignment' : 'Your request to claim this account was not approved'}${comment ? `: ${comment}` : '.'}`,
-        assignedTo: request.requested_by,
-        createdBy: req.session.user.id,
-        clientId: request.client_id
-      });
-      await auditOwnerDecision(conn,req, { actionType: proposedRequest.ownership_conflict ? 'client_claim_conflict_resolved' : 'client_claim_rejected', entityType: 'data_change_requests', entityId: requestId, description: proposedRequest.ownership_conflict ? 'Ownership conflict resolved by keeping the current assignment' : 'Client account claim rejected', after: { comment, decision: 'keep_current_assignment', ...proposedRequest } });
-      await conn.commit();
-      return res.redirect(`${res.locals.basePath}/clients/assignment-centre?view=pending&reviewed=rejected${panelSuffix(req, '&')}`);
-    }
-
-    if (decision !== 'approve') throw new Error('Choose approve or reject.');
-    const [[requestedClient]] = await conn.execute(`SELECT id,account_id,client_name,account_number FROM clients
-      WHERE id=:clientId AND is_active=1 FOR UPDATE`, { clientId: request.client_id });
-    if (!requestedClient) throw new Error('The client is no longer available.');
-
-    const scopeClients = await loadScopeClients(conn, requestedClient, true);
-    const mainClient = selectMainRecord(scopeClients);
-    const accountNumber = scopeClients.map(row => clean(row.account_number)).find(Boolean) || null;
-    const normalised = normaliseAccount(accountNumber);
-    const existingAssignment = await findGroupAssignment(conn, scopeClients, normalised, true);
-    if (existingAssignment && Number(existingAssignment.assigned_staff_id) !== Number(request.requested_by)) {
-      if (String(req.session.user.role || '').toLowerCase() !== 'owner') {
-        await conn.rollback();
-        return res.status(403).render('error', { title: 'Owner decision required', message: 'Only an owner can reassign a client while resolving an ownership conflict.' });
-      }
-    }
-
-    const [[staff]] = await conn.execute(`SELECT id,full_name FROM staff_users WHERE id=:id AND is_active=1 LIMIT 1`, { id: request.requested_by });
-    if (!staff) throw new Error('The requesting staff member is no longer active.');
-
-    const scopeIds = scopeClients.map(row => Number(row.id));
-    const assignmentParams = [...scopeIds];
-    let assignmentWhere = `client_id IN (${idPlaceholders(scopeClients)})`;
-    if (normalised) {
-      assignmentWhere += ` OR UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=?`;
-      assignmentParams.push(normalised);
-    }
-    await conn.query(`UPDATE client_assignments SET is_active=0,updated_at=NOW()
-      WHERE is_active=1 AND (${assignmentWhere})`, assignmentParams);
-
-    for (const row of scopeClients) {
-      await conn.execute(`INSERT INTO client_assignments (client_id,account_number,assigned_staff_id,assigned_by,is_active)
-        VALUES (:clientId,:account,:staffId,:assignedBy,1)
-        ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),
-          assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()`, {
-        clientId: row.id,
-        account: accountNumber,
-        staffId: staff.id,
-        assignedBy: req.session.user.id
-      });
-    }
-
-    if (normalised) {
-      await conn.execute(`UPDATE customer_accounts SET assigned_staff_id=:staffId,assigned_by=:assignedBy,
-        assignment_confirmed_at=NOW() WHERE account_number_normalised=:normalised`, {
-        staffId: staff.id, assignedBy: req.session.user.id, normalised
-      });
-      await conn.execute(`UPDATE fixed_accounts SET assigned_staff_id=:staffId,updated_at=NOW()
-        WHERE UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:normalised
-           OR UPPER(REPLACE(TRIM(COALESCE(linked_mobile_account_number,'')),' ',''))=:normalised`, {
-        staffId: staff.id, normalised
-      });
-    }
-
-    const duplicateClaim = await findPendingGroupClaim(conn, scopeClients, normalised, requestId, true);
-    if (duplicateClaim) {
-      const pendingParams = [req.session.user.id, `Automatically closed because account claim #${requestId} was approved.`, request.requested_by, ...scopeIds];
-      let pendingWhere = `client_id IN (${idPlaceholders(scopeClients)})`;
-      if (normalised) {
-        pendingWhere += ` OR UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=?`;
-        pendingParams.push(normalised);
-      }
-      pendingParams.push(requestId);
-      await conn.query(`UPDATE data_change_requests SET status='rejected',reviewed_by=?,reviewed_at=NOW(),review_comment=?
-        WHERE request_type='claim_client' AND status IN ('pending_manager','pending_owner')
-          AND requested_by=? AND (${pendingWhere}) AND id<>?`, pendingParams);
-    }
-
-    await conn.execute(`UPDATE data_change_requests SET status='applied',reviewed_by=:reviewedBy,
-      reviewed_at=NOW(),review_comment=:comment,applied_at=NOW(),
-      proposed_data_json=:proposed WHERE id=:requestId`, {
-      reviewedBy: req.session.user.id,
-      comment,
-      requestId,
-      proposed: JSON.stringify({
-        ...proposedRequest,
-        client_id: mainClient.id,
-        linked_client_ids: scopeIds,
-        linked_line_count: scopeClients.length,
-        account_number: accountNumber,
-        assigned_staff_id: staff.id,
-        assigned_staff_name: staff.full_name,
-        scope: accountNumber || mainClient.account_id ? 'account' : 'client',
-        ownership_conflict: Boolean(proposedRequest.ownership_conflict || (existingAssignment && Number(existingAssignment.assigned_staff_id) !== Number(request.requested_by))),
-        previous_assignee_id: existingAssignment?.assigned_staff_id || null,
-        previous_assignee_name: existingAssignment?.full_name || null
-      })
-    });
-
-    await conn.execute(`INSERT INTO staff_tasks
-      (type,title,message,priority,status,assigned_to,created_by,due_at,related_client_id,email_status)
-      VALUES ('notification',:title,:message,'normal','unread',:assignedTo,:createdBy,NOW(),:clientId,'not_configured')`, {
-      title: proposedRequest.ownership_conflict ? 'Client ownership decision' : 'Client claim approved',
-      message: `${mainClient.client_name || 'The client account'} is now assigned to you. ${scopeClients.length} linked line${scopeClients.length === 1 ? ' was' : 's were'} assigned together.`,
-      assignedTo: staff.id,
-      createdBy: req.session.user.id,
-      clientId: mainClient.id
-    });
-
-    await auditOwnerDecision(conn,req, {
-      actionType: proposedRequest.ownership_conflict ? 'client_claim_conflict_resolved' : 'client_claim_approved',
-      entityType: 'clients',
-      entityId: mainClient.id,
-      description: `${proposedRequest.ownership_conflict ? 'Ownership conflict resolved: ' : ''}${mainClient.client_name || mainClient.id} and ${scopeClients.length} linked line${scopeClients.length === 1 ? '' : 's'} assigned to ${staff.full_name}`,
-      after: {
-        ...proposedRequest,
-        assigned_staff_id: staff.id,
-        assigned_staff_name: staff.full_name,
-        account_number: accountNumber,
-        linked_client_ids: scopeIds,
-        linked_line_count: scopeClients.length,
-        scope: accountNumber || mainClient.account_id ? 'account' : 'client',
-        previous_assignee_id: existingAssignment?.assigned_staff_id || null,
-        previous_assignee_name: existingAssignment?.full_name || null,
-        decision: proposedRequest.ownership_conflict ? 'reassign_to_claimant' : 'apply_legacy_claim'
-      }
-    });
-    await conn.commit();
-    res.redirect(`${res.locals.basePath}/clients/assignment-centre?view=pending&reviewed=approved${panelSuffix(req, '&')}`);
-  } catch (error) {
-    await conn.rollback();
-    if (!error.code) return res.status(409).render('error', { title: 'Claim could not be reviewed', message: error.message });
-    next(error);
-  } finally {
-    conn.release();
-  }
+// Compatibility endpoint: never let a legacy form bypass the verified
+// conflict decision, recipient selection, revision and confirmation controls.
+router.post('/client-claims/:id/owner-decision',requireAuth,async(req,res,next)=>{
+  try{
+    if(!await delegation.has(req,res,'ownership.resolve',{log:false}))return res.sendStatus(403);
+    return res.redirect(303,res.locals.basePath+'/approvals?tab=client_claims'+panelSuffix(req,'&'));
+  }catch(e){next(e);}
 });
 
 module.exports = router;

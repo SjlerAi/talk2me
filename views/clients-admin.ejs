@@ -202,7 +202,8 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
       <% if(attention.focus==='birthdays'){ %><td data-label="Birthday"><strong><%= c.birthday?new Date(c.birthday).toLocaleDateString('en-ZA',{day:'2-digit',month:'short',timeZone:'Africa/Johannesburg'}):'—' %></strong></td><% } %>
       <% if(attention.focus!=='all'){ %><td data-label="Attention needed"><div class="customer-attention-badges"><% (c.attentionReasons||[]).forEach(reason=>{ %><span class="customer-attention-badge"><%= reason %></span><% }) %></div></td><% } %>
       <td data-label="Assigned staff">
-        <% if(canManage&&rowActive){ %>
+        <% if(canManage&&rowActive&&(c.account_id||c.account_number)){ %><span><%= c.assigned_staff_name||'Review ownership' %></span><br><a class="btn small" href="<%= basePath %>/clients/assignment-centre?view=manage&amp;q=<%= encodeURIComponent(c.account_number||c.client_name) %>">Manage ownership</a>
+        <% }else if(canManage&&rowActive){ %>
           <form method="post" action="<%= basePath %>/backoffice/clients/<%= c.id %>/assign" class="assignment-form compact-assignment-form" data-assignment-form>
             <input type="hidden" name="return_q" value="<%= q %>">
             <input type="hidden" name="return_view" value="<%= view %>">

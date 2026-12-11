@@ -597,6 +597,33 @@ async function changeCanonicalOwnership(accountIdValue,recipientValue,options={}
   }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
 
+// Legacy new-record/unnumbered-to-numbered capture may fill the exact line
+// using the already verified account owner; it cannot transfer an existing
+// account or change ownership on other lines. Ambiguity stays for review.
+async function inheritVerifiedLineAssignment(clientIdValue,requestedStaffValue,actorValue,database=db){
+  const clientId=positiveId(clientIdValue),actorId=positiveId(actorValue),requested=positiveId(requestedStaffValue);
+  if(!clientId||!actorId)return null;
+  const conn=await database.getConnection();
+  try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await conn.beginTransaction();
+    const scope=await loadLockedScope(conn,{request_type:'claim_client',client_id:clientId},{});
+    const evidence=ownership.inspect({clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber});
+    const account=evidence.account;
+    if(!scope.clientIds.includes(clientId)||!evidence.verified||evidence.disputed||scope.pendingClaims.length){await conn.commit();return null;}
+    let staffId=evidence.owners[0]?.id||null;
+    // Initial ownership is safe only for a genuinely single-record account.
+    if(!staffId&&scope.clientIds.length===1&&!evidence.fixedCount&&!scope.assignments.length)staffId=requested;
+    if(!staffId){await conn.commit();return null;}
+    const [[staff]]=await conn.execute('SELECT id,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[staffId]);
+    if(!staff||Number(staff.is_active)!==1||staff.deleted_at!=null){await conn.commit();return null;}
+    const current=scope.assignments.filter(a=>Number(a.client_id)===clientId);
+    if(!current.length)await conn.execute('INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES (?,?,?,?,1) ON DUPLICATE KEY UPDATE account_number=VALUES(account_number),assigned_staff_id=VALUES(assigned_staff_id),assigned_by=VALUES(assigned_by),is_active=1,updated_at=NOW()',[clientId,account.account_number,staffId,actorId]);
+    if(!account.assigned_staff_id&&scope.clientIds.length===1&&!evidence.fixedCount)
+      await conn.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=?',[staffId,actorId,account.id]);
+    await conn.commit();return staffId;
+  }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+}
+
 async function decorateLegacyClaimTasks(tasks, user, database = db) {
   const requestIds = uniqueIds(tasks.map(extractLegacyClaimRequestId));
   if (!requestIds.length) return tasks.map(task => ({ ...task, legacyClaim: null }));
@@ -615,4 +642,4 @@ async function decorateLegacyClaimTasks(tasks, user, database = db) {
   });
 }
 
-module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts, reassignAccount, changeCanonicalOwnership };
+module.exports = { LEGACY_TITLE, extractLegacyClaimRequestId, canDecide, classify, decideLegacyClaim, decorateLegacyClaimTasks, resolveOwnershipConflicts, reassignAccount, changeCanonicalOwnership, inheritVerifiedLineAssignment };

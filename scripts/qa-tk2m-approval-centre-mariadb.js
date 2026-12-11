@@ -522,8 +522,10 @@ async function run(){
     const direct=route(cr,'post','/accounts/:id/ownership');
     const body=(card,operation,staffId='3')=>({csrf:token,confirm:'1',operation,staff_id:staffId,reason:'Synthetic verified ownership decision',ownership_revision:card.ownership_revision,q:card.account_number});
     let directCard=await directGet('review','QA-DIRECT');
-    assert.equal(directCard.can_reconcile,true); // locked scope must still reject the hidden wrongly-linked line
-    assert.match((await invoke(direct,{id:70,user:manager,body:body(directCard,'reconcile')})).redirect,/assignment_error=/);
+    assert.equal(directCard.can_reconcile,false);assert.equal(directCard.ownership_disputed,true);
+    assert.equal(directCard.linked_line_count,3);
+    assert.equal(directCard.ownership_revision,null);
+    assert.match((await invoke(direct,{id:70,user:manager,body:body({...directCard,ownership_revision:'a'.repeat(64)},'reconcile')})).redirect,/assignment_error=/);
     await fixture.execute('UPDATE clients SET account_id=72 WHERE id=72');
     directCard=await directGet('review','QA-DIRECT');assert.equal(directCard.can_reconcile,true);
     assert.equal((await invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')})).status,403);
@@ -558,6 +560,20 @@ async function run(){
     const freshCard=await directGet('manage','QA-FIXED-ONLY');assert.equal((await invoke(direct,{id:71,user:reviewer,body:body(freshCard,'transfer','5')})).status,403);
     assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='account_ownership_reconciled' AND entity_id=70 AND staff_id=8"))[0][0].n),1);
     console.log('TK2M_DIRECT_CANONICAL_OWNERSHIP_MARIADB_PASS: no-claim reconciliation, verified mixed and fixed-only transfer, atomic audit failure, stale scope, exact active records, protected roles and revocation');
+    const inherit=require('../src/services/legacy-client-claim-decision').inheritVerifiedLineAssignment;
+    await fixture.query("INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(73,70,'QA-DIRECT','Synthetic newly linked line',1,'client','active')");
+    const siblingBefore=(await fixture.query("SELECT * FROM client_assignments WHERE client_id IN (70,71) ORDER BY id"))[0];
+    assert.equal(await inherit(73,3,1,db),5);
+    assert.deepEqual((await fixture.query("SELECT * FROM client_assignments WHERE client_id IN (70,71) ORDER BY id"))[0],siblingBefore);
+    assert.equal(Number((await fixture.query("SELECT assigned_staff_id FROM client_assignments WHERE client_id=73 AND is_active=1"))[0][0].assigned_staff_id),5);
+    assert.equal(Number((await fixture.query("SELECT assigned_staff_id FROM customer_accounts WHERE id=70"))[0][0].assigned_staff_id),5);
+    const legacyOwner=route(cr,'post','/client-claims/:id/owner-decision');
+    const claimBefore=(await fixture.query('SELECT * FROM data_change_requests WHERE id=?',[fixedConflict.conflictId]))[0];
+    assert.equal((await invoke(legacyOwner,{id:fixedConflict.conflictId,user:staff,body:{decision:'approve'}})).status,403);
+    // Existing legacy endpoint must navigate to the one verified decision screen.
+    assert.match((await invoke(legacyOwner,{id:fixedConflict.conflictId,user:owner,body:{decision:'approve'}})).redirect,/approvals\?tab=client_claims/);
+    assert.deepEqual((await fixture.query('SELECT * FROM data_change_requests WHERE id=?',[fixedConflict.conflictId]))[0],claimBefore);
+    console.log('TK2M_LEGACY_OWNERSHIP_ENTRYPOINT_PROTECTION_MARIADB_PASS');
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));
