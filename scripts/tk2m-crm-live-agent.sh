@@ -91,7 +91,7 @@ publish_receipt(){
   local helper="$STATE/tk2m-release-receipt-v1.js"
   [[ -f "$helper" && ! -L "$helper" && "$(realpath "$helper")" == "$helper" &&
      "$(stat -c '%u:%a:%h' "$helper")" == "$(id -u):700:1" &&
-     "$(git -C "$CONTROL" hash-object --no-filters "$helper")" == "ffd66abfe92123b50061976c43c07b8cf2ba264c" ]] || {
+     "$(git -C "$CONTROL" hash-object --no-filters "$helper")" == "f7f87746b1c77d2ca575a12fc5e6adb89c077ee9" ]] || {
     printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2; return 0; }
   timeout -k 2s 35s node "$helper" "$@" >/dev/null 2>&1 ||
     printf 'TK2M_RELEASE_REPORT_UNAVAILABLE\n' >&2
