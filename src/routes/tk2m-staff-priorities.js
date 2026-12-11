@@ -6,6 +6,7 @@ const {requireAuth}=require('../middleware/auth');
 const {trackEvent}=require('../services/usage-telemetry');
 const priority=require('../services/tk2m-staff-priorities');
 const early=require('../services/tk2m-early-priority-review');
+const reminders=require('../services/tk2m-owner-reminders');
 const router=express.Router();
 const enabled=String(process.env.CRM_LIVE_MODE||'').toLowerCase()==='true';
 function token(req){if(!req.session.tk2mPriorityCsrf)req.session.tk2mPriorityCsrf=crypto.randomBytes(32).toString('hex');return req.session.tk2mPriorityCsrf;}
@@ -32,4 +33,16 @@ router.post('/api/tk2m/priorities/retire-reference',requireAuth,handle(req=>prio
 router.get('/api/tk2m/priorities/early-review',requireAuth,handle(req=>early.listOwners(db,req.session.user)));
 router.post('/api/tk2m/priorities/early-review',requireAuth,handle(req=>early.requestEarlyReview(db,req.session.user,req.body),{write:true}));
 router.get('/api/tk2m/priorities/history',requireAuth,handle(req=>priority.ownerHistory(db,req.session.user,req.query)));
+router.get('/api/tk2m/priorities/owner-reminders',requireAuth,handle(req=>reminders.list(db,req.session.user)));
+router.post('/api/tk2m/priorities/owner-reminders',requireAuth,handle(req=>reminders.send(db,req.session.user,req.body),{write:true}));
+router.get('/api/tk2m/priorities/owner-reminders/pending',requireAuth,handle(req=>reminders.pending(db,req.session.user,req.query)));
+router.post('/api/tk2m/priorities/owner-reminders/observe',requireAuth,handle(req=>reminders.observe(db,req.session.user,req.body),{write:true}));
+router.get('/backoffice/daily-reminders',requireAuth,async(req,res,next)=>{
+ if(!enabled)return res.sendStatus(404);
+ res.set('Cache-Control','private, no-store');
+ try{
+  await reminders.list(db,req.session.user);
+  return res.render('tk2m-owner-reminders',{title:'Daily Reminder Control Centre',reminderCsrf:token(req)});
+ }catch(error){if(error.status===403)return res.sendStatus(403);return next(error);}
+});
 module.exports=router;

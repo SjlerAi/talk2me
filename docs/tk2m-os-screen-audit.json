@@ -1401,6 +1401,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/tk2m-owner-reminders.ejs",
+      "group": "management and reports",
+      "kind": "screen-or-state",
+      "route": "/backoffice/daily-reminders",
+      "purpose": "Owner-only manual morning and 16:30 reminder dispatch, resend and per-browser delivery evidence",
+      "scope": "Select eligible active staff; append distinct request and observation receipts; preserve scheduled acknowledgements and underlying CRM work",
+      "roles": "Active Owner only; Manager, Admin and Staff denied management control; selected staff may receive and acknowledge own request",
+      "disposition": "One canonical Owner control centre, linked from administration, My Priorities and usage audit",
+      "evidence": "PR401 candidate; CI and live multi-browser acceptance pending",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/tk2m-review-portal.ejs",
       "group": "data management and review",
       "kind": "screen-or-state",

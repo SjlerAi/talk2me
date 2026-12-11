@@ -12,6 +12,7 @@
   <h2 id="tk2m-qa-heading"><%= isLive ? 'Management & Review' : 'QA Administration' %></h2>
   <div class="t2m-admin-compact-grid">
     <a class="t2m-admin-compact-link" href="<%= basePath %>/grouped-upgrade-accounts?mode=review" aria-label="Grouped Upgrade Accounts — Staff Review" title="Grouped Upgrade Accounts — Staff Review"><span class="t2m-admin-compact-icon" aria-hidden="true">📂</span><span class="t2m-admin-compact-label">Upgrade Review</span></a>
+    <% if(isLive && currentUser.role==='owner'){ %><a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/daily-reminders" aria-label="Daily Reminders" title="Daily Reminders"><span class="t2m-admin-compact-icon" aria-hidden="true">!</span><span class="t2m-admin-compact-label">Daily Reminders</span></a><% } %>
     <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff-usage/daily" aria-label="Daily Screen Usage" title="Daily Screen Usage"><span class="t2m-admin-compact-icon" aria-hidden="true">📋</span><span class="t2m-admin-compact-label">Daily Usage</span></a>
     <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff-usage" aria-label="Weekly Detailed Staff Audit" title="Weekly Detailed Staff Audit"><span class="t2m-admin-compact-icon" aria-hidden="true">📊</span><span class="t2m-admin-compact-label">Weekly Audit</span></a>
   </div>

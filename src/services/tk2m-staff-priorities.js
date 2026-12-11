@@ -12,6 +12,7 @@ const sourceLabel={task:'Instruction',upgrade:'Upgrade worklist',reminder:'Calen
 const terminal=new Set(['completed','cancelled']);
 const views=new Set(['morning','afternoon','my_day','early_afternoon']);
 const earlyReview=require('./tk2m-early-priority-review');
+const {isManualEvent}=require('./tk2m-owner-reminders');
 const earlyDetail='Early 16:30 review: ';
 const isEarlyEvent=e=>e.context_kind==='afternoon'&&String(e.detail||'').startsWith(earlyDetail);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -281,10 +282,10 @@ async function ownerAuditReport(db,user,filter,people){
   const day=shift(last,-offset),plannedFor=shift(day,1),own=priorities.filter(p=>p.staffId===Number(person.id)&&p.plannedFor===plannedFor);
   const observed=events.filter(e=>Number(e.staff_id)===Number(person.id)&&e.business_day===day);
   const summarize=context=>{
-   const list=observed.filter(e=>context==='early_afternoon'?isEarlyEvent(e):e.context_kind===context&&!isEarlyEvent(e)),dismissals=list.filter(e=>e.event_type==='dismissed');
+   const list=observed.filter(e=>context==='manual'?isManualEvent(e):context==='early_afternoon'?isEarlyEvent(e):e.context_kind===context&&!isEarlyEvent(e)&&!isManualEvent(e)),dismissals=list.filter(e=>e.event_type==='dismissed');
    return {displayed:list.filter(e=>e.event_type==='displayed').length,opened:list.filter(e=>e.event_type==='item_opened').length,scrolled:list.filter(e=>e.event_type==='list_scrolled').length,dismissed:dismissals.length,last:dismissals.at(-1)||null};
   };
-  rows.push({staffId:Number(person.id),name:person.full_name,day,plannedFor,planned:own.length,open:own.filter(p=>!terminal.has(p.status)).length,completed:own.filter(p=>p.status==='completed').length,cancelled:own.filter(p=>p.status==='cancelled').length,morning:summarize('morning'),afternoon:summarize('afternoon'),earlyAfternoon:summarize('early_afternoon'),myDay:summarize('my_day')});
+  rows.push({staffId:Number(person.id),name:person.full_name,day,plannedFor,planned:own.length,open:own.filter(p=>!terminal.has(p.status)).length,completed:own.filter(p=>p.status==='completed').length,cancelled:own.filter(p=>p.status==='cancelled').length,morning:summarize('morning'),afternoon:summarize('afternoon'),earlyAfternoon:summarize('early_afternoon'),manualReminders:summarize('manual'),myDay:summarize('my_day')});
  }
  return {rows,events:filter.staffId?events:[],priorities:filter.staffId?priorities.filter(p=>p.plannedFor>=first&&p.plannedFor<=shift(last,1)):[]};
 }
