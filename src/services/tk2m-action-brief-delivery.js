@@ -20,7 +20,7 @@ function deliveryPlan(rows){
   let unavailable=null;
   // All business-directory addresses use the known company domain. Any
   // exception is reported for owner review, never guessed or sent elsewhere.
-  if(!/^[a-z0-9.!#$%&'*+/=?^_\\\`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)||email.split('@')[1]!==approvedDomain)unavailable='unverified_mailbox';
+  if(!/^[^\s@<>;,]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)||email.split('@')[1]!==approvedDomain)unavailable='unverified_mailbox';
   else if(used.get(email)!==1)unavailable='shared_mailbox';
   else if(Number(s.enabled)!==1)unavailable='digest_disabled';
   return {...s,email,manager,unavailable};
@@ -54,6 +54,12 @@ async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_UR
   for(const staff of plan){
    if(staff.unavailable){results.push({staffId:Number(staff.id),status:staff.unavailable});continue;}
    const summary=summaries.get(Number(staff.id));if(!summary)throw Error('Recipient summary unavailable');
+   const [[current]]=await conn.execute("SELECT s.id,s.role,s.email,COALESCE(p.work_digest_enabled,1) enabled FROM staff_users s LEFT JOIN staff_digest_preferences p ON p.staff_id=s.id WHERE s.id=? AND s.is_active=1 AND s.deleted_at IS NULL AND s.password_hash IS NOT NULL",[staff.id]);
+   if(!current||current.role!==staff.role||address(current.email)!==staff.email||Number(current.enabled)!==1){
+    results.push({staffId:Number(staff.id),status:'recipient_changed'});continue;
+   }
+   const [[duplicate]]=await conn.execute("SELECT COUNT(*) n FROM staff_users WHERE is_active=1 AND deleted_at IS NULL AND LOWER(TRIM(email))=?",[staff.email]);
+   if(Number(duplicate.n)!==1){results.push({staffId:Number(staff.id),status:'shared_mailbox'});continue;}
    let logId;
    try{
     const [row]=await conn.execute("INSERT INTO daily_email_log (staff_id,recipient_email,email_type,digest_date,scheduled_slot,item_count,status) VALUES (?,?,'staff_work',?,?,?,'pending')",[staff.id,staff.email,day,slot,staff.manager?team.reduce((n,s)=>n+s.open+s.awaitingAcceptance,0):summary.open+summary.awaitingAcceptance]);
