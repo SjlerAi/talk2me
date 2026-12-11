@@ -19,12 +19,13 @@
     <p role="status"><%= delegationPanel.reason %></p>
   <% } else { %>
     <% if (delegationsSaved) { %><p class="success-banner" role="status">Additional responsibilities saved.</p><% } %>
-    <form method="post" action="<%= basePath %>/backoffice/staff/<%= staff.id %>/delegations<%= panelMode?'?panel=1':'' %>">
+    <form method="post" action="<%= basePath+(delegationPanel.action||('/backoffice/staff/'+staff.id+'/delegations')) %><%= panelMode?'?panel=1':'' %>">
       <input type="hidden" name="csrf" value="<%= delegationPanel.csrf %>">
       <input type="hidden" name="revision" value="<%= delegationPanel.revision %>">
       <input type="hidden" name="role" value="<%= delegationPanel.role %>">
       <input type="hidden" name="panel" value="<%= panelMode?'1':'0' %>">
-      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked additional permission is withdrawn on save.</p>
+      <p><strong>Normal role:</strong> <%= delegationPanel.role %>. An unchecked editable additional permission is withdrawn on save.</p>
+      <% if(delegationPanel.manager){ %><p>You may grant and withdraw your own routine Manager responsibilities. Grants from the Owner or another Manager are read-only here. You cannot delegate delegation itself or Owner-only functions.</p><% } %>
       <% [...new Set(delegationPanel.rows.map(row=>row.group))].forEach(group=>{ %>
       <h3 style="margin:14px 0 5px"><%= group %></h3>
       <div class="responsibility-grid">
@@ -33,6 +34,9 @@
           <legend style="font-weight:600"><%= row.label %></legend>
           <% if(row.inherited){ %>
             <p>Included in the existing role — no additional grant is needed.</p>
+          <% } else if(!row.editable){ %>
+            <p><%= row.lockedByOther?'Granted by another authorised person — only that grantor or the Owner may change it.':'Not available to this staff role.' %></p>
+            <% if(row.lockedByOther){ %><p><strong>Status:</strong> <%= row.status %></p><% } %>
           <% } else { %>
             <label style="display:flex;align-items:center;gap:8px"><input style="width:auto" type="checkbox" name="selected" value="<%= row.key %>" <%= row.selected?'checked':'' %>> Grant this responsibility</label>
             <p><strong>Status:</strong> <%= row.status %></p>

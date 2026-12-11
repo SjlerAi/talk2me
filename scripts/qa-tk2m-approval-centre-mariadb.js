@@ -315,7 +315,7 @@ async function run(){
       await delegation.save(db,owner,person.id,{role:person.role,revision:p.revision,selected:keys});
     }
     for(const person of [reviewer,admin,manager]){
-      for(const c of fullCatalogue.filter(x=>!delegation.inherited(person.role,x.key))){
+      for(const c of fullCatalogue.filter(x=>delegation.grantable(person.role,x.key))){
         await setKeys(person,[]);
         assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' not granted');
         await setKeys(person,[c.key]);
@@ -328,6 +328,33 @@ async function run(){
         assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' withdrawn');
       }
     }
+    const managerKey=delegation.MANAGER_DELEGATION;
+    await assert.rejects(()=>setKeys(reviewer,[managerKey]),e=>e.status===400);
+    await assert.rejects(()=>setKeys(admin,[managerKey]),e=>e.status===400);
+    assert.equal(await delegation.allocationTargets(db,manager),null);
+    await setKeys(manager,[managerKey]);
+    assert.ok((await delegation.allocationTargets(db,manager)).some(p=>p.id===reviewer.id));
+    await setKeys(reviewer,['contacts.prepare','reports.birthdays']);
+    async function managerSave(person,keys){const p=await delegation.panel(db,manager,person.id);assert.ok(p?.available);return delegation.save(db,manager,person.id,{role:person.role,revision:p.revision,selected:keys});}
+    await assert.rejects(()=>managerSave(reviewer,['contacts.prepare']),e=>e.status===403);
+    await assert.rejects(()=>managerSave(reviewer,['reports.birthdays']),e=>e.status===403);
+    await managerSave(reviewer,['ownership.resolve','tasks.coordinate']);
+    assert.equal(await delegation.allowed(db,reviewer,'ownership.resolve',{log:false}),true);
+    assert.equal(await delegation.allowed(db,reviewer,'tasks.coordinate',{log:false}),true);
+    assert.equal(await delegation.allowed(db,reviewer,'contacts.prepare',{log:false}),true);
+    assert.equal(await delegation.allowed(db,reviewer,'reports.birthdays',{log:false}),true);
+    const [[issued]]=await fixture.execute('SELECT granted_by,ends_on FROM tk2m_staff_delegations WHERE staff_id=? AND capability=?',[reviewer.id,'ownership.resolve']);
+    assert.equal(Number(issued.granted_by),manager.id);assert.equal(issued.ends_on,null);
+    const staleManager=await delegation.panel(db,manager,reviewer.id);
+    await managerSave(reviewer,['tasks.coordinate']);
+    assert.equal(await delegation.allowed(db,reviewer,'ownership.resolve',{log:false}),false);
+    await assert.rejects(()=>delegation.save(db,manager,reviewer.id,{role:reviewer.role,revision:staleManager.revision,selected:['ownership.resolve']}),e=>e.status===409);
+    const beforeWithdraw=await delegation.panel(db,manager,reviewer.id);await setKeys(manager,[]);
+    await assert.rejects(()=>delegation.save(db,manager,reviewer.id,{role:reviewer.role,revision:beforeWithdraw.revision,selected:[]}),e=>e.status===403);
+    assert.equal(await delegation.allocationTargets(db,manager),null);
+    assert.equal(await delegation.allowed(db,reviewer,'tasks.coordinate',{log:false}),true,'issued duties remain until withdrawn by Owner');
+    await setKeys(reviewer,[]);assert.equal(await delegation.allowed(db,reviewer,'tasks.coordinate',{log:false}),false);
+    console.log('TK2M_DESIGNATED_MANAGER_DELEGATION_MARIADB_PASS');
     console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; grant, list, exact authorization, indefinite expiry, revoke for each eligible role');
     // Exercise the mounted route guards against real persisted grants. The
     // report service and full template render are tested by the import validator.

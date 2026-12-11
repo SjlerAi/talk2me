@@ -3,7 +3,9 @@ const crypto = require('node:crypto');
 
 // Explicit route contracts, not a wildcard or simulated role. Unreviewed
 // operational and owner-only capabilities cannot be granted by this candidate.
+const MANAGER_DELEGATION='staff.delegate_operational';
 const CATALOG = Object.freeze([
+  Object.freeze({key:MANAGER_DELEGATION,label:'Allocate staff responsibilities — designated Manager, operational grants only (no Owner permissions, onward delegation or staff identity changes)',group:'Staff & team work',path:'/my-responsibilities?allocate=1',icon:'✓',baseline:Object.freeze(['owner']),eligibleRoles:Object.freeze(['manager'])}),
   Object.freeze({key:'library.publish',label:'Library — publish new all-staff documents in standard categories (no Manuals, Deals, private documents, replacement or deletion)',group:'Library & deals',path:'/library?responsibility=publish',icon:'▤',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'deals.publish',label:'Deals — publish new all-staff deal documents (no other Library categories, replacement or deletion)',group:'Library & deals',path:'/library?category=Deals&responsibility=publish',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'campaign.report',label:'Black Friday Campaign — team calling-list progress and current source evidence (read only)',group:'Upgrades',path:'/black-friday?view=team',icon:'▦',baseline:Object.freeze(['owner','manager','admin'])}),
@@ -56,7 +58,7 @@ const CATALOG = Object.freeze([
   Object.freeze({key:'upgrades.allocate',label:'Upgrade Centre (all actionable lines, reports and internal CRM worklist allocation)',group:'Upgrades',path:'/upgrade-centre',icon:'↗',baseline:Object.freeze(['owner','manager','admin'])})
 ]);
 const PROTECTED = Object.freeze([
-  'Grant or withdraw other staff permissions', 'Change staff identity, access level or password',
+  'Appoint or withdraw a designated Manager’s delegation authority; grant Owner-only responsibilities', 'Change staff identity, access level or password',
   'Owner-protected archive and destructive actions', 'Protected approvals and self-approval restrictions',
   'Owner email, Zippy identity and external customer sending', 'Global working-hours and attendance rule configuration'
 ]);
@@ -85,8 +87,13 @@ function inherited(role,key) {
   const c=BY_KEY.get(key);
   return Boolean(c&&c.baseline.includes(role));
 }
+function grantable(role,key) {
+  const c=BY_KEY.get(key);
+  return Boolean(c&&validRole(role)&&role!=='owner'&&!inherited(role,key)&&(!c.eligibleRoles||c.eligibleRoles.includes(role)));
+}
+function managerGrantable(role,key) {return key!==MANAGER_DELEGATION&&inherited('manager',key)&&grantable(role,key);}
 function active(grant,role,day) {
-  return Boolean(grant&&BY_KEY.has(grant.capability)&&validRole(role)&&role!=='owner'&&grant.granted_role===role&&!grant.invalidated_at&&staffId(grant.granted_by)>0&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
+  return Boolean(grant&&grantable(role,grant.capability)&&grant.granted_role===role&&!grant.invalidated_at&&staffId(grant.granted_by)>0&&grant.starts_on<=day&&(!grant.ends_on||day<=grant.ends_on));
 }
 function normalize(rows) {
   return rows.map(r=>({capability:String(r.capability),granted_role:String(r.granted_role),starts_on:String(r.starts_on),ends_on:r.ends_on==null?null:String(r.ends_on),granted_by:staffId(r.granted_by),invalidated_at:r.invalidated_at==null?null:String(r.invalidated_at)})).sort((a,b)=>a.capability.localeCompare(b.capability));
@@ -101,7 +108,7 @@ function selection(body,role) {
     if(!fields||typeof fields!=='object'||Array.isArray(fields)||Object.keys(fields).some(k=>!BY_KEY.has(k)))throw fail(400,'Unknown permission field.');
   }
   return selected.map(key=>{
-    if(!BY_KEY.has(key)||inherited(role,key))throw fail(400,'Unknown, protected or already inherited permission.');
+    if(!grantable(role,key))throw fail(400,'Unknown, protected, ineligible or already inherited permission.');
     const start=starts[key]===undefined||starts[key]===''?businessDay():date(starts[key]),end=ends[key]===''||ends[key]===undefined?null:date(ends[key]);
     if(!start||((ends[key]!==''&&ends[key]!==undefined)&&!end)||end&&end<start)throw fail(400,'Choose valid start and end dates for every selected responsibility.');
     return {capability:key,granted_role:role,starts_on:start,ends_on:end};
@@ -129,33 +136,39 @@ async function audit(conn,actor,subject,action,key,before,after) {
 }
 async function panel(pool,user,targetId,day=businessDay()) {
   const id=staffId(targetId),actor=staffId(user?.id);
-  if(!id||!actor||user.role!=='owner')return null;
+  if(!id||!actor||id===actor||!['owner','manager'].includes(user.role))return null;
+  if(user.role==='manager'&&!await allowed(pool,user,MANAGER_DELEGATION,{day,log:false}))return null;
   const rows=await people(pool,[actor,id]);
   if(!sameActor(rows.find(r=>staffId(r.id)===actor),user))return null;
   const target=rows.find(r=>staffId(r.id)===id);
   if(!eligible(target)||target.role==='owner')return {available:false,reason:'Owner, inactive and deleted staff accounts cannot receive additional responsibilities.'};
   const current=await grants(pool,id);
   if(current.some(r=>!BY_KEY.has(r.capability)))return {available:false,reason:'A newer or unknown grant exists. Review the permissions configuration before saving.'};
-  return {available:true,role:target.role,revision:revision(current,await history(pool,id)),day,rows:CATALOG.map(c=>{
+  const manager=user.role==='manager';
+  return {available:true,manager,role:target.role,revision:revision(current,await history(pool,id)),day,rows:CATALOG.filter(c=>!manager||managerGrantable(target.role,c.key)).map(c=>{
     const g=current.find(r=>r.capability===c.key);
-    return {...c,inherited:inherited(target.role,c.key),selected:Boolean(g&&g.granted_role===target.role&&!g.invalidated_at&&g.granted_by),status:g?(g.invalidated_at||!g.granted_by?'Invalidated — new Owner approval required':active(g,target.role,day)?'Active':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not granted',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
+    return {...c,inherited:inherited(target.role,c.key),editable:grantable(target.role,c.key)&&(!manager||!g||g.granted_by===actor),lockedByOther:Boolean(manager&&g&&g.granted_by!==actor),selected:Boolean(g&&g.granted_role===target.role&&!g.invalidated_at&&g.granted_by),status:g?(g.invalidated_at||!g.granted_by?'Invalidated — new Owner approval required':active(g,target.role,day)?'Active':g.granted_role!==target.role?'Role changed':g.starts_on>day?'Scheduled':'Expired'):'Not granted',starts_on:g?.starts_on||day,ends_on:g?.ends_on||''};
   }),protected:PROTECTED,pending:PENDING};
 }
 async function save(pool,user,targetId,body) {
   const actor=staffId(user?.id),id=staffId(targetId);
-  if(!actor||!id||actor===id||user.role!=='owner')throw fail(403,'Only the Owner can grant additional responsibilities to another eligible staff member.');
+  if(!actor||!id||actor===id||!['owner','manager'].includes(user.role))throw fail(403,'Only the Owner or an explicitly authorised Manager can grant additional responsibilities to another eligible staff member.');
   const conn=await pool.getConnection();
   try{
     await conn.beginTransaction();
     const rows=await people(conn,[actor,id],true),target=rows.find(r=>staffId(r.id)===id);
-    if(!sameActor(rows.find(r=>staffId(r.id)===actor),user)||!eligible(target)||target.role==='owner')throw fail(403,'The owner or staff account is no longer eligible.');
+    if(!sameActor(rows.find(r=>staffId(r.id)===actor),user)||!eligible(target)||target.role==='owner')throw fail(403,'The grantor or staff account is no longer eligible.');
+    const manager=user.role==='manager';
+    if(manager&&!active((await grants(conn,actor,true)).find(g=>g.capability===MANAGER_DELEGATION),user.role,businessDay()))throw fail(403,'Manager delegation authority is not active.');
     const old=await grants(conn,id,true);
     if(old.some(r=>!BY_KEY.has(r.capability)))throw fail(409,'Unknown existing permissions. Nothing was changed.');
     if(typeof body?.revision!=='string'||body.revision!==revision(old,await history(conn,id))||body.role!==target.role)throw fail(409,'Permissions or role changed. Reopen the staff profile before saving.');
     const desired=selection(body,target.role);
+    if(manager&&desired.some(item=>!managerGrantable(target.role,item.capability)||old.some(g=>g.capability===item.capability&&g.granted_by!==actor)))throw fail(403,'You may allocate only your own routine Manager responsibilities; existing grants from another grantor are protected.');
     for(const c of CATALOG){
       const before=old.find(r=>r.capability===c.key)||null;
       const item=desired.find(r=>r.capability===c.key)||null;
+      if(manager&&(!managerGrantable(target.role,c.key)||(before&&before.granted_by!==actor)))continue;
       if(!before&&!item)continue;
       if(before&&item&&!before.invalidated_at&&before.granted_by&&before.granted_role===item.granted_role&&before.starts_on===item.starts_on&&before.ends_on===item.ends_on)continue;
       if(!item){
@@ -194,12 +207,17 @@ async function allowed(pool,user,key,{day=businessDay(),log=true}={}) {
     await conn.commit();return true;
   }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
+async function allocationTargets(pool,user,day=businessDay()) {
+  if(user?.role!=='manager'||!await allowed(pool,user,MANAGER_DELEGATION,{day,log:false}))return null;
+  const [rows]=await pool.execute("SELECT id,full_name,role FROM staff_users WHERE is_active=1 AND deleted_at IS NULL AND role IN ('staff','admin','manager') AND id<>? ORDER BY full_name,id",[staffId(user.id)]);
+  return rows.filter(r=>validRole(r.role)&&CATALOG.some(c=>managerGrantable(r.role,c.key))).map(r=>({id:staffId(r.id),full_name:r.full_name,role:r.role}));
+}
 async function toolsFor(pool,user,day=businessDay()) {
   const id=staffId(user?.id);
   if(!id||!validRole(user.role)||user.role==='owner')return [];
   const row=(await people(pool,[id]))[0];
   if(!sameActor(row,user))return [];
   const current=await grants(pool,id);
-  return CATALOG.filter(c=>!inherited(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,group:c.group,path:c.path,icon:c.icon}));
+  return CATALOG.filter(c=>grantable(row.role,c.key)&&active(current.find(g=>g.capability===c.key),row.role,day)).map(c=>({key:c.key,label:c.label,group:c.group,path:c.path,icon:c.icon}));
 }
-module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,active,revision,selection,panel,save,allowed,allowedInTransaction,toolsFor};
+module.exports={CATALOG,PROTECTED,PENDING,staffId,businessDay,date,inherited,grantable,managerGrantable,MANAGER_DELEGATION,active,revision,selection,panel,save,allowed,allowedInTransaction,allocationTargets,toolsFor};
