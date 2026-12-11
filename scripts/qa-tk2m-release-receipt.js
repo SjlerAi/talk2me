@@ -12,8 +12,8 @@ const secret='SYNTHETIC_PRIVATE_CUSTOMER_OR_CREDENTIAL';
 function fixture(migration=false){
  const backup={name:'synthetic.sql.gz',size:1024,sha256:D,time:date(-4000)};
  const m=migration?{file:'042_synthetic.sql',sha256:E,plan_sha256:F,descriptorSha256:G}:null;
- const r={request,release:A,backup:backup.name,sha256:D,size:1024,tableCount:3,viewCount:1,triggerCount:1,rowCountsVerified:true,viewsVerified:true,triggersVerified:true,cleaned:true,migration:m?{file:m.file,status:'applied',sha256:E,planSha256:F,descriptorSha256:G,preservationSha256:[D]}:null,privateContent:secret};
- const j={request,sha:A,branch,state:'COMMITTED',kind:'release',finalizedAt:date(-1000),verifiedBoot:date(-2000),backup,recovery:r,plan:{controlCommit:B,migration:m,privatePath:secret}};
+ const r={request,release:A,backup:backup.name,sha256:D,size:1024,tableCount:3,viewCount:1,triggerCount:1,rowCountsVerified:true,viewsVerified:true,triggersVerified:true,cleaned:true,priorPlanSha256:null,migration:m?{file:m.file,status:'applied',sha256:E,planSha256:F,descriptorSha256:G,preservationSha256:[D]}:null,privateContent:secret};
+ const j={request,sha:A,branch,state:'COMMITTED',kind:'release',finalizedAt:date(-1000),verifiedBoot:date(-2000),backup,recovery:r,plan:{controlCommit:B,migration:m,priorPlanSha256:null,privatePath:secret}};
  if(m){j.migrationStarted=true;j.migrationVerified=true;j.migrationReceipt={status:'applied',migration:m.file,checksum:E,planSha256:F,descriptorSha256:G,private:secret};}
  return {baseline:{request,commit:A,branch},journal:j,hold:{controlCommit:C,request:holdRequest,releaseCommit:A,branch},sourceCommit:A,release:{commit:A,workerBootCommit:A,sourceBranch:branch,workerBootTime:date(-2000),environment:'production',productionCutover:true,stagingOnly:false},health:{environment:'production',status:'ok',database:'connected'},observedAt:date(0)};
 }
@@ -35,7 +35,7 @@ test('fail closed on wrong source/worker/control/backup/recovery/transaction/mig
  const changes=[
   x=>x.sourceCommit=B,x=>x.release.workerBootCommit=B,x=>x.hold.releaseCommit=B,x=>x.hold.branch='other',
   x=>x.health.database='unavailable',x=>x.journal.state='FINALIZING',x=>x.journal.recovery.sha256=E,
-  x=>x.journal.recovery.cleaned=false,x=>x.journal.recovery.triggersVerified=false,
+  x=>x.journal.recovery.cleaned=false,x=>x.journal.recovery.priorPlanSha256=E,x=>x.journal.recovery.triggersVerified=false,
   x=>x.journal.migrationVerified=false,x=>x.journal.migrationReceipt.planSha256=D,
   x=>x.journal.recovery.migration.preservationSha256=[],x=>x.release.workerBootTime=date(-9000),
   x=>x.journal.finalizedAt=date(1000),x=>x.journal.request='wrong',x=>x.journal.plan.controlCommit='wrong'
