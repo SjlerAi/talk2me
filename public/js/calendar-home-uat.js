@@ -7,6 +7,7 @@
   const config = JSON.parse(configNode.textContent || '{}');
   const basePath = String(config.basePath || '');
   const isManagement = Boolean(config.isManagement);
+  const isLive=Boolean(config.isLive);
   const tk2mPreview = Boolean(config.isStaging) || window.location.hostname === 'crm.tk2m.co.za';
 
   function openWorkWindow(options = {}) {
@@ -439,7 +440,7 @@
         node.title=summary?summary.ready+' ready now; '+summary.outstanding+' unresolved customer lines':'Upgrade count unavailable';
       }),
       onClose:()=>{upgradePanel.hidden=true;setUpgradeExpanded(false);upgradeButtons[0]?.focus();},
-      onSaved:()=>{setTimeout(()=>{load();loadAttention();},100);},
+      onSaved:()=>{setTimeout(()=>{load();loadAttention();window.Talk2MePriorities?.refresh();},100);},
       openCustomer:(url,item)=>openWorkWindow({id:'upgrade-customer:'+item.client_id,appKey:'customer',title:item.client_name||'Customer',icon:'↗',url,width:1050,height:720})
     });
     function openMyUpgrades(selection={}){

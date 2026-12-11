@@ -51,6 +51,7 @@ function stateFor(p){
  if(state==='cancelled')return {status:'cancelled',when:p.source_when,canOpen:false};
  if(state==='archived')return {status:'needs_review',when:null,canOpen:false};
  if(p.source_kind==='task'&&state==='completed'&&p.workflow_state==='awaiting_sender_ack')return {status:'awaiting_acceptance',when:null,canOpen:true};
+ if(p.source_kind==='task'&&state==='completed'&&p.workflow_state&&!['accepted','awaiting_sender_ack'].includes(p.workflow_state))return {status:'needs_review',when:null,canOpen:false};
  if(state==='completed'||(p.source_kind==='inquiry'&&state==='closed'))return {status:'completed',when:p.source_when,canOpen:false};
  if(p.source_kind==='inquiry'&&!openInquiries.has(state))return {status:'needs_review',when:null,canOpen:false};
  if(p.source_kind==='followup'&&p.source_archived)return {status:'needs_review',when:null,canOpen:false};
@@ -154,7 +155,7 @@ async function submitPlan(db,user,input,now=new Date()){
  const choices=validateChoices(input?.choices),day=dayAt(now),tomorrow=shift(day,1);
  if(input?.plannedFor!==tomorrow)throw fail(409,'The planning date changed. Refresh and try again.');
  return tx(db,async conn=>{
-  const actor=await activeActor(conn,user,{lock:true,operational:true});
+  const actor=await activeActor(conn,user,{lock:true});
   const rows=await priorityRows(conn,[actor.id]);
   const existing=rows.filter(p=>p.plannedFor===tomorrow);
   if(existing.length){
@@ -203,7 +204,7 @@ async function retireReference(db,user,input,now=new Date()){
   const row=(await priorityRows(conn,[Number(p.staff_id)])).find(r=>r.id===id);
   if(!row||row.status!=='needs_review')throw fail(409,'Only a missing or reassigned reference may be retired.');
   await conn.execute("UPDATE tk2m_staff_priorities SET state='cancelled',outcome_note=?,resolved_by=?,resolved_at=NOW(3) WHERE id=? AND state='open'",[note,actor.id,id]);
-  await appendAudit(conn,{staffId:Number(p.staff_id),actorId:actor.id,day:dayAt(now),event:'cancelled',priorityId:id,detail:'Owner retired unavailable reference: '+note});
+  await appendAudit(conn,{staffId:Number(p.staff_id),actorId:actor.id,day:dayAt(now),event:'cancelled',priorityId:id,detail:('Owner retired unavailable reference: '+note).slice(0,1000)});
   return {ok:true};
  });
 }

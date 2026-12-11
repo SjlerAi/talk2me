@@ -31,7 +31,8 @@
  // the element has rendered visibly; count foreground time, not time hidden.
  function observer(context,root){
   let viewId=null,queue=Promise.resolve(),closed=false,activeAt=null,visibleMs=0,started=false,disposed=false;
-  const active=()=>!disposed&&!closed&&root.isConnected&&!root.hidden&&document.visibilityState==='visible'&&document.hasFocus();
+  const recorded=new Set();
+  const active=()=>!disposed&&!closed&&root.isConnected&&!root.hidden&&root.getClientRects().length>0&&document.visibilityState==='visible'&&document.hasFocus();
   function update(){const now=performance.now();if(active()){if(activeAt===null)activeAt=now;}else if(activeAt!==null){visibleMs+=Math.max(0,now-activeAt);activeAt=null;}}
   function duration(){update();return Math.floor(visibleMs+(activeAt===null?0:Math.max(0,performance.now()-activeAt)));}
   function dispose(){if(disposed)return;update();disposed=true;document.removeEventListener('visibilitychange',changed);window.removeEventListener('focus',changed);window.removeEventListener('blur',changed);}
@@ -45,18 +46,19 @@
   function record(event,priorityId,destination){
    if(closed||disposed)return Promise.resolve(false);
    if(!started&&active())start();
+   const key=event+':'+(priorityId||0);if(recorded.has(key))return queue;recorded.add(key);
    const elapsedMs=duration();
    queue=queue.catch(()=>{}).then(async()=>{
     if(!viewId)return false;
     await request('/observe',{event,context,viewId,priorityId,destination,elapsedMs});return true;
-   });
+   }).catch(error=>{recorded.delete(key);throw error;});
    queue.catch(()=>{});
    return queue;
   }
   async function close(destination){
    if(closed||disposed)return true;
    const ok=await record('dismissed',undefined,destination);
-   closed=true;dispose();return ok;
+   if(ok){closed=true;dispose();}return ok;
   }
   document.addEventListener('visibilitychange',changed);window.addEventListener('focus',changed);window.addEventListener('blur',changed);
   requestAnimationFrame(()=>requestAnimationFrame(changed));
@@ -127,7 +129,7 @@
   }
   const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');feedback.hidden=true;
   const save=el('button','tk2m-prio-button primary','Save my three priorities');save.type='submit';
-  form.append(feedback,save);host.append(toggle,form);let busy=false;
+  form.append(feedback,save);if(!autoOpen)form.append(button('Cancel editing','tk2m-prio-button',()=>{form.hidden=true;toggle.hidden=false;form.reset();for(const row of rows){row.select.dispatchEvent(new Event('change'));}banner(feedback,'');}));host.append(toggle,form);let busy=false;
   form.addEventListener('submit',async event=>{
    event.preventDefault();if(busy)return;
    const choices=rows.map(({select,input})=>{if(select.value==='manual')return {kind:'manual',title:input.value};const [kind,id]=select.value.split(':');return {kind,id:Number(id)};});
@@ -162,13 +164,13 @@
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
   const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
   let currentObserver=null,busy=false,first=true;
-  function editing(){return Boolean(root.querySelector('form:not([hidden])')||root.querySelector('details[open]'));}
+  function editing(){return Boolean(root.querySelector('form:not([hidden])'));}
   async function load(force=false){
    if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}
    if(busy||(!force&&editing()))return;
    if(force&&editing()&&!first){banner(feedback,'Finish or close the open priority form before refreshing.');return;}
    busy=true;
-   try{const value=await data(true);currentObserver?.dispose();currentObserver=observer('my_day',root);list.replaceChildren(groups(value.summary,{own:true,observe:currentObserver,allowActions:true,compact:true,onUpdate:()=>{list.replaceChildren();void load();}}));planForm(planner,value,{onSaved:()=>{list.replaceChildren(groups(latest.summary,{own:true,observe:currentObserver,allowActions:true,compact:true}));}});banner(feedback,'');first=false;}
+   try{const value=await data(true);if(!currentObserver)currentObserver=observer('my_day',root);list.replaceChildren(groups(value.summary,{own:true,observe:currentObserver,allowActions:true,compact:true,onUpdate:()=>{list.replaceChildren();void load();}}));planForm(planner,value,{onSaved:()=>{list.replaceChildren(groups(latest.summary,{own:true,observe:currentObserver,allowActions:true,compact:true}));}});banner(feedback,'');first=false;}
    catch(error){banner(feedback,error.message,true);}
    finally{busy=false;}
   }
