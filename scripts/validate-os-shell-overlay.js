@@ -211,3 +211,20 @@ for (const [template,kind] of [['customer-360','customer'],['fixed-account-360',
 assert.match(client,/taskbarDetail: short/);
 assert.match(read('public/js/tk2m-staff-photo-fallback.js'),/naturalWidth === 0/);
 console.log('TK2M_REPORT_STAFF_CANONICAL_ROUTE_PASS');
+
+for(const [route,title] of [['/backoffice/daily-reminders','Daily Reminders'],['/backoffice/reports/new-contacts','New Walk-in Contacts'],['/office-intelligence','Office Intelligence']]){
+ assert.equal(canonical(route).title,title);
+ assert.equal(canonical(route+'?panel=1').id,canonical(route+'?range=last_7_days&panel=1').id);
+ assert.equal(new URL(canonical(route+'?range=last_7_days&panel=1').url).searchParams.get('range'),'last_7_days');
+}
+for(const route of ['/backoffice/daily-reminders','/backoffice/reports/new-contacts']){
+ assert.equal(entryTarget(route+'?panel=1&from=2026-12-10'),route+'?from=2026-12-10');
+ assert.equal(entryFixture({url:route}).redirect.location,'/workspace?open='+encodeURIComponent(route));
+ assert.equal(entryFixture({url:route,method:'POST'}).next,1);
+}
+// Office Intelligence intentionally retains its separately installable PWA URL.
+assert.equal(entryTarget('/office-intelligence'),null);
+assert.match(read('public/js/tk2m-staff-priorities.js'),/Talk2MeOS\.openRoute\(url,'Daily Reminders','!'\)/);
+assert.doesNotMatch(read('public/js/tk2m-staff-priorities.js'),/id:'owner-daily-reminders'/);
+assert.match(read('views/backoffice-home.ejs'),/href="<%= basePath %>\/backoffice\/reports\/new-contacts" aria-label="New Walk-in Contacts"/);
+console.log('TK2M_REMINDER_AND_REPORT_CANONICAL_ROUTE_PASS');
