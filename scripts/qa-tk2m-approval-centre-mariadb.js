@@ -495,6 +495,26 @@ async function run(){
     await setKeys(reviewer,[]);
     assert.equal((await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,staff_id:'5',expected_owner:'3'}})).status,403);
     console.log('TK2M_DELEGATED_WHOLE_ACCOUNT_REASSIGNMENT_REAL_MARIADB_PASS');
+    // Canonical ownership register must not trust the newest mobile line.
+    await fixture.query('ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD next_upgrade_date DATE');
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,display_name) VALUES(60,'QA-EVIDENCE','QA-EVIDENCE',5,'Synthetic ownership evidence'),(61,'QA-CANONICAL','QA-CANONICAL',5,'Synthetic canonical only'),(62,'QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE',NULL,'Synthetic fixed evidence'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(60,60,'QA-EVIDENCE','Synthetic disputed line A',1,'client','active'),(61,60,'QA-EVIDENCE','Synthetic disputed line B',1,'client','active'),(62,61,'QA-CANONICAL','Synthetic canonical only',1,'client','active'),(63,62,'QA-FIXED-EVIDENCE','Synthetic linked fixed',1,'client','active'); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(60,'QA-EVIDENCE',5,1,1),(61,'QA-EVIDENCE',3,1,1); INSERT INTO fixed_accounts(id,account_number,account_number_normalised,linked_mobile_account_number,account_id,linked_client_id,assigned_staff_id,account_status) VALUES(60,'QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE',62,63,5,'active')");
+    const assignmentGet=route(cr,'get','/clients/assignment-centre');
+    const review=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-EVIDENCE'}});
+    assert.equal(review.locals.clients.length,1);const disputed=review.locals.clients[0];
+    assert.equal(disputed.ownership_disputed,true);assert.equal(disputed.assigned_staff_id,null);assert.equal(disputed.can_reallocate,false);assert.deepEqual(disputed.ownership_evidence.map(e=>e.id),[3,5]);
+    assert.equal((await invoke(assignmentGet,{user:staff,query:{view:'unassigned',q:'QA-EVIDENCE'}})).locals.clients.length,0);
+    assert.equal((await invoke(assignmentGet,{user:staff,query:{view:'review'}})).status,403);
+    for(const q of ['QA-CANONICAL','QA-FIXED-EVIDENCE']){const r=await invoke(assignmentGet,{user:owner,query:{view:'all',q}});assert.equal(r.locals.clients.length,1);assert.equal(Number(r.locals.clients[0].assigned_staff_id),5);assert.equal(r.locals.clients[0].ownership_disputed,false);}
+    const beforeEvidence=(await fixture.query('SELECT * FROM client_assignments WHERE client_id IN (60,61,62,63) ORDER BY id'))[0];
+    const conflictFromClaim=await claim(61,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db);assert.equal(conflictFromClaim.status,'conflict');
+    const fixedConflict=await claim(63,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db);assert.equal(fixedConflict.status,'conflict');
+    assert.deepEqual((await fixture.query('SELECT * FROM client_assignments WHERE client_id IN (60,61,62,63) ORDER BY id'))[0],beforeEvidence);
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=60'))[0][0].assigned_staff_id),5);
+    const visibleClaims=await invoke(get,{user:owner,query:{tab:'client_claims',q:'QA-EVIDENCE'}});assert.equal(visibleClaims.locals.items.filter(x=>x.canResolveOwnership).length,1);
+    const resolveEvidence=await invoke(bulk,{user:manager,body:selection([conflictFromClaim.conflictId],3)});assert.equal(resolveEvidence.status,200);assert.equal(resolveEvidence.data.ok,true);
+    const resolved=await invoke(assignmentGet,{user:owner,query:{view:'all',q:'QA-EVIDENCE'}});assert.equal(resolved.locals.clients.length,1);assert.equal(resolved.locals.clients[0].ownership_disputed,false);assert.equal(Number(resolved.locals.clients[0].assigned_staff_id),3);
+    assert.equal((await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-EVIDENCE'}})).locals.clients.length,0);
+    console.log('TK2M_CANONICAL_OWNERSHIP_EVIDENCE_MARIADB_PASS: canonical-only, mixed mobile ownership, fixed-only evidence, safe conflict creation, role boundary and management resolution readback');
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));

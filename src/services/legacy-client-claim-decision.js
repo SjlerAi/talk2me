@@ -357,9 +357,10 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
   const conn = await database.getConnection();
   const marks = values=>values.map(()=>'?').join(',');
   try {
+    await conn.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
     await conn.beginTransaction();
-    const [[actor]] = await conn.execute('SELECT id,full_name,role,is_active FROM staff_users WHERE id=? FOR UPDATE',[actorId]);
-    if (!actor || Number(actor.is_active)!==1 || actor.role!==user.role)
+    const [[actor]] = await conn.execute('SELECT id,full_name,role,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[actorId]);
+    if (!actor || Number(actor.is_active)!==1 || actor.deleted_at!=null || actor.role!==user.role)
       throw decisionError('Your current staff role cannot resolve ownership conflicts.',403);
     if(delegated){
       let allowed=false;
@@ -367,8 +368,8 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;}
       if(!allowed)throw decisionError('Your conflict-management responsibility has been withdrawn or is unavailable.',403);
     }
-    const [[staff]] = await conn.execute('SELECT id,full_name,is_active FROM staff_users WHERE id=? FOR UPDATE',[staffId]);
-    if (!staff || Number(staff.is_active)!==1) throw decisionError('The selected staff member is no longer active.');
+    const [[staff]] = await conn.execute('SELECT id,full_name,is_active,deleted_at FROM staff_users WHERE id=? FOR UPDATE',[staffId]);
+    if (!staff || Number(staff.is_active)!==1 || staff.deleted_at!=null) throw decisionError('The selected staff member is no longer active.');
     const [selected] = await conn.query(
       'SELECT * FROM data_change_requests WHERE id IN ('+marks(ids)+') ORDER BY id FOR UPDATE',ids);
     if (selected.length!==ids.length || selected.some(r=>!PENDING.has(r.status) ||
@@ -438,6 +439,14 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       const assignmentTime=new Date(assignmentProof.assignment_confirmed_at).toISOString();
       const fixedIds=scope.fixedAccounts.filter(f=>!['inactive','cancelled'].includes(String(f.account_status||'').toLowerCase())).map(f=>Number(f.id));
       if(fixedIds.length) await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+marks(fixedIds)+')',[staffId,...fixedIds]);
+      // Read back the complete live-in-transaction scope before closing claims.
+      const [[mainProof]]=await conn.execute('SELECT assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[account.id]);
+      const [lineProof]=await conn.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN ('+marks(scope.clientIds)+') ORDER BY client_id,id FOR UPDATE',scope.clientIds);
+      const expectedLines=[...scope.clientIds].sort((a,b)=>a-b);
+      const actualLines=lineProof.map(r=>Number(r.client_id)).sort((a,b)=>a-b);
+      const [fixedProof]=fixedIds.length?await conn.query('SELECT id,assigned_staff_id FROM fixed_accounts WHERE id IN ('+marks(fixedIds)+') ORDER BY id FOR UPDATE',fixedIds):[[]];
+      if(Number(mainProof?.assigned_staff_id)!==staffId||JSON.stringify(actualLines)!==JSON.stringify(expectedLines)||lineProof.some(r=>Number(r.assigned_staff_id)!==staffId)||fixedProof.length!==fixedIds.length||fixedProof.some(r=>Number(r.assigned_staff_id)!==staffId))
+        throw decisionError('Ownership verification failed. No conflict or assignment was changed.');
       const claimIds=related.map(r=>Number(r.id));
       const comment='Ownership resolved by '+actor.full_name+': '+reason;
       for(const r of related){

@@ -2,6 +2,7 @@ const express = require('express');
 const crypto=require('node:crypto');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const {reassignAccount}=require('../services/legacy-client-claim-decision');
+const ownership=require('../services/customer-ownership-evidence');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
@@ -90,27 +91,32 @@ async function loadAccountGroups() {
     LEFT JOIN clients c ON c.id=a.client_id
     LEFT JOIN staff_users s ON s.id=a.assigned_staff_id
     WHERE a.is_active=1
-    ORDER BY a.updated_at DESC,a.id DESC`);
+    ORDER BY a.client_id,a.id`);
 
-  const [pendingRows] = await db.query(`SELECT r.id,r.client_id,r.account_number,r.requested_by,r.created_at,
+  const [accountRows]=await db.query(`SELECT a.id,a.account_number,a.account_number_normalised,a.account_status,a.assigned_staff_id,s.full_name assigned_staff_name
+    FROM customer_accounts a LEFT JOIN staff_users s ON s.id=a.assigned_staff_id ORDER BY a.id`);
+  const [fixedRows]=await db.query(`SELECT f.id,f.account_id,f.account_number,f.account_number_normalised,f.linked_mobile_account_number,f.linked_client_id,f.account_status,f.assigned_staff_id,s.full_name assigned_staff_name
+    FROM fixed_accounts f LEFT JOIN staff_users s ON s.id=f.assigned_staff_id ORDER BY f.id`);
+
+  const [pendingRows] = await db.query(`SELECT r.id,r.request_type,r.record_id,r.client_id,r.account_number,r.requested_by,r.created_at,
       c.account_id,c.account_number client_account_number,u.full_name pending_requested_by_name
     FROM data_change_requests r
     LEFT JOIN clients c ON c.id=r.client_id
     LEFT JOIN staff_users u ON u.id=r.requested_by
-    WHERE r.request_type='claim_client' AND r.status IN ('pending_manager','pending_owner')
+    WHERE r.request_type IN ('claim_client','claim_account') AND r.status IN ('pending_manager','pending_owner')
     ORDER BY r.created_at,r.id`);
 
-  const assignmentsByKey = new Map();
-  for (const row of assignmentRows) {
-    const key = accountKey(row);
-    if (!assignmentsByKey.has(key)) assignmentsByKey.set(key, row);
-  }
-
-  const pendingByKey = new Map();
-  for (const row of pendingRows) {
-    const key = accountKey(row);
-    if (!pendingByKey.has(key)) pendingByKey.set(key, row);
-  }
+  // Index all evidence, not just the newest assignment row. An account can
+  // be referenced by its number, canonical ID or an explicit linked line.
+  const index=(rows,keys)=>{const map=new Map();for(const row of rows)for(const key of new Set(keys(row).filter(Boolean))){if(!map.has(key))map.set(key,[]);map.get(key).push(row);}return map;};
+  const numberKey=value=>ownership.number(value)?'account:'+ownership.number(value):null;
+  const idKey=value=>ownership.id(value)?'account-id:'+ownership.id(value):null;
+  const clientKey=value=>ownership.id(value)?'client:'+ownership.id(value):null;
+  const accounts=index(accountRows,r=>[numberKey(r.account_number),numberKey(r.account_number_normalised),idKey(r.id)]);
+  const assignments=index(assignmentRows,r=>[numberKey(r.account_number),numberKey(r.client_account_number),idKey(r.account_id),clientKey(r.client_id)]);
+  const fixed=index(fixedRows,r=>[numberKey(r.account_number),numberKey(r.account_number_normalised),numberKey(r.linked_mobile_account_number),idKey(r.account_id),clientKey(r.linked_client_id)]);
+  const claims=index(pendingRows,r=>[numberKey(r.account_number),numberKey(r.client_account_number),idKey(r.account_id),clientKey(r.client_id),r.request_type==='claim_account'?idKey(r.record_id):null]);
+  const matches=(map,keys)=>[...new Map(keys.flatMap(k=>map.get(k)||[]).map(r=>[Number(r.id),r])).values()];
 
   const groupedRows = new Map();
   for (const row of clientRows) {
@@ -122,9 +128,12 @@ async function loadAccountGroups() {
   const groups = [];
   for (const [key, rows] of groupedRows.entries()) {
     const main = selectMainRecord(rows);
-    const assignment = assignmentsByKey.get(key) || null;
-    const pending = pendingByKey.get(key) || null;
     const accountNumber = rows.map(row => clean(row.account_number)).find(Boolean) || null;
+    const keys=[key,...rows.flatMap(r=>[numberKey(r.account_number),idKey(r.account_id),clientKey(r.id)])].filter(Boolean);
+    const evidence=ownership.inspect({clients:rows,accounts:matches(accounts,keys),assignments:matches(assignments,keys),fixedAccounts:matches(fixed,keys),accountNumber});
+    const assignment=!evidence.disputed&&evidence.owners.length===1?evidence.owners[0]:null;
+    const pendingClaims=matches(claims,keys).sort((a,b)=>Number(a.id)-Number(b.id));
+    const pending=pendingClaims[0]||null;
     groups.push({
       ...main,
       account_number: accountNumber,
@@ -132,8 +141,14 @@ async function loadAccountGroups() {
       linked_line_count: rows.length,
       linked_client_ids: rows.map(row => Number(row.id)),
       linked_mobile_numbers: [...new Set(rows.map(row => clean(row.cell_number)).filter(Boolean))],
-      assigned_staff_id: assignment?.assigned_staff_id || null,
-      assigned_staff_name: assignment?.assigned_staff_name || null,
+      assigned_staff_id: assignment?.id || null,
+      assigned_staff_name: assignment?(assignment.name||'Staff member #'+assignment.id):null,
+      ownership_disputed:evidence.disputed,
+      ownership_evidence:evidence.owners,
+      ownership_issues:evidence.issues,
+      linked_fixed_count:evidence.fixedCount,
+      can_reallocate:!evidence.disputed&&Boolean(evidence.account)&&!evidence.fixedCount,
+      pending_claim_count:pendingClaims.length,
       pending_claim_id: pending?.id || null,
       pending_requested_by: pending?.requested_by || null,
       pending_requested_by_name: pending?.pending_requested_by_name || null,
@@ -148,7 +163,7 @@ async function loadAccountGroups() {
 
 async function unassignedCount() {
   const groups = await loadAccountGroups();
-  return groups.filter(group => !group.assigned_staff_id).length;
+  return groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length;
 }
 
 async function loadScopeClients(conn, client, lock = false) {
@@ -226,10 +241,10 @@ router.get('/api/client-assignments/status', requireAuth, async (req, res, next)
     const userId = Number(req.session.user.id);
     const groups = await loadAccountGroups();
     const [[requests]] = await db.execute(`SELECT COUNT(*) total FROM data_change_requests
-      WHERE request_type='claim_client' AND requested_by=:userId AND status IN ('pending_manager','pending_owner')`, { userId });
+      WHERE request_type IN ('claim_client','claim_account') AND requested_by=:userId AND status IN ('pending_manager','pending_owner')`, { userId });
     res.json({
       ok: true,
-      unassignedCount: groups.filter(group => !group.assigned_staff_id).length,
+      unassignedCount: groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length,
       myClientCount: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       myPendingClaimCount: Number(requests?.total || 0)
     });
@@ -243,9 +258,12 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     const userId = Number(req.session.user.id);
     const management = isManagement(req.session.user);
     const canAssign=await delegation.has(req,res,'customers.assign',{log:false});
-    const allowed = ['unassigned', 'mine', 'requests', 'pending', 'all','manage'];
+    const canResolve=await delegation.has(req,res,'ownership.resolve',{log:false});
+    const canReviewOwnership=management||canResolve||canAssign;
+    const allowed = ['unassigned', 'mine', 'requests', 'pending', 'all','manage','review'];
     let view = allowed.includes(String(req.query.view || '')) ? String(req.query.view) : 'unassigned';
     if (!management && ['pending', 'all'].includes(view)) view = 'unassigned';
+    if(view==='review'&&!canReviewOwnership)return res.sendStatus(403);
     if(view==='manage'&&!canAssign)return res.status(403).render('error',{title:'Access denied',message:'Account reassignment has not been granted.'});
     const q = clean(req.query.q, 200);
     let assignmentStaff=[];
@@ -265,7 +283,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         FROM data_change_requests r
         LEFT JOIN clients c ON c.id=r.client_id
         LEFT JOIN staff_users reviewer ON reviewer.id=r.reviewed_by
-        WHERE r.request_type='claim_client' AND r.requested_by=:userId
+        WHERE r.request_type IN ('claim_client','claim_account') AND r.requested_by=:userId
         ORDER BY r.created_at DESC LIMIT 500`, { userId });
       requests = requests.map(requestDetails);
     } else if (view === 'pending') {
@@ -274,14 +292,15 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         FROM data_change_requests r
         LEFT JOIN clients c ON c.id=r.client_id
         JOIN staff_users requester ON requester.id=r.requested_by
-        WHERE r.request_type='claim_client' AND r.status IN ('pending_manager','pending_owner')
+        WHERE r.request_type IN ('claim_client','claim_account') AND r.status IN ('pending_manager','pending_owner')
         ORDER BY r.created_at LIMIT 500`);
       requests = requests.map(requestDetails);
     } else {
       clients = groups.filter(group => {
-        if (view === 'unassigned' && group.assigned_staff_id) return false;
+        if (view === 'unassigned' && (group.assigned_staff_id||group.ownership_disputed)) return false;
         if (view === 'mine' && Number(group.assigned_staff_id) !== userId) return false;
-        if (view === 'all' && !group.assigned_staff_id) return false;
+        if (view === 'all' && !group.assigned_staff_id&&!group.ownership_disputed) return false;
+        if (view === 'review' && !group.ownership_disputed&&!group.pending_claim_id) return false;
         if(view==='manage'&&!q)return false;
         if (q && !group.search_text.includes(q.toLowerCase())) return false;
         return true;
@@ -294,14 +313,15 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     const [[requestCounts]] = await db.execute(`SELECT
       SUM(requested_by=:userId AND status IN ('pending_manager','pending_owner')) requests_count,
       SUM(status IN ('pending_manager','pending_owner')) pending_count
-      FROM data_change_requests WHERE request_type='claim_client'`, { userId });
+      FROM data_change_requests WHERE request_type IN ('claim_client','claim_account')`, { userId });
 
     const counts = {
-      unassigned_count: groups.filter(group => !group.assigned_staff_id).length,
+      unassigned_count: groups.filter(group => !group.assigned_staff_id&&!group.ownership_disputed).length,
       mine_count: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       requests_count: Number(requestCounts?.requests_count || 0),
       pending_count: Number(requestCounts?.pending_count || 0),
-      assigned_count: groups.filter(group => group.assigned_staff_id).length
+      assigned_count: groups.filter(group => group.assigned_staff_id).length,
+      ownership_review_count:groups.filter(group=>group.ownership_disputed||group.pending_claim_id).length
     };
 
     res.render('client-assignment-centre', {
@@ -312,7 +332,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests,
       counts,
       isManagement: management,
-      canAssign,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
+      canAssign,canResolve,canReviewOwnership,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
       requested: req.query.requested,
       claimed: req.query.claimed,
       conflict: req.query.conflict,

@@ -42,6 +42,8 @@ function fakeDatabase(options = {}) {
       async rollback() { if (ownsLock) { ownsLock = false; unlock(); } },
       release() {},
       async query(sql) {
+        if(sql.startsWith('SET TRANSACTION ISOLATION LEVEL'))return [[]];
+        if(sql.includes('FROM fixed_accounts'))return [[]];
         if (sql.includes('FROM client_assignments a')) {
           return [[...state.assignments.values()].map(row => ({
             ...row, assigned_staff_name: state.staff.get(row.assigned_staff_id).full_name
@@ -142,6 +144,15 @@ async function run() {
   assert.strictEqual(database.state.requests.length, 1, 'A retry must reuse the unresolved conflict');
   assert.strictEqual(database.state.tasks.length, 1, 'A retry must not duplicate owner notifications');
 
+  const disputed=fakeDatabase();
+  await claimClient(10,context(2,'Alice Agent'),disputed);
+  disputed.state.account.assigned_staff_id=3;
+  const beforeConflict=[...disputed.state.assignments.values()].map(row=>({...row}));
+  const conflictingRetry=await claimClient(11,context(2,'Alice Agent'),disputed);
+  assert.equal(conflictingRetry.status,'conflict','a same-line retry must not ignore a different canonical owner');
+  assert.deepEqual([...disputed.state.assignments.values()],beforeConflict);
+  assert.equal(disputed.state.account.assigned_staff_id,3);
+  assert.deepEqual(JSON.parse(disputed.state.requests[0].proposed_data_json).current_ownership_conflicting_staff_ids,[2,3]);
   const concurrentDb = fakeDatabase();
   const concurrent = await Promise.all([
     claimClient(10, context(2, 'Alice Agent'), concurrentDb),

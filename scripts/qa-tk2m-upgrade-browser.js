@@ -54,7 +54,8 @@ async function run(){
    ALTER TABLE crm_master_customers ADD service_count INT DEFAULT 0;
   `);
   // Existing contact-audience query columns, synthetic database only.
-  await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20)');
+  await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20), ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD linked_client_id BIGINT UNSIGNED NULL');
+  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20); UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
   await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
@@ -790,7 +791,6 @@ async function run(){
   // Regression for the exact production 500: a CRM record supplied under
   // EJS's reserved "client" render option disables the include helper.
   // Exercise full actual Customer 360 pages, not just a navigation partial.
-  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL");
   await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
   await db.query("INSERT INTO clients(id,client_name,cell_number,is_active,lifecycle_status,line_status) VALUES(990,'Synthetic Prospect','0700000990',1,'prospect','active')");
   await db.query("INSERT INTO client_assignments(client_id,assigned_staff_id,is_active) VALUES(990,10,1)");
@@ -883,6 +883,22 @@ async function run(){
    assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
    await shot(actor.p,'customer-details-save-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
   }
+  // Actual current ownership evidence, not the latest mobile assignment.
+  await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  const evidenceFrame=owner.p.locator('[data-window-id="route:/clients/assignment-centre"]').frameLocator('iframe');
+  const evidenceCard=evidenceFrame.locator('.assignment-client-card').filter({hasText:'Synthetic Line 101'});
+  await evidenceCard.getByText('Conflicting ownership evidence',{exact:true}).waitFor();
+  await evidenceCard.getByText('QA Staff A — Mobile lines',{exact:true}).waitFor();
+  await evidenceCard.getByText('QA Staff B — Main account',{exact:true}).waitFor();
+  await shot(owner.p,'canonical-ownership-evidence-conflict');
+  await goto(owner.p,'/clients/assignment-centre?view=manage&q=QA-ACCOUNT');
+  await evidenceFrame.getByText('Resolve conflicting evidence before transferring.',{exact:true}).waitFor();
+  assert.equal(await evidenceFrame.locator('form[action$="/reassign"]').count(),0);
+  await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  await evidenceFrame.getByRole('heading',{name:'No matching accounts'}).waitFor();
+  console.log('TK2M_CANONICAL_OWNERSHIP_EVIDENCE_BROWSER_PASS');
   // Link-to-record and search-to-record identities must be identical while
   // distinct mobile lines remain distinct records.
   await goto(owner.p,'/clients/assignment-centre?view=all');
@@ -1289,7 +1305,6 @@ async function run(){
   assert.equal(await code(manager.c,base+uploadPath),200);
   console.log('TK2M_DELEGATED_MONTHLY_IMPORT_UPLOAD_BROWSER_PASS: real XLSX, staging only, duplicate protection, actual actor audit, forbidden processing/decision/finalisation, CSRF and immediate revoke');
   // Existing edit screen: only the extra verified account/status fields are granted.
-  await db.query("ALTER TABLE customer_accounts ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20)");
   await db.query("ALTER TABLE client_assignments ADD assigned_by BIGINT UNSIGNED NULL");
   await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(987,'Synthetic Account Details','QA-DETAILS','QA-DETAILS','active',20)");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,account_id,account_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES(987,'Synthetic Delegated Details','0700000987','27700000987',987,'QA-DETAILS',1,'client','active',24),(986,'Synthetic Preserved Sibling','0700000986','27700000986',987,'QA-DETAILS',1,'client','active',24),(985,'Synthetic Archived Detail','0700000985','27700000985',987,'QA-DETAILS',0,'archived','inactive',24)");
@@ -1632,7 +1647,7 @@ async function run(){
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_EXISTING_PUBLICATION_BROWSER_PASS: real independently approved existing mobile and fixed updates, actor and independent decisions preserved, stale/replay/revoked denied, no new customer/account/service or general approval authority');
   // Real read-only administration/report routes and separate permissions.
-  await db.query("ALTER TABLE inquiries ADD priority VARCHAR(30) DEFAULT 'normal'; ALTER TABLE fixed_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL;");
+  await db.query("ALTER TABLE inquiries ADD priority VARCHAR(30) DEFAULT 'normal';");
   await db.query("INSERT INTO inquiries(id,client_id,client_name,cell_number,query_text,action_taken,status,priority,assigned_staff_id,staff_id,follow_up_at) VALUES(1951,1963,'Synthetic operational inquiry','0700001963','Synthetic open issue','Synthetic pending work','open','high',20,20,DATE_SUB(NOW(),INTERVAL 1 DAY))");
   await db.query("UPDATE clients SET birthday=DATE_SUB(CURRENT_DATE(),INTERVAL 35 YEAR),id_number='QA-BIRTHDAY-ONE' WHERE id IN (987,986)");
   const reportCaps=['work.command_report','work.inquiries_report','reports.birthdays','fixed.report'];
