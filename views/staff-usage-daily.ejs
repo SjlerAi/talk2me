@@ -43,6 +43,7 @@
     <div class="quick">
       <a class="btn" href="<%= basePath %>/backoffice">Administration</a>
       <a class="btn" href="<%= basePath %>/backoffice/staff-usage">Weekly detailed audit</a>
+      <% if(data.priorityAudit){ %><a class="btn" href="<%= basePath %>/backoffice/daily-reminders">Daily Reminders</a><% } %>
       <a class="btn primary" download href="<%= basePath %>/backoffice/staff-usage/daily.csv?day=<%= data.filter.day %>&days=<%= data.filter.days %><%= data.filter.staffId?'&staff='+data.filter.staffId:'' %>">Export screen usage (CSV)</a>
     </div>
   </header>
