@@ -84,9 +84,9 @@
   <section class="panel" id="priority-planning-audit">
     <h2>My Priorities — planning and red reminder audit</h2>
     <p class="subtle">Select a staff member above for the individual event trail. Dates are South African calendar dates. Planning counts show entries for the following day; completion/cancellation figures reflect their current recorded outcomes. No submission does not establish that a person worked that day. Browser display, scroll, detail opening and dismissal are observations, not proof that somebody read or understood the reminder.</p>
-    <div class="scroll"><table><thead><tr><th>Staff member / planning day</th><th>Next-day plan</th><th>Current outcome</th><th>Morning red review</th><th>16:30 red review</th><th>Requested early review</th><th>My Day interactions</th></tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Staff member / planning day</th><th>Next-day plan</th><th>Current outcome</th><th>Morning red review</th><th>16:30 red review</th><th>Requested early review</th><th>Owner-sent reminders</th><th>My Day interactions</th></tr></thead><tbody>
     <% pa.rows.forEach(function(r){ %><tr><td><strong><%= r.name %></strong><div class="detail"><%= r.day %></div></td><td><span class="pill <%= r.planned===3?'':'missing' %>"><%= r.planned %>/3 submitted</span><div class="detail">For <%= r.plannedFor %></div></td><td><%= r.open %> open · <%= r.completed %> completed · <%= r.cancelled %> cancelled</td>
-      <% [r.morning,r.afternoon,r.earlyAfternoon].forEach(function(s){ %><td><%= s.displayed %> displayed · <%= s.opened %> opened · <%= s.scrolled %> scrolled · <%= s.dismissed %> dismissed<div class="detail"><%= dismissal(s) %></div></td><% }) %>
+      <% [r.morning,r.afternoon,r.earlyAfternoon,r.manualReminders].forEach(function(s){ %><td><%= s.displayed %> displayed · <%= s.opened %> opened · <%= s.scrolled %> scrolled · <%= s.dismissed %> dismissed<div class="detail"><%= dismissal(s) %></div></td><% }) %>
       <td><%= r.myDay.displayed %> displayed · <%= r.myDay.opened %> opened · <%= r.myDay.scrolled %> scrolled</td></tr><% }) %>
     </tbody></table></div>
     <% if(data.filter.staffId){ %>
