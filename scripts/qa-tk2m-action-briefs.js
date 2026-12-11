@@ -8,6 +8,7 @@ const {dailyBrief,acknowledgeDailyBrief}=require('../src/services/tk2m-communica
 const {slotAt,deliveryPlan,runDueActionBriefs}=require('../src/services/tk2m-action-brief-delivery');
 const {render}=require('../src/services/tk2m-action-brief-mail');
 const {GERDA_PRIMARY_EMAIL}=require('../src/services/mailer');
+const priorityQA=require('./qa-tk2m-staff-priorities');
 const DB='tk2m_staff_action_brief_qa';
 const morning=new Date('2026-12-11T05:00:00Z'),afternoon=new Date('2026-12-11T14:30:00Z'),evening=new Date('2026-12-11T16:00:00Z');
 async function run(){
@@ -65,6 +66,7 @@ async function run(){
   await db.query("INSERT INTO customer_callbacks VALUES(1,10,'2026-12-01 10:00:00','2026-12-11 06:00:00','scheduled',NULL)");
   await db.query("INSERT INTO customer_followups VALUES(1,10,'2026-12-13 10:00:00','2026-12-11 06:00:00','open',NULL),(2,10,'2026-12-02 10:00:00','2026-12-11 06:00:00','open','2026-12-03')");
   await db.query("INSERT INTO inquiries VALUES(1,10,1,'2026-12-10 10:00:00','2026-12-11 06:00:00','follow_up')");
+  await priorityQA.migrate(db);
   assert.equal(dayAt(new Date('2026-12-10T22:01:00Z')),'2026-12-11');
   assert.equal(bucket('2026-12-11','2026-12-04'),'previousWeek');assert.equal(bucket('2026-12-11','2026-12-03'),'older');
   assert.equal(slotAt(morning),'07:00');assert.equal(slotAt(evening),'18:00');assert.equal(slotAt(new Date('2026-12-11T05:15:00Z')),null);
@@ -140,6 +142,7 @@ async function run(){
   assert.equal((await loadActionBriefs(db,[10],morning)).get(10).open,13);
   console.log('TK2M_STAFF_ACTION_BRIEF_MARIADB_AND_EMAIL_ISOLATION_PASS');
   console.log('TK2M_RED_BRIEF_OWNER_EXPAND_STAFF_MOBILE_ACK_BROWSER_PASS');
+  await priorityQA.exercise(db,browser);
  }finally{if(browser)await browser.close();await db.end();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});
