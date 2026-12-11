@@ -362,7 +362,11 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert hashlib.sha1(("blob %d\0" % len(historical)).encode()+historical).hexdigest() == "7706de41dd9c759b604b3df6cf0d4cb158e7beba"
         candidate = plan.load_plan(actual_plan.read_bytes(), plan.repository_reader(str(ROOT.resolve())))
         assert candidate[:1] == plan.load_plan(historical, fixtures.read_file)
-        assert len(candidate) == 2 and candidate[-1].id == "042_staff_daily_priorities"
+        assert len(candidate) == 3 and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
+        prior_042_doc = copy.deepcopy(committed)
+        prior_042_doc["migrations"] = prior_042_doc["migrations"][:2]
+        prior_042_raw = (json.dumps(prior_042_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        assert plan.digest(prior_042_raw) == "f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139"
         print("TK2M_EXACT_COMMITTED_041_PLAN_REHEARSAL", flush=True)
     first_raw = json.dumps(first_doc, sort_keys=True).encode()
     first_sha = plan.digest(first_raw)
@@ -421,6 +425,58 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     attempt(trigger_backup,expected="prior migration plan approval absent",request=REQUEST+"-trigger-without-plan")
     empty()
     print("PASS unreviewed trigger definer/body and absent historical plan refused before import", flush=True)
+    # Exact successive production plans, in a disposable fixture only.
+    # Preserve existing 041/042 rows and all business table checksums while
+    # the new three-table proposal schema is rehearsed in isolation.
+    if actual_plan.exists():
+        prior_042 = committed["migrations"][1]
+        file_042 = prior_042["file"].rsplit("/", 1)[-1]
+        sql_042 = (ROOT / prior_042["file"]).read_bytes()
+        assert plan.digest(sql_042) == prior_042["sha256"]
+        latest = committed["migrations"][2]
+        file_043 = latest["file"].rsplit("/", 1)[-1]
+        sql_043 = (ROOT / latest["file"]).read_bytes()
+        assert plan.digest(sql_043) == latest["sha256"]
+        db("CREATE TABLE staff_tasks(id INT PRIMARY KEY) ENGINE=InnoDB;"
+           "CREATE TABLE tk2m_upgrade_worklist_items(id INT PRIMARY KEY) ENGINE=InnoDB;"
+           "CREATE TABLE staff_attention_acknowledgments(id INT PRIMARY KEY) ENGINE=InnoDB;"
+           "INSERT INTO staff_tasks VALUES(1); INSERT INTO tk2m_upgrade_worklist_items VALUES(2);"
+           "INSERT INTO staff_attention_acknowledgments VALUES(3);", SOURCE)
+        def source_dump():
+            return run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID,
+                        "mariadb-dump", "-uroot", "--single-transaction", "--quick",
+                        "--routines", "--events", "--triggers", SOURCE])
+        before_042 = backup("exact-before-042", source_dump())
+        receipt_042 = attempt(before_042, previous=first_sha,
+            reviewed=(prior_042_doc, {**first_files, file_042: sql_042}),
+            request=REQUEST+"-exact-prior-042", table_count=18)
+        assert receipt_042["migration"]["newTables"] == ["tk2m_priority_audit","tk2m_staff_priorities"]
+        assert receipt_042["triggerCount"] == 1 and receipt_042["triggersVerified"]
+        empty()
+        db(sql_042.decode(), SOURCE)
+        db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('"
+           + file_042 + "','" + prior_042["sha256"] + "','fixture');"
+           "INSERT INTO tk2m_staff_priorities(staff_id,planned_for,priority_rank,source_kind,title)"
+           " VALUES(2,'2026-12-11',1,'manual','Synthetic priority');"
+           "INSERT INTO tk2m_priority_audit(staff_id,actor_staff_id,business_day,context_kind,view_id,event_type)"
+           " VALUES(2,2,'2026-12-11','my_day','00000000-0000-4000-8000-000000000001','displayed');", SOURCE)
+        (prior / "migrations" / file_042).write_bytes(sql_042)
+        (prior / "migrations" / "plan.json").write_bytes(prior_042_raw)
+        snapshot_query = ("SELECT id,staff_id,planned_for,priority_rank,source_kind,source_id,state FROM tk2m_staff_priorities ORDER BY id;"
+                          "SELECT * FROM tk2m_priority_audit ORDER BY id;")
+        snapshot = db(snapshot_query, SOURCE)
+        protected_backup = backup("exact-before-043", source_dump())
+        v = attempt(protected_backup, previous=plan.digest(prior_042_raw),
+            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043}),
+            request=REQUEST+"-exact-043", table_count=20)
+        assert v["migration"]["file"] == file_043 and v["migration"]["status"] == "applied"
+        assert v["migration"]["newTables"] == ["tk2m_merge_case_locks","tk2m_merge_proposal_history","tk2m_merge_proposals"]
+        assert v["triggerCount"] == 1 and v["triggersVerified"]
+        assert db(snapshot_query, SOURCE) == snapshot
+        assert db(grant_query, SOURCE) == grant_before
+        assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_merge_case_locks','tk2m_merge_proposals','tk2m_merge_proposal_history');", SOURCE) == "0"
+        empty()
+        print("TK2M_EXACT_043_REHEARSAL_PRESERVES_PRIORITIES_GRANTS_AND_CUSTOMER_DATA_PASS", flush=True)
     print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
     # Remaining legacy refusal cases deliberately use the pre-plan fixture.
     (prior / "migrations" / "plan.json").unlink()
