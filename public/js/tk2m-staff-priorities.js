@@ -29,7 +29,9 @@
  function fmt(s){return s?.replace('T',' ').slice(0,19)||'Not recorded';}
  // Browser observations, not proof of reading or attention. Send only after
  // the element has rendered visibly; count foreground time, not time hidden.
- function observer(context,root){
+ function observer(context,root,manual=null){
+  const path=manual?'/owner-reminders/observe':'/observe';
+  const identity=manual?{requestId:manual.id,clientId:manual.clientId}:{};
   let viewId=null,queue=Promise.resolve(),closed=false,activeAt=null,visibleMs=0,started=false,disposed=false;
   const recorded=new Set();
   const active=()=>!disposed&&!closed&&root.isConnected&&!root.hidden&&root.getClientRects().length>0&&document.visibilityState==='visible'&&document.hasFocus();
@@ -40,7 +42,7 @@
   function start(){
    if(started||disposed||closed||!active())return;
    started=true;update();
-   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request('/observe',{event:'displayed',context});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
+   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request(path,{event:'displayed',context,...identity});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
    queue.catch(()=>{});
   }
   function record(event,priorityId,destination){
@@ -50,7 +52,7 @@
    const elapsedMs=duration();
    queue=queue.catch(()=>{}).then(async()=>{
     if(!viewId){recorded.delete(key);return false;}
-    const result=await request('/observe',{event,context,viewId,priorityId,destination,elapsedMs});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
+    const result=await request(path,{event,context,viewId,priorityId,destination,elapsedMs,...identity});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
    }).catch(error=>{recorded.delete(key);throw error;});
    queue.catch(()=>{});
    return queue;
@@ -169,30 +171,12 @@
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
   const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
   if(cfg.user?.role==='owner'){
-   const early=el('div','tk2m-prio-planner');
-   const open=button('Request 16:30 review now','tk2m-prio-button',async()=>{
-    open.disabled=true;early.replaceChildren(open,el('p','tk2m-prio-meta','Loading eligible Owners…'));
-    try{
-     await data();const value=await request('/early-review');
-     early.replaceChildren(open,el('h3','','Request the real afternoon review early'));
-     if(!value.available){early.append(el('p','tk2m-prio-meta','The normal afternoon review is available.'));return;}
-     early.append(el('p','tk2m-prio-meta','Select the Owner accounts to receive the live red reminder. Each recipient receives their own current work. The normal 16:30 reminder is not acknowledged.'));
-     const fields=[];
-     for(const person of value.recipients){
-      const label=el('label','tk2m-prio-meta tk2m-prio-early-recipient'),check=el('input');check.type='checkbox';check.value=String(person.id);check.disabled=person.status!=='not_requested';
-      label.append(check,document.createTextNode(' '+person.name+' — '+person.status.replaceAll('_',' ')));early.append(label);fields.push(check);
-     }
-     const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');early.append(feedback);
-     const send=button('Send selected Owner reminders','tk2m-prio-button primary',async()=>{
-      const staffIds=fields.filter(f=>f.checked&&!f.disabled).map(f=>Number(f.value));
-      if(!staffIds.length){banner(feedback,'Select at least one Owner.',true);return;}
-      send.disabled=true;
-      try{const result=await request('/early-review',{staffIds});banner(feedback,result.requested+' Owner reminder(s) requested. Delivery depends on the authenticated CRM being open.');window.Talk2MeCommunications?.refreshBrief?.();}
-      catch(error){banner(feedback,error.message,true);send.disabled=false;}
-     });early.append(send);
-    }catch(error){early.replaceChildren(open,el('p','tk2m-prio-error',error.message));}
-    finally{open.disabled=false;}
-   });early.append(open);root.append(early);
+   const controls=el('div','tk2m-prio-planner');
+   controls.append(button('Daily Reminders — send or resend','tk2m-prio-button',()=>{
+    const url=base+'/backoffice/daily-reminders?panel=1';
+    if(window.Talk2MeOS?.windows?.open)window.Talk2MeOS.windows.open({id:'owner-daily-reminders',title:'Daily Reminders',url,width:900,height:720});
+    else window.open(url,'_blank','noopener,noreferrer');
+   }));root.append(controls);
   }
   let currentObserver=null,busy=false,first=true;
   function editing(){return Boolean(root.querySelector('form:not([hidden])'));}
@@ -208,15 +192,15 @@
   const refreshListener=()=>{if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}if(!editing())void load();};
   mounted.add(refreshListener);const timer=setInterval(refreshListener,60000);void load();
  }
- function showBrief(host,summary,kind,root,onSaved){
+ function showBrief(host,summary,kind,root,onSaved,manual=null){
   if(!host||!summary)return null;
   host.replaceChildren();host.classList.add('tk2m-prio-brief');
-  const o=observer(kind,root);
+  const o=observer(kind,root,manual);
   const heading=el('h3','','My Priorities');host.append(heading);
   const list=el('div');host.append(list);
   const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
   renderSummary(summary);
-  if(kind==='afternoon'||kind==='early_afternoon'){
+  if(kind==='afternoon'||kind==='early_afternoon'||kind==='manual_afternoon'){
    const planner=el('section','tk2m-prio-planner');host.append(planner);
    planner.append(el('p','tk2m-prio-meta','Loading available priorities…'));
    void data(true).then(value=>{if(!host.isConnected||root.hidden)return;renderSummary(value.summary);planForm(planner,value,{autoOpen:!value.summary.submitted,onSaved:refreshed=>{renderSummary(refreshed.summary);onSaved?.(refreshed.summary);}});}).catch(error=>{planner.replaceChildren(el('p','tk2m-prio-error',error.message));});
