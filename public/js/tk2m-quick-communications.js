@@ -299,10 +299,10 @@
    d.append(el('summary','',name+' — '+s.dueOrEarlier+' due / overdue, '+s.open+' total open'));
    const b=s.byBucket||{},u=s.byKind?.upgrade||{};
    const counts=el('div','tk2m-brief-action-counts');
-   for(const [label,n] of [['Yesterday',b.yesterday],['Prior 2–7 days',b.previousWeek],['Older',b.older],['Today',b.today],['Future planned',b.future],['Upgrade lines open',u.open],['Upgrade lines ready',u.ready],['Not opened',s.unread],['In progress',s.inProgress],['Completion recorded today',s.completedToday],['Declined upgrades today',s.declinedToday],['Awaiting acceptance',s.awaitingAcceptance]]){
+   for(const [label,n] of [['Yesterday',b.yesterday],['Prior 2–7 days',b.previousWeek],['Older',b.older],['Today',b.today],['Future planned',b.future],['Upgrade lines open',u.open],['Upgrade lines due / overdue',u.ready],['Not opened',s.unread],['In progress',s.inProgress],['Completion recorded today',s.completedToday],['Declined upgrades today',s.declinedToday],['Awaiting acceptance',s.awaitingAcceptance]]){
      const tile=el('div','tk2m-brief-action-count');tile.append(el('strong','',Number(n)||0),el('span','',label));counts.append(tile);
    }
-   d.append(counts,el('p','tk2m-brief-action-note',(s.assignedYesterdayOpen||0)+' items assigned yesterday remain open, including future-planned work. Acknowledged does not mean completed.'));
+   d.append(counts,el('p','tk2m-brief-action-note',(s.assignedYesterdayOpen||0)+' items assigned yesterday remain open, including future-planned work. Acknowledged does not mean completed. Open allocations can also require management review.'));
    const list=el('div','tk2m-brief-action-items');
    for(const item of s.items||[]){
      const title=item.title||((actionLabels[item.kind]||'Work item')+' #'+item.id);
