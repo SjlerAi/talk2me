@@ -301,8 +301,35 @@ async function run(){
   await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
   assert.equal(await code(manager.c,base+managerAllocate),403);
   console.log('TK2M_DESIGNATED_MANAGER_DELEGATION_BROWSER_PASS');
+  // Owner may select every eligible responsibility independently even when
+  // Johnny's Manager role already includes that operation. No role impersonation.
+  const individualKeys=['ownership.resolve','customers.assign','approvals.account','approvals.customer','tasks.coordinate'];
+  await goto(owner.p,'/backoffice/staff/2');
+  await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  let individualForm=owner.p.locator('#staff-responsibilities form');await individualForm.waitFor();
+  assert.equal(await individualForm.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.length);
+  for(const key of individualKeys)await individualForm.locator('input[value="'+key+'"]').check();
+  await individualForm.getByRole('button',{name:'Save responsibilities'}).click();
+  await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await goto(manager.p,'/my-responsibilities');
+  assert.deepEqual((await manager.p.locator('[data-delegated-capability]').evaluateAll(xs=>xs.map(x=>x.dataset.delegatedCapability))).sort(),[...individualKeys].sort());
+  await shot(manager.p,'manager-individually-allocated-duties');
+  assert.equal(await code(manager.c,base+'/approvals?tab=client_claims'),200);
+  await goto(owner.p,'/backoffice/staff/2');await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  individualForm=owner.p.locator('#staff-responsibilities form');await individualForm.locator('input[value="ownership.resolve"]').uncheck();
+  await individualForm.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await goto(manager.p,'/my-responsibilities');
+  assert.deepEqual((await manager.p.locator('[data-delegated-capability]').evaluateAll(xs=>xs.map(x=>x.dataset.delegatedCapability))).sort(),individualKeys.filter(k=>k!=='ownership.resolve').sort());
+  assert.equal(await code(manager.c,base+'/approvals?tab=client_claims'),200,'ordinary Manager access remains after withdrawing an allocated duty');
+  await goto(owner.p,'/backoffice/staff/2');await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
+  individualForm=owner.p.locator('#staff-responsibilities form');
+  for(const key of individualKeys.filter(k=>k!=='ownership.resolve'))await individualForm.locator('input[value="'+key+'"]').uncheck();
+  await individualForm.getByRole('button',{name:'Save responsibilities'}).click();await owner.p.getByText('Additional responsibilities saved.',{exact:true}).waitFor();
+  await goto(manager.p,'/my-responsibilities');assert.equal(await manager.p.locator('[data-delegated-capability]').count(),0);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_users WHERE id=2 AND role='manager' AND is_active=1"),1);
+  console.log('TK2M_ALL_MANAGER_DUTIES_INDIVIDUALLY_ALLOCATABLE_BROWSER_PASS');
   const stale=await openGrant();
-  assert.equal(await stale.form.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>require('../src/services/tk2m-staff-delegations').grantable('staff',c.key)).length);
+  assert.equal(await stale.form.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>require('../src/services/tk2m-staff-delegations').assignable('staff',c.key)).length);
   assert.equal(await code(staff.c,report),403);assert.equal(await code(other.c,report),403);
   assert.equal(await code(manager.c,report),200);
   let forged=await postGrant(staff.c,{csrf:stale.csrf,revision:stale.revision,role:'staff',selected:cap,['starts['+cap+']']:today});
@@ -377,7 +404,7 @@ async function run(){
   await goto(owner.p,'/backoffice/staff/2');
   await owner.p.getByRole('button',{name:'Permissions & Responsibilities',exact:true}).click();
   const mf=owner.p.locator('#staff-responsibilities form');
-  assert.equal(await mf.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>require('../src/services/tk2m-staff-delegations').grantable('manager',c.key)).length);
+  assert.equal(await mf.locator('input[name=selected]').count(),require('../src/services/tk2m-staff-delegations').CATALOG.filter(c=>require('../src/services/tk2m-staff-delegations').assignable('manager',c.key)).length);
   await mf.locator('input[value="contacts.prepare"]').check();
   // Default indefinite responsibility.
   await mf.getByRole('button',{name:'Save responsibilities'}).click();

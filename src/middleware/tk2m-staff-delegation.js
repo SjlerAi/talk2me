@@ -58,7 +58,8 @@ async function panel(req,res,id,pool=db){
 }
 async function toolsFor(req,res,pool=db){
   if(!enabled(res)||!req.session?.user||req.session.user.role==='owner')return [];
-  try{return await service.toolsFor(pool,req.session.user);}
+  // My Responsibilities lists all named assignments. Keep inherited assignments out of the extra shortcut rail to avoid duplicating normal role navigation.
+  try{return (await service.toolsFor(pool,req.session.user)).filter(tool=>!tool.inherited);}
   catch(e){if(!missing(e))console.error('Delegated navigation unavailable',e.code||e.name);return [];}
 }
 module.exports={guard,guardAny,has,inTransaction,panel,toolsFor,enabled,missing};

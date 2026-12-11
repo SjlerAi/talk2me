@@ -1,11 +1,11 @@
-<section class="page-head"><div><div class="eyebrow">Additional work assigned by an authorised grantor</div><h1>My Responsibilities</h1><p>Your normal staff role stays the same. These are the additional functions currently granted to you individually.</p></div><a class="btn" href="<%= basePath %>/workspace">My Day</a></section>
+<section class="page-head"><div><div class="eyebrow">Additional work assigned by an authorised grantor</div><h1>My Responsibilities</h1><p>Your normal staff role stays the same. These are the duties currently allocated to you individually, including any selected duties already included in your role.</p></div><a class="btn" href="<%= basePath %>/workspace">My Day</a></section>
 <section class="panel" aria-label="Additional responsibilities">
   <% if(!tools.length){ %><h2>No additional responsibilities</h2><p>Your usual work remains available in My Day. When the Owner or an authorised Manager allocates another function, it will appear here.</p><% }else{ %>
-  <h2>Currently authorised functions</h2><p>Open any of the functions below. The Owner or authorised grantor can withdraw a responsibility at any time.</p>
+  <h2>Currently authorised functions</h2><p>Open any allocated duty below. The Owner or authorised grantor can withdraw the individual allocation at any time. Existing role access remains unchanged.</p>
   <% [...new Set(tools.map(t=>t.group||'Additional work'))].forEach(group=>{ %>
   <h3><%= group %></h3>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;margin-bottom:18px">
-    <% tools.filter(t=>(t.group||'Additional work')===group).forEach(tool=>{ %><a class="btn" style="display:flex;gap:9px;align-items:center;justify-content:flex-start;white-space:normal;text-align:left;min-height:52px;min-width:0;overflow-wrap:anywhere" href="<%= basePath+tool.path %>" data-delegated-capability="<%= tool.key %>"><span aria-hidden="true"><%= tool.icon %></span><span><%= tool.label %></span></a><% }) %>
+    <% tools.filter(t=>(t.group||'Additional work')===group).forEach(tool=>{ %><a class="btn" style="display:flex;gap:9px;align-items:center;justify-content:flex-start;white-space:normal;text-align:left;min-height:52px;min-width:0;overflow-wrap:anywhere" href="<%= basePath+tool.path %>" data-delegated-capability="<%= tool.key %>"><span aria-hidden="true"><%= tool.icon %></span><span><%= tool.label %><% if(tool.inherited){ %><small style="display:block;font-weight:normal">Allocated duty · normal role access</small><% } %></span></a><% }) %>
   </div><% }) %><% } %>
 </section>
 <% if(typeof allocation!=='undefined'&&allocation){ %>

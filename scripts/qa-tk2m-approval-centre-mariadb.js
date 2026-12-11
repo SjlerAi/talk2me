@@ -315,19 +315,32 @@ async function run(){
       await delegation.save(db,owner,person.id,{role:person.role,revision:p.revision,selected:keys});
     }
     for(const person of [reviewer,admin,manager]){
-      for(const c of fullCatalogue.filter(x=>delegation.grantable(person.role,x.key))){
+      const initial=await delegation.panel(db,owner,person.id);
+      assert.equal(initial.rows.filter(r=>r.editable).length,fullCatalogue.length-(person.role==='manager'?0:1),'every eligible responsibility individually selectable for '+person.role);
+      for(const c of fullCatalogue.filter(x=>delegation.assignable(person.role,x.key))){
         await setKeys(person,[]);
         assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' not granted');
         await setKeys(person,[c.key]);
         const tools=await delegation.toolsFor(db,person);
         assert.deepEqual(tools.map(t=>t.key),[c.key]);
-        assert.equal(await delegation.allowed(db,person,c.key),true,c.key+' granted');
+        assert.equal(tools[0].inherited,delegation.inherited(person.role,c.key));
+        assert.equal(await delegation.allowed(db,person,c.key,{log:false}),!delegation.inherited(person.role,c.key),c.key+' extra authorisation only when not already inherited');
         const [[grant]]=await fixture.execute('SELECT granted_role,ends_on FROM tk2m_staff_delegations WHERE staff_id=? AND capability=?',[person.id,c.key]);
         assert.equal(grant.granted_role,person.role);assert.equal(grant.ends_on,null);
         await setKeys(person,[]);
         assert.equal(await delegation.allowed(db,person,c.key,{log:false}),false,c.key+' withdrawn');
+        assert.deepEqual(await delegation.toolsFor(db,person),[],c.key+' allocation withdrawn');
       }
     }
+    // Multiple existing Manager duties are independently allocated, not
+    // suppressed by baseline access; revoke one without revoking the other.
+    await setKeys(manager,['ownership.resolve','customers.assign','tasks.coordinate']);
+    assert.deepEqual((await delegation.toolsFor(db,manager)).map(t=>t.key).sort(),['customers.assign','ownership.resolve','tasks.coordinate']);
+    await setKeys(manager,['customers.assign','tasks.coordinate']);
+    assert.deepEqual((await delegation.toolsFor(db,manager)).map(t=>t.key).sort(),['customers.assign','tasks.coordinate']);
+    assert.equal(delegation.inherited(manager.role,'ownership.resolve'),true);
+    await setKeys(manager,[]);
+    console.log('TK2M_INHERITED_DUTIES_INDIVIDUAL_ALLOCATION_MARIADB_PASS');
     const managerKey=delegation.MANAGER_DELEGATION;
     await assert.rejects(()=>setKeys(reviewer,[managerKey]),e=>e.status===400);
     await assert.rejects(()=>setKeys(admin,[managerKey]),e=>e.status===400);
@@ -409,7 +422,7 @@ async function run(){
     assert.equal((await invoke(scopedDecision,{id:provisionalId,user:reviewer,body:makeDecision(accountItem,{account_number:'QA-NEW-30'})})).status,403);
     await setKeys(manager,[]);
     console.log('TK2M_DELEGATED_ROUTINE_APPROVALS_MARIADB_PASS: exact customer, mobile account and fixed service approvals, independent reviewer, stale/CSRF/protected/scope denials, rollback and revocation');
-    console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; grant, list, exact authorization, indefinite expiry, revoke for each eligible role');
+    console.log('TK2M_ALL_CATALOGUE_GRANTS_REAL_MARIADB_PASS: '+fullCatalogue.length+' capabilities; individual allocation, list, extra authorization, indefinite expiry and withdrawal for each eligible role including inherited duties');
     // Exercise the mounted route guards against real persisted grants. The
     // report service and full template render are tested by the import validator.
     const importKey='imports.report';
