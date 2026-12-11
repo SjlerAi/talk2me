@@ -224,6 +224,7 @@ async function save(req,res,next){
    if(requestedExtra&&ACCOUNT.some(k=>own(patch,k)))await audit(conn,req,id,'delegated_customer_account_details_updated',{account_id:client.account_id,account_number:client.account_number,lifecycle_status:client.lifecycle_status,line_status:client.line_status},{account_id:proposed.account_id,account_number:proposed.account_number,lifecycle_status:proposed.lifecycle_status,line_status:proposed.line_status});
   }
   await conn.commit();committed=true;
+  await releaseEditorConnection(conn,held);conn=null;
   if(continuation)return res.redirect(res.locals.basePath+'/customers/'+id+'/add-'+continuation+panelSuffix(res));
   return res.redirect(res.locals.basePath+'/customers/'+id+'/360?details_saved=1'+(res.locals.panelMode?'&panel=1':''));
  }catch(error){if(conn&&started&&!committed){try{await conn.rollback();}catch(rollbackError){conn.destroy();conn=null;return next(rollbackError);}}return handle(res,next,error);}finally{if(conn)await releaseEditorConnection(conn,held);}
