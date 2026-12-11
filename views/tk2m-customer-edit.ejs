@@ -45,7 +45,8 @@
 
 <% if (continuation) { %><div class="account-required-notice"><strong>Unique account number required</strong><p>Save the verified account number to continue to Add <%= continuation==='mobile'?'Mobile Line':'Fixed Service' %>.</p></div><% } %>
 <div class="card form-card">
-<form method="post" action="<%= basePath %>/customers/<%= client.id %>/details<%= panelMode?'?panel=1':'' %>">
+<form method="post" action="<%= basePath %>/customers/<%= client.id %>/details">
+  <% if(panelMode){ %><input type="hidden" name="panel" value="1"><% } %>
   <input type="hidden" name="customer_edit_csrf" value="<%= customerEditCsrf %>">
   <input type="hidden" name="customer_edit_revision" value="<%= customerEditRevision %>">
   <% if(continuation){ %><input type="hidden" name="next_service" value="<%= continuation %>"><% } %>
@@ -73,7 +74,7 @@
 
     <% if (isManagement || (typeof delegatedAccountDetails!=='undefined' && delegatedAccountDetails)) { %>
       <div><label>Official account number</label><input name="account_number" value="<%= client.account_number || '' %>" <%= originalLinked?'readonly':'' %> <%= continuation?'required':'' %>><small class="field-help">Verified account field. Talk2Me customer #<%= client.id %> remains the permanent internal ID even while this is blank.</small></div>
-      <div><label>Lifecycle status</label><select name="lifecycle_status"><% [...new Set([client.lifecycle_status??'','prospect','client',...(currentUser.role==='manager'?[]:['inactive','lost'])])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lifecycle_status??'')===v?'selected':'' %>><%= v.replace('_',' ') %></option><% }) %></select></div>
+      <div><label>Lifecycle status</label><select name="lifecycle_status"><% [...new Set([client.lifecycle_status??'','prospect','client',...(editorRole==='manager'?[]:['inactive','lost'])])].forEach(v=>{ %><option value="<%= v %>" <%= (client.lifecycle_status??'')===v?'selected':'' %>><%= v.replace('_',' ') %></option><% }) %></select></div>
       <div><label>Line status</label><select name="line_status"><% [...new Set([client.line_status??'','unknown','active','inactive','cancelled','suspended'])].forEach(v=>{ %><option value="<%= v %>" <%= (client.line_status??'')===v?'selected':'' %>><%= v %></option><% }) %></select></div>
     <% } %>
 
@@ -102,7 +103,7 @@
 </form>
 </div>
 
-<% if(!duplicates.length && !continuation && Number(client.is_active)===1 && currentUser?.role==='owner'){ %><section class="panel protected-action"><h2>Owner Protected Action</h2><p>Archiving removes this record from active work but preserves linked inquiries and the audit trail.</p><form method="post" action="<%= basePath %>/backoffice/clients/<%= client.id %>/delete"><label>Reason<textarea name="delete_reason" required></textarea></label><label>Confirm owner password<input type="password" name="owner_password" required></label><button class="btn danger" type="submit" onclick="return confirm('Archive this client line? This action will be audited.')">Archive Client Line</button></form></section><% } %>
+<% if(!duplicates.length && !continuation && Number(client.is_active)===1 && editorRole==='owner'){ %><section class="panel protected-action"><h2>Owner Protected Action</h2><p>Archiving removes this record from active work but preserves linked inquiries and the audit trail.</p><form method="post" action="<%= basePath %>/backoffice/clients/<%= client.id %>/delete"><label>Reason<textarea name="delete_reason" required></textarea></label><label>Confirm owner password<input type="password" name="owner_password" required></label><button class="btn danger" type="submit" onclick="return confirm('Archive this client line? This action will be audited.')">Archive Client Line</button></form></section><% } %>
 <script>
 (() => {
   const idInput = document.querySelector('input[name="id_number"]');
