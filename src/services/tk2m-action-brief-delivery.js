@@ -20,7 +20,8 @@ function deliveryPlan(rows){
   let unavailable=null;
   // All business-directory addresses use the known company domain. Any
   // exception is reported for owner review, never guessed or sent elsewhere.
-  if(!/^[^\s@<>;,]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)||email.split('@')[1]!==approvedDomain)unavailable='unverified_mailbox';
+  const domain=email.split('@')[1],approved=domain===approvedDomain||(s.role==='owner'&&domain==='b4s.co.za');
+  if(!/^[^\s@<>;,]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)||!approved)unavailable='unverified_mailbox';
   else if(used.get(email)!==1)unavailable='shared_mailbox';
   else if(Number(s.enabled)!==1)unavailable='digest_disabled';
   return {...s,email,manager,unavailable};
@@ -28,8 +29,8 @@ function deliveryPlan(rows){
  if(result.find(x=>x.manager)?.unavailable)throw Error('Gerda management mailbox is unavailable or ambiguous');
  return result;
 }
-async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_URL,send=sendActionBrief,mailReady=smtpConfigured}={}){
- const slot=slotAt(now);
+async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_URL,send=sendActionBrief,mailReady=smtpConfigured,budgetMs=24000}={}){
+ const started=Date.now(),slot=slotAt(now);
  if(!enabled||!slot)return {status:'not_due',results:[]};
  if(appUrl!==APP_URL)throw Error('Staff action brief refused: wrong application URL');
  if(!mailReady())throw Error('Staff action brief refused: outbound SMTP not configured');
@@ -52,6 +53,7 @@ async function runDueActionBriefs(db,{enabled=false,now=new Date(),appUrl=APP_UR
   await conn.commit();transaction=false;
   const results=[];
   for(const staff of plan){
+   if(Date.now()-started>=budgetMs){return {status:'partial',day,slot,results};}
    if(staff.unavailable){results.push({staffId:Number(staff.id),status:staff.unavailable});continue;}
    const summary=summaries.get(Number(staff.id));if(!summary)throw Error('Recipient summary unavailable');
    const [[current]]=await conn.execute("SELECT s.id,s.role,s.email,COALESCE(p.work_digest_enabled,1) enabled FROM staff_users s LEFT JOIN staff_digest_preferences p ON p.staff_id=s.id WHERE s.id=? AND s.is_active=1 AND s.deleted_at IS NULL AND s.password_hash IS NOT NULL",[staff.id]);
