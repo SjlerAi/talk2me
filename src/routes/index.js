@@ -1286,6 +1286,9 @@ router.post('/backoffice/clients', requireAuth, requireRole('owner','manager'), 
 });
 
 router.get('/backoffice/clients/:id/edit', requireAuth, requireRole('owner','manager'), async (req,res,next) => {
+  // The operational TK2M has one canonical existing-record edit path.
+  // Preserve the explicitly non-live historical environment only.
+  if(res.locals.isLive)return require('./tk2m-canonical-customer-edit').legacyGet(req,res,next);
   try {
     const id=Number(req.params.id); const [[client]]=await db.execute('SELECT * FROM clients WHERE id=:id LIMIT 1',{id});
     if(!client) return res.status(404).render('error',{title:'Not found',message:'Client record could not be found.'});
@@ -1298,6 +1301,9 @@ router.get('/backoffice/clients/:id/edit', requireAuth, requireRole('owner','man
 });
 
 router.post('/backoffice/clients/:id', requireAuth, requireRole('owner','manager'), async (req,res,next) => {
+  // The operational TK2M has one canonical existing-record edit path.
+  // Preserve the explicitly non-live historical environment only.
+  if(res.locals.isLive)return require('./tk2m-canonical-customer-edit').save(req,res,next);
   try {
     const id=Number(req.params.id); const data=clientPayload(req.body);
     if(!data.client_name) return res.status(400).render('error',{title:'Client name required',message:'Enter a client or company name.'});

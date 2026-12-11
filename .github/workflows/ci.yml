@@ -37,6 +37,11 @@ jobs:
           node --check public/js/tk2m-staff-priorities.js
           node --check scripts/qa-tk2m-staff-priorities.js
           node -e "const fs=require('fs'),ejs=require('ejs');['views/os-shell.ejs','views/staff-usage-daily.ejs'].forEach(file=>ejs.compile(fs.readFileSync(file,'utf8')));"
+      - name: Validate canonical existing-customer edit field preservation
+        run: |
+          node --test scripts/test-tk2m-customer-edit-contract.js
+          node --check src/routes/tk2m-canonical-customer-edit.js
+          node -e "const fs=require('fs'),ejs=require('ejs');['views/tk2m-customer-edit.ejs','views/customer-360.ejs'].forEach(file=>ejs.compile(fs.readFileSync(file,'utf8')));"
       - name: Validate private incoming mailbox identity and Tasks sender isolation
         run: node scripts/validate-b4s-mail.js
       - name: Validate owner-only release receipt reporting and fail-closed evidence

@@ -35,7 +35,7 @@ async function run(){
    CREATE TABLE staff_chat_messages(id BIGINT UNSIGNED PRIMARY KEY,body TEXT,message_type VARCHAR(30),conversation_key VARCHAR(100),sender_staff_id BIGINT UNSIGNED,created_at DATETIME);
    CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
    CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),birthday DATE,id_number VARCHAR(30),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
-   CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
+   CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,assigned_by BIGINT UNSIGNED NULL,assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,display_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
    CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30),account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(30),linked_mobile_account_number VARCHAR(30)) ENGINE=InnoDB;
    CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED) ENGINE=InnoDB;
@@ -58,7 +58,7 @@ async function run(){
   await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20), ADD assignment_confirmed_at DATETIME NULL, ADD assigned_by BIGINT UNSIGNED NULL; UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
   await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
-  await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
+  await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT, ADD lead_source VARCHAR(255), ADD lead_status VARCHAR(40), ADD main_contact_number_normalised VARCHAR(30), ADD authority_notes TEXT, ADD authority_verified_at DATETIME, ADD authority_verified_by BIGINT UNSIGNED");
   await db.query(read('migrations/014_staff_tasks_notifications.sql'));
   await db.query(read('migrations/020_v3_0_6_login_attendance.sql'));
   await db.query(read('migrations/037_staff_chat_read_reply_audit_20261113.sql'));
@@ -181,6 +181,7 @@ async function run(){
   app.use((req,res,next)=>req.path==='/fixed-centre'||req.path==='/fixed-centre.csv'||req.path==='/fixed/services/new'||/^\/fixed\/(?:services|accounts)\/\d+\/edit$/.test(req.path)||req.method==='POST'&&/^\/fixed\/(?:services|accounts)(?:\/\d+)?$/.test(req.path)?fixedRoutes(req,res,next):next());
   app.use(require('../src/routes/client-assignment-centre'));
   app.use(require('../src/routes/customer-details'));
+  app.use((req,res,next)=>/^\/backoffice\/clients\/[1-9]\d*(?:\/edit)?$/.test(req.path)?staffRoutes(req,res,next):next());
   app.use(require('../src/routes/monthly-data-import'));
   app.use(require('../src/routes/monthly-import-management'));
   app.use(require('../src/routes/monthly-source-evidence-refresh'));
@@ -823,7 +824,8 @@ async function run(){
    await customer.getByRole('heading',{name:'Synthetic Line 101',exact:true}).waitFor();
    await customer.locator('[data-tk2m-customer-navigation] [aria-current="page"]').filter({hasText:'Customer 360'}).waitFor();
    assert.ok(await customer.getByText('Synthetic Line 102',{exact:true}).count()>0,'Linked account lines must remain visible');
-   assert.equal(await customer.getByRole('link',{name:'Edit Line',exact:true}).count(),actor===staff?0:1);
+   assert.equal(await customer.getByRole('link',{name:'Edit Line',exact:true}).count(),0);
+   assert.equal(await customer.getByRole('link',{name:'Edit Customer Details',exact:true}).count(),1);
    assert.equal(await customer.getByRole('link',{name:'Request Line Change',exact:true}).count(),actor===staff?1:0);
    assert.equal(new URL(actor.p.url()).pathname,'/__qa/os-navigation');
    await shot(actor.p,'customer360-linked-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
@@ -885,6 +887,128 @@ async function run(){
    assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
    await shot(actor.p,'customer-details-save-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
   }
+  // Both legacy management entry and ordinary edit share one form and write contract.
+  for(const actor of [owner,manager]){
+   const legacy=await actor.c.request.get(base+'/backoffice/clients/990/edit?panel=1',{maxRedirects:0});
+   assert.equal(legacy.status(),302);assert.equal(legacy.headers().location,'/customers/990/details?panel=1');
+   const oldDraft=await actor.c.request.post(base+'/backoffice/clients/990',{form:{client_name:'Must not save legacy draft'},maxRedirects:0});assert.equal(oldDraft.status(),403);
+  }
+  assert.equal(await code(staff.c,base+'/backoffice/clients/990/edit'),403);
+  // Canonical and legacy editor entry points must keep the same unsaved
+  // window. Cancel rejects or discards only that exact draft after confirmation.
+  await goto(owner.p,'/customers/990/360');
+  const cancelRecord=owner.p.locator('[data-window-id="customer:990"]');
+  await cancelRecord.frameLocator('iframe').getByRole('link',{name:'Edit Customer Details',exact:true}).click();
+  const cancelWindow=owner.p.locator('[data-window-id="route:/customers/990/details"]'),cancelFrame=cancelWindow.frameLocator('iframe');
+  await cancelFrame.getByLabel('Display / customer name',{exact:true}).fill('Synthetic cancel draft');
+  await owner.p.evaluate(()=>window.Talk2MeOS.openRoute('/backoffice/clients/990/edit','Edit Line'));
+  assert.equal(await cancelWindow.count(),1);
+  assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
+  owner.p.once('dialog',d=>d.dismiss());
+  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
+  assert.equal(await cancelFrame.getByLabel('Display / customer name',{exact:true}).inputValue(),'Synthetic cancel draft');
+  owner.p.once('dialog',d=>d.accept());
+  await cancelFrame.getByRole('link',{name:'Cancel',exact:true}).click();
+  await cancelWindow.waitFor({state:'detached'});
+  await cancelRecord.frameLocator('iframe').getByRole('heading',{name:'Synthetic Prospect',exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=990 AND client_name='Synthetic Prospect'"),1);
+  // Canonical editor: actual HTTP routes, MariaDB transactions and real forms.
+  // These independent records exist ONLY in the disposable CI database.
+  await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(900001,'Synthetic editor account','QA-EDITOR','QA-EDITOR','active',10)");
+  await db.query("INSERT INTO clients(id,account_id,account_number,client_name,cell_number,cell_number_normalised,email,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months,account_authority_status,monthly_invoice_amount) VALUES(900001,900001,'QA-EDITOR','Synthetic editor line A','0700900001','27700900001','editor-a@example.invalid',1,'client','active','2024-02-29','2026-02-28','2026-02-28',24,'unknown',0),(900002,900001,'QA-EDITOR','Synthetic editor line B','0700900002','27700900002','editor-b@example.invalid',1,'client','active','2024-12-31','2027-12-31','2027-12-31',36,'unknown',125),(900003,NULL,NULL,'Synthetic unlinked editor prospect','0700900003','27700900003','editor-c@example.invalid',1,'prospect','unknown',NULL,NULL,NULL,24,NULL,NULL),(900004,NULL,NULL,'Synthetic independent editor prospect','0700900004','27700900004','editor-d@example.invalid',1,'prospect','unknown',NULL,NULL,NULL,24,NULL,NULL)");
+  await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active,assigned_by) VALUES(900001,'QA-EDITOR',10,1,1),(900002,'QA-EDITOR',10,1,1),(900003,NULL,10,1,1)");
+  const editorPath=id=>'/customers/'+id+'/details';
+  const editorForm=async(actor,id,suffix='?panel=1')=>{
+   await goto(actor.p,editorPath(id)+suffix);
+   return actor.p.locator('form[action$="'+editorPath(id)+'"]').evaluate(el=>Object.fromEntries(new FormData(el)));
+  };
+  const editorToken=f=>({customer_edit_csrf:f.customer_edit_csrf,customer_edit_revision:f.customer_edit_revision,panel:'1'});
+  const editorPost=(actor,id,form,pathOverride)=>actor.c.request.post(base+(pathOverride||editorPath(id)),{form,maxRedirects:0});
+  const editorRows=async()=> (await db.query('SELECT * FROM clients WHERE id IN (900001,900002,900003,900004) ORDER BY id'))[0];
+  const initialEditorRows=await editorRows();
+  const ownEdit=await editorForm(owner,900001);
+  assert.equal(await owner.p.getByRole('button',{name:'Archive Client Line',exact:true}).count(),1);
+  assert.equal(ownEdit.monthly_invoice_amount,'0.00');
+  const mgrEdit=await editorForm(manager,900001);
+  assert.equal(await manager.p.getByRole('button',{name:'Archive Client Line',exact:true}).count(),0);
+  const staffEdit=await editorForm(staff,900001);
+  assert.equal(Object.hasOwn(staffEdit,'lead_status'),false);
+  assert.equal(Object.hasOwn(staffEdit,'account_number'),false);
+  for(const actor of [owner,manager,staff]){
+   for(const width of [320,390,768]){
+    await actor.p.setViewportSize({width,height:850});
+    assert.ok(await actor.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Canonical editor must not overflow '+width);
+    const name=actor.p.getByLabel('Display / customer name',{exact:true});await name.focus();
+    assert.equal(await name.evaluate(e=>document.activeElement===e),true);
+    await actor.p.keyboard.press('Tab');
+    assert.equal(await actor.p.getByLabel('Customer type',{exact:true}).evaluate(e=>document.activeElement===e),true);
+   }
+   await actor.p.setViewportSize({width:1280,height:900});
+  }
+  assert.equal((await editorPost(staff,900001,{...editorToken(staffEdit),lead_status:'converted'})).status(),403);
+  assert.equal((await editorPost(manager,900001,{...editorToken(mgrEdit),lifecycle_status:'inactive'})).status(),409);
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),account_number:'QA-OTHER'})).status(),409);
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),main_contact_name:'Synthetic authorised person',main_contact_number:'0700900999',account_authority_status:'confirmed'})).status(),409,'Explicit account scope required');
+  assert.deepEqual(await editorRows(),initialEditorRows);
+  // An old or simultaneous form may not overwrite a new committed edit.
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),city_town:'Synthetic edited town'},'/backoffice/clients/900001')).status(),302);
+  assert.equal((await editorPost(manager,900001,{...editorToken(mgrEdit),notes:'Stale edit'})).status(),409);
+  let current=await editorRows();
+  assert.equal(current[0].city_town,'Synthetic edited town');assert.equal(current[0].notes,initialEditorRows[0].notes);
+  assert.deepEqual(current[1],initialEditorRows[1]);
+  assert.equal(String(current[0].monthly_invoice_amount),'0.00');
+  assert.deepEqual([current[0].previous_upgrade_date,current[0].next_upgrade_date,current[0].upgrade_date],[initialEditorRows[0].previous_upgrade_date,initialEditorRows[0].next_upgrade_date,initialEditorRows[0].upgrade_date]);
+  const freshAuthority=await editorForm(owner,900001);
+  const authorityInput={...editorToken(freshAuthority),main_contact_name:'Synthetic authorised person',main_contact_number:'0700900999',account_authority_status:'confirmed',authority_scope:'account'};
+  // Force a real audit write failure after the sibling update. Everything
+  // must roll back as one MariaDB transaction, including the other line.
+  await db.query("CREATE TRIGGER qa_editor_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW BEGIN IF NEW.entity_id=900001 AND NEW.action_type='customer_details_updated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic editor audit failure'; END IF; END");
+  try{
+   const beforeFailure=await editorRows();
+   assert.equal((await editorPost(owner,900001,authorityInput)).status(),500);
+   assert.deepEqual(await editorRows(),beforeFailure);
+  }finally{await db.query('DROP TRIGGER qa_editor_audit_failure');}
+  assert.equal((await editorPost(owner,900001,authorityInput)).status(),302);
+  current=await editorRows();
+  assert.equal(current[0].account_authority_status,'confirmed');assert.equal(current[1].account_authority_status,'confirmed');
+  assert.equal(current[1].main_contact_name,'Synthetic authorised person');
+  assert.equal(Number(current[1].authority_verified_by),1);
+  assert.deepEqual([current[1].client_name,current[1].cell_number,current[1].previous_upgrade_date,current[1].next_upgrade_date,current[1].contract_term_months],[initialEditorRows[1].client_name,initialEditorRows[1].cell_number,initialEditorRows[1].previous_upgrade_date,initialEditorRows[1].next_upgrade_date,36]);
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id IN (900001,900002) AND assigned_staff_id=10 AND is_active=1"),2);
+  // An ordinary staff member cannot forge a duplicate confirmation.
+  const duplicateDraft=await editorForm(staff,900004);
+  const duplicateInput={...editorToken(duplicateDraft),email:'editor-a@example.invalid'};
+  const collision=await editorPost(staff,900004,{...duplicateInput,confirm_duplicate:'1'});
+  assert.equal(collision.status(),409);
+  const seal=(await collision.text()).match(/name="confirm_duplicate" value="([a-f0-9]{64})"/)?.[1];assert.ok(seal);
+  assert.equal((await editorPost(staff,900004,{...duplicateInput,notes:'Changed intent',confirm_duplicate:seal})).status(),409);
+  assert.equal((await editorPost(staff,900004,{...duplicateInput,confirm_duplicate:seal})).status(),302);
+  // Existing continuation resolves the official link without replacing the
+  // prospect or its assignment; do not actually create another service here.
+  const continuation=await editorForm(manager,900003,'?account_required=mobile&panel=1');
+  assert.equal(await manager.p.getByRole('button',{name:'Save & Continue to Add Mobile Line',exact:true}).count(),1);
+  const continued=await editorPost(manager,900003,{...editorToken(continuation),account_number:'QA-EDITOR',next_service:'mobile'});
+  assert.equal(continued.status(),302);assert.equal(continued.headers().location,'/customers/900003/add-mobile?panel=1');
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=900003 AND account_id=900001 AND account_number='QA-EDITOR'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id=900003 AND assigned_staff_id=10 AND account_number='QA-EDITOR' AND is_active=1"),1);
+  const conversion=await editorForm(staff,900003);
+  assert.equal((await editorPost(staff,900003,{},'/customers/900003/convert-to-client')).status(),403);
+  assert.equal((await editorPost(staff,900003,editorToken(conversion),'/customers/900003/convert-to-client')).status(),302);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=900003 AND lifecycle_status='client' AND lead_status='converted'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id IN (900001,900002,900003,900004)"),4);
+  // Independent records concurrently propose the same new contact value.
+  // Exactly one commit is permitted before a genuine duplicate review.
+  await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active,lifecycle_status,line_status) VALUES(900005,'Synthetic concurrent A','0700900005','27700900005',1,'prospect','unknown'),(900006,'Synthetic concurrent B','0700900006','27700900006',1,'prospect','unknown')");
+  const competingA=await editorForm(owner,900005),competingB=await editorForm(manager,900006);
+  const competing=await Promise.all([editorPost(owner,900005,{...editorToken(competingA),email:'editor-race@example.invalid'}),editorPost(manager,900006,{...editorToken(competingB),email:'editor-race@example.invalid'})]);
+  assert.deepEqual(competing.map(r=>r.status()).sort(),[302,409]);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id IN (900005,900006) AND email='editor-race@example.invalid'"),1);
+  assert.match(await competing.find(r=>r.status()===409).text(),/Possible existing customer found/);
+  const [[identityLockCheck]]=await db.query("SELECT IS_FREE_LOCK(CONCAT('tk2m:edit:',LEFT(SHA2(CONCAT('[',JSON_QUOTE(DATABASE()),',',JSON_QUOTE('email'),',',JSON_QUOTE('editor-race@example.invalid'),']'),256),48))) free");
+  assert.equal(Number(identityLockCheck.free),1,'Identity lock released after success and duplicate review');
+  const fixedAlias=await manager.c.request.get(base+'/backoffice/clients/900006/edit?account_required=fixed&panel=1',{maxRedirects:0});
+  assert.equal(fixedAlias.headers().location,'/customers/900006/details?account_required=fixed&panel=1');
+  console.log('TK2M_CANONICAL_CUSTOMER_EDITOR_TRANSACTION_PASS: role and alias guards, stale writes, date/zero preservation, exact duplicate seal, authority rollback and readback, sibling/assignment protection, continuation, conversion');
   // Actual current ownership evidence, not the latest mobile assignment.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
   await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
@@ -1318,7 +1442,7 @@ async function run(){
   assert.equal(await code(manager.c,base+uploadPath),200);
   console.log('TK2M_DELEGATED_MONTHLY_IMPORT_UPLOAD_BROWSER_PASS: real XLSX, staging only, duplicate protection, actual actor audit, forbidden processing/decision/finalisation, CSRF and immediate revoke');
   // Existing edit screen: only the extra verified account/status fields are granted.
-  await db.query("ALTER TABLE client_assignments ADD assigned_by BIGINT UNSIGNED NULL, ADD assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP");
+  // Assignment audit fields are available from initial synthetic fixture creation.
   await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(987,'Synthetic Account Details','QA-DETAILS','QA-DETAILS','active',20)");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,account_id,account_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES(987,'Synthetic Delegated Details','0700000987','27700000987',987,'QA-DETAILS',1,'client','active',24),(986,'Synthetic Preserved Sibling','0700000986','27700000986',987,'QA-DETAILS',1,'client','active',24),(985,'Synthetic Archived Detail','0700000985','27700000985',987,'QA-DETAILS',0,'archived','inactive',24)");
   const accountPath='/customers/account-details',detailPath='/customers/987/details';
@@ -1370,7 +1494,7 @@ async function run(){
   // Process the actual uploaded spreadsheet through the real matching engine.
   await db.query(read('sql/ONE_OFF_060_monthly_import_matching_review.sql').split('\n').filter(l=>!l.trimStart().startsWith('--')).join('\n'));
   await db.query(read('migrations/040_account_intelligence_identity_decisions.sql').split('\n').filter(l=>!l.trimStart().startsWith('--')).join('\n'));
-  await db.query("ALTER TABLE clients ADD main_contact_number_normalised VARCHAR(30)");
+  // Canonical editor authority fields are installed in the initial synthetic fixture.
   await db.query("ALTER TABLE fixed_services ADD branch_name VARCHAR(100), ADD order_number VARCHAR(80), ADD solution_id VARCHAR(80), ADD mac_address VARCHAR(80), ADD mac_address_normalised VARCHAR(80), ADD sim_number VARCHAR(80)");
   await db.query("ALTER TABLE mobile_base_current ADD account_id BIGINT UNSIGNED, ADD client_id BIGINT UNSIGNED, ADD contract_status VARCHAR(30), ADD eligible_upgrade_date DATE, ADD eligible_upgrade_flag TINYINT");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active,lifecycle_status,line_status) VALUES(976,'Synthetic import customer','0700000976','27700000976',1,'client','active')");

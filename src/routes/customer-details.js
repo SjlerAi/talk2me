@@ -122,6 +122,9 @@ router.get('/customers/account-details',requireAuth,accountSearchGuard,async(req
 });
 
 router.get('/customers/:id/details', requireAuth, async (req, res, next) => {
+  // The operational TK2M has one canonical existing-record edit path.
+  // Preserve the explicitly non-live historical environment only.
+  if(res.locals.isLive)return require('./tk2m-canonical-customer-edit').get(req,res,next);
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) return res.status(400).render('error', { title:'Invalid customer', message:'The customer record could not be identified.' });
@@ -141,6 +144,9 @@ router.get('/customers/:id/details', requireAuth, async (req, res, next) => {
 });
 
 router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
+  // The operational TK2M has one canonical existing-record edit path.
+  // Preserve the explicitly non-live historical environment only.
+  if(res.locals.isLive)return require('./tk2m-canonical-customer-edit').save(req,res,next);
   let conn;
   try {
     const id = Number(req.params.id);
@@ -239,6 +245,9 @@ router.post('/customers/:id/details', requireAuth, async (req, res, next) => {
 });
 
 router.post('/customers/:id/convert-to-client', requireAuth, async (req, res, next) => {
+  // The operational TK2M has one canonical existing-record edit path.
+  // Preserve the explicitly non-live historical environment only.
+  if(res.locals.isLive)return require('./tk2m-canonical-customer-edit').convert(req,res,next);
   try {
     const id = Number(req.params.id);
     const client = await getClient(id);

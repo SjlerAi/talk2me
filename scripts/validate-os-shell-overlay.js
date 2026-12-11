@@ -54,9 +54,9 @@ console.log('OS shell-level overlay validation passed at 943x768, 1366x768, 1440
 const vm = require('node:vm');
 const routeSource = client.slice(client.indexOf('  function canonicalRouteOptions('), client.indexOf('  function openRoute('));
 const origin = 'https://crm.tk2m.co.za';
-function routeFixture(live, staging=false) {
+function routeFixture(live, staging=false,role='staff') {
   return vm.runInNewContext(routeSource+'\ncanonicalRouteOptions', {
-    config:{isLive:live,isStaging:staging}, basePath:'', location:{origin}, URL,
+    config:{isLive:live,isStaging:staging,user:{role}}, basePath:'', location:{origin}, URL,
     panelUrl:url=>new URL(url,origin).href
   });
 }
@@ -75,7 +75,14 @@ assert.equal(canonical('/customers/123/360?details_saved=1').id,'customer:123');
 assert.notEqual(canonical('/customers/123/360').id,canonical('/customers/124/360').id);
 assert.equal(canonical('/fixed/accounts/123').id,'fixed:123');
 assert.equal(canonical('/mobile-base/123').id,'mobile-source:123');
-assert.equal(canonical('/customers/123/details'),null);
+assert.equal(canonical('/customers/123/details').id,'route:/customers/123/details');
+assert.equal(canonical('/customers/123/details?account_required=mobile&panel=1').id,'route:/customers/123/details');
+assert.equal(canonical('/customers/123/details?account_required=mobile').editContinuation,'mobile');
+assert.notEqual(canonical('/customers/124/details').id,canonical('/customers/123/details').id);
+assert.equal(canonical('/backoffice/clients/123/edit'),null,'Staff legacy management link is not silently rewritten');
+assert.equal(routeFixture(true,false,'owner')('/backoffice/clients/123/edit?account_required=fixed').id,'route:/customers/123/details');
+assert.equal(routeFixture(true,false,'manager')('/backoffice/clients/123/edit?account_required=fixed').editContinuation,'fixed');
+assert.equal(routeFixture(false,true)('/customers/123/details'),null,'Historical non-live behavior unchanged');
 assert.equal(canonical('/fixed/accounts/123/edit'),null);
 assert.equal(canonical('/customers/0/360'),null);
 assert.equal(canonical('/approvals/edit'),null);
