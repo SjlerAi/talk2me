@@ -99,7 +99,7 @@ async function run(){
   browser=await chromium.launch({executablePath:process.env.QA_CHROME,headless:true,args:['--disable-dev-shm-usage']});
   const js=fs.readFileSync(path.join(__dirname,'../public/js/tk2m-quick-communications.js'),'utf8');
   const css=fs.readFileSync(path.join(__dirname,'../public/css/tk2m-quick-communications.css'),'utf8');
-  async function visible(id,role,data,width){
+  async function visible(id,role,data,width,now=morning,kind='morning'){
    const context=await browser.newContext({viewport:{width,height:850}}),page=await context.newPage();const errors=[];
    page.on('pageerror',e=>errors.push(e.message));
    await context.route('**/*',async route=>{
@@ -109,7 +109,7 @@ async function run(){
     if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:data});
     if(url.pathname==='/api/tk2m/communications/brief/ack'&&route.request().method()==='POST'){
      const kind=route.request().postDataJSON().kind;
-     const result=await acknowledgeDailyBrief(db,id,kind,morning,{includeActions:true,includeTeam:role==='owner'});
+     const result=await acknowledgeDailyBrief(db,id,kind,now,{includeActions:true,includeTeam:role==='owner'});
      return route.fulfill({status:result.status,json:{ok:result.status===200}});
     }
     return route.abort();
@@ -117,7 +117,8 @@ async function run(){
    try{
     await page.goto('https://crm.tk2m.co.za/qa-action-brief');await page.locator('#tk2m-communications-brief').waitFor({state:'visible'});
     const heading=page.locator('#tk2m-brief-heading');await heading.waitFor({state:'visible'});
-    assert.equal(await heading.innerText(),'TODAY’S WORK & OUTSTANDING INSTRUCTIONS','Exact visible red reminder heading');
+    assert.equal(await heading.innerText(),kind==='morning'?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY','Exact visible red reminder heading');
+    assert.equal(await page.locator('[data-tk2m-brief-time]').innerText(),kind==='morning'?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP');
     console.log('TK2M_ACTION_BRIEF_VISIBLE_HEADING',role,await heading.innerText());
     assert.equal(await page.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(186, 28, 43)');
     const bounds=await page.locator('.tk2m-brief-card').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width+1);
@@ -128,12 +129,13 @@ async function run(){
      await page.getByText('Late-night instruction',{exact:true}).first().waitFor();assert.equal(await page.getByText('Staff accountability — select a staff member').count(),0);assert.equal(await page.getByText('Staff B private instruction',{exact:true}).count(),0);
     }
     fs.mkdirSync(path.join(process.cwd(),'qa-upgrade-browser-evidence'),{recursive:true});
-    await page.screenshot({path:path.join(process.cwd(),'qa-upgrade-browser-evidence','staff-action-brief-'+role+'-'+width+'.png'),fullPage:false});
+    await page.screenshot({path:path.join(process.cwd(),'qa-upgrade-browser-evidence','staff-action-brief-'+role+'-'+kind+'-'+width+'.png'),fullPage:false});
     await page.getByRole('button',{name:'Received — continue'}).click();await page.locator('#tk2m-communications-brief').waitFor({state:'hidden'});
     assert.deepEqual(errors,[]);
    }finally{await context.close();}
   }
   await visible(1,'owner',ownerBrief,1280);await visible(10,'staff',staffBrief,390);
+  await visible(10,'staff',await dailyBrief(db,10,afternoon,{includeActions:true}),390,afternoon,'afternoon');
   const [[unchanged]]=await db.query('SELECT status FROM staff_tasks WHERE id=1');assert.equal(unchanged.status,'unread');
   assert.equal((await loadActionBriefs(db,[10],morning)).get(10).open,13);
   console.log('TK2M_STAFF_ACTION_BRIEF_MARIADB_AND_EMAIL_ISOLATION_PASS');
