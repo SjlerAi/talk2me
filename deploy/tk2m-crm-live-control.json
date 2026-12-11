@@ -1,18 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr398-staff-priorities-20261211-01",
+  "request_id": "tk2m-hold-pr398-staff-priorities-20261211-01",
   "release_branch": "release/tk2m-pr398-staff-priorities-20261211",
   "release_sha": "cb0c72f665083be51f3dc406320c1d6338b214d6",
-  "expected_previous_sha": "6ab073a3ecd7ad587309ee19a6ea6f74e8acc0b2",
+  "expected_previous_sha": "cb0c72f665083be51f3dc406320c1d6338b214d6",
   "production_cutover": true,
-  "owner_approved": true,
-  "migration": {
-    "file": "042_staff_daily_priorities.sql",
-    "sha256": "5948ea1d18c13db017eba7850b537dfb170e0461429618b61b1934f3615edcc1",
-    "plan_sha256": "f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139",
-    "owner_approved": true
-  }
+  "owner_approved": false
 }
