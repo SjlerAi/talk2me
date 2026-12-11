@@ -98,7 +98,7 @@
 
   <div class="hero-actions">
     <button class="btn primary" type="submit"><%= continuation?'Save & Continue to Add '+(continuation==='mobile'?'Mobile Line':'Fixed Service'):'Save Customer Details' %></button>
-    <a class="btn" href="<%= basePath %>/customers/<%= client.id %>/360" data-panel-self data-tk2m-editor-cancel>Cancel</a>
+    <button type="button" class="btn" data-tk2m-editor-cancel data-return-url="<%= basePath %>/customers/<%= client.id %>/360" disabled>Cancel</button>
   </div>
 </form>
 </div>
@@ -107,14 +107,31 @@
 <script>
 (() => {
   const editForm=document.querySelector('[data-tk2m-customer-edit]');
-  const initial=editForm?new URLSearchParams(new FormData(editForm)).toString():'';
-  const hasDraft=()=>editForm&&(editForm.dataset.uncommitted==='1'||new URLSearchParams(new FormData(editForm)).toString()!==initial);
+  // Compare to the original server-rendered defaults, not a snapshot
+  // captured at script load: typing/autofill may already have changed a field.
+  // Cancel has no native navigation or submit behavior, even before JS runs.
+  const hasDraft=()=>editForm&&(editForm.dataset.uncommitted==='1'||Array.from(editForm.elements).some(field=>{
+    if(!field.name||field.disabled)return false;
+    if(field instanceof HTMLSelectElement){
+      const options=Array.from(field.options);
+      const defaults=options.filter(o=>o.defaultSelected);
+      if(field.multiple)return options.some(o=>o.selected!==o.defaultSelected);
+      return field.selectedIndex!==(defaults.length?options.indexOf(defaults[defaults.length-1]):options.findIndex(o=>!o.disabled));
+    }
+    if(field instanceof HTMLInputElement&&['checkbox','radio'].includes(field.type))return field.checked!==field.defaultChecked;
+    return (field instanceof HTMLInputElement||field instanceof HTMLTextAreaElement)&&!['button','submit','reset','hidden'].includes(field.type)&&field.value!==field.defaultValue;
+  }));
   const cancel=document.querySelector('[data-tk2m-editor-cancel]');
-  cancel?.addEventListener('click',event=>{
-    if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
-    if(hasDraft()&&!window.confirm('Discard unsaved changes to this customer?')){event.preventDefault();return;}
-    try{if(window.parent!==window&&window.parent.Talk2MeOS?.cancelCustomerDetails?.(window,cancel.href))event.preventDefault();}catch(_){}
-  });
+  if(cancel&&editForm){
+    cancel.addEventListener('click',()=>{
+      if(hasDraft()&&!window.confirm('Discard unsaved changes to this customer?'))return;
+      const target=new URL(cancel.dataset.returnUrl,location.href);
+      try{if(window.parent!==window&&window.parent.Talk2MeOS?.cancelCustomerDetails?.(window,target.href))return;}catch(_){}
+      if(window.parent!==window)target.searchParams.set('panel','1');
+      location.assign(target.href);
+    });
+    cancel.disabled=false;
+  }
   const idInput = document.querySelector('input[name="id_number"]');
   const birthdayInput = document.querySelector('input[name="birthday"]');
   if (!idInput || !birthdayInput) return;
