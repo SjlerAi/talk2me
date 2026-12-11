@@ -50,9 +50,10 @@ async function renderForm(req,res,snap,{patch={},duplicates=[],error=null,duplic
  return res.status(status).render('tk2m-customer-edit',{title:'Edit Customer Details',client,isManagement,managementExtras,delegatedAccountDetails:delegated,
   customerEditCsrf:token(req),customerEditRevision:rev,accountDetailsCsrf:delegated?token(req):'',accountDetailsRevision:delegated?rev:'',
   saved:req.query.saved==='1',converted:req.query.converted==='1',duplicates,error,duplicateSeal,continuation,dateInput,
-  staff,assignedStaffId:draftAssignment===undefined?currentAssignee(snap).id:draftAssignment,authorityScope:draftAuthorityScope,assignmentConflict:currentAssignee(snap).conflict,authoritySiblingCount:snap.authorityRows.length,canConvert:active(snap.client)&&snap.client.lifecycle_status==='prospect'});
+  originalLinked:Boolean(snap.client.account_id||numberString(snap.client.account_number)),editorRole:role(req),staff,assignedStaffId:draftAssignment===undefined?currentAssignee(snap).id:draftAssignment,authorityScope:draftAuthorityScope,assignmentConflict:currentAssignee(snap).conflict,authoritySiblingCount:snap.authorityRows.length,canConvert:active(snap.client)&&snap.client.lifecycle_status==='prospect'});
 }
 function handle(res,next,error){
+ if(['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT'].includes(error.code))return res.status(409).render('error',{title:'Customer changed',message:'Another transaction changed or locked this account. Reopen the editor. No edit was committed.'});
  if(error.code==='ACCOUNT_LINK_REVIEW_REQUIRED')return res.status(409).render('error',{title:'Account review required',message:error.message});
  if(error.expose&&[400,403,404,409].includes(error.status))return res.status(error.status).render('error',{title:'Customer details not saved',message:error.message});
  return next(error);
@@ -112,7 +113,7 @@ async function applyAssignment(conn,req,snap,body,patch){
 async function save(req,res,next){
  let conn,committed=false;
  try{
-  privatePage(res);
+  privatePage(res);if(String(req.body.panel||'')==='1')res.locals.panelMode=true;
   if(!same(req.body.customer_edit_csrf,req.session.customerEditCsrf))throw fail(403,'The edit form expired. Reopen Customer Details; nothing was changed.');
   const id=customerId(req),roleName=role(req),body=req.body;
   conn=await db.getConnection();await conn.beginTransaction();await actor(conn,req,true);
@@ -137,7 +138,7 @@ async function save(req,res,next){
   // all matching records, even if they will later acquire an official link.
   let proposed={...client,...patch};
   let duplicates=await duplicatesFor(conn,proposed);
-  let duplicateSeal=seal(token(req),[currentRev,patch,continuation,duplicates]);
+  let duplicateSeal=seal(token(req),[currentRev,patch,continuation,own(body,'assigned_staff_id')?body.assigned_staff_id:null,body.authority_scope==='account',duplicates]);
   if(duplicates.length&&!same(body.confirm_duplicate,duplicateSeal)){
    await conn.rollback();conn.release();conn=null;
    return await renderForm(req,res,snap,{patch,duplicates,duplicateSeal,error:'Review the potential duplicate before saving. Existing customer records and contracts have not changed.',delegated:requestedExtra,continuation,status:409,draftAssignment:own(body,'assigned_staff_id')?body.assigned_staff_id:undefined,draftAuthorityScope:body.authority_scope==='account'});
@@ -166,14 +167,16 @@ async function save(req,res,next){
    Object.assign(patch,authorityPatch);
    for(const sibling of snap.authorityRows){
     await writeFields(conn,sibling.id,authorityPatch);
-    await audit(conn,req,sibling.id,'customer_account_authority_updated',Object.fromEntries(Object.keys(authorityPatch).map(k=>[k,sibling[k]])),authorityPatch);
+    await audit(conn,req,sibling.id,'customer_account_authority_updated',{account_authority_status:sibling.account_authority_status,authority_verified_by:sibling.authority_verified_by},{account_authority_status:authorityPatch.account_authority_status,authority_verified_by:authorityPatch.authority_verified_by,changed_fields:Object.keys(authorityPatch)});
    }
   }
   await applyAssignment(conn,req,snap,body,patch);
   await writeFields(conn,id,patch);
   if(Object.keys(patch).length){
-   const before=Object.fromEntries(Object.keys(patch).map(k=>[k,client[k]]));
-   await audit(conn,req,id,'customer_details_updated',before,patch);
+   const protectedMetadata=['account_id','account_number','lifecycle_status','line_status','lead_status','contract_term_months','previous_upgrade_date','next_upgrade_date','upgrade_date','cancellation_date','account_authority_status','authority_verified_at','authority_verified_by'];
+   const fields=Object.keys(patch);const before=Object.fromEntries(fields.filter(k=>protectedMetadata.includes(k)).map(k=>[k,client[k]]));
+   const after=Object.fromEntries(fields.filter(k=>protectedMetadata.includes(k)).map(k=>[k,patch[k]]));
+   await audit(conn,req,id,'customer_details_updated',{...before,changed_fields:fields},{...after,changed_fields:fields});
    if(requestedExtra&&ACCOUNT.some(k=>own(patch,k)))await audit(conn,req,id,'delegated_customer_account_details_updated',{account_id:client.account_id,account_number:client.account_number,lifecycle_status:client.lifecycle_status,line_status:client.line_status},{account_id:proposed.account_id,account_number:proposed.account_number,lifecycle_status:proposed.lifecycle_status,line_status:proposed.line_status});
   }
   await conn.commit();committed=true;
@@ -184,7 +187,7 @@ async function save(req,res,next){
 async function convert(req,res,next){
  let conn,committed=false;
  try{
-  privatePage(res);if(!same(req.body.customer_edit_csrf,req.session.customerEditCsrf))throw fail(403,'The edit form expired.');
+  privatePage(res);if(String(req.body.panel||'')==='1')res.locals.panelMode=true;if(!same(req.body.customer_edit_csrf,req.session.customerEditCsrf))throw fail(403,'The edit form expired.');
   const id=customerId(req);conn=await db.getConnection();await conn.beginTransaction();await actor(conn,req,true);
   const snap=await snapshot(conn,id,role(req),true),c=snap.client;
   if(!same(req.body.customer_edit_revision,revision(req,snap)))throw fail(409,'The record changed. Reopen Customer Details.');
