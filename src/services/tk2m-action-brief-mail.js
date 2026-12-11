@@ -23,8 +23,8 @@ function render({staff,summary,team=[],slot,appUrl}){
    html.push('<tr><td style="border-bottom:1px solid #d8dee8;padding:6px">'+escapeHtml(label)+'</td>'+buckets.map(([b])=>'<td align="center" style="border-bottom:1px solid #d8dee8">'+k[b]+'</td>').join('')+'<td align="center">'+k.open+'</td></tr>');
   }
   html.push('</tbody></table>');
-  text.push('Instructions not opened: '+s.unread+' | In progress: '+s.inProgress+' | Upgrade lines ready: '+s.byKind.upgrade.ready);
-  html.push('<p>Instructions not opened: '+s.unread+' · In progress: '+s.inProgress+' · Upgrade lines ready: '+s.byKind.upgrade.ready+'</p>');
+  text.push('Instructions not opened: '+s.unread+' | In progress: '+s.inProgress+' | Upgrade lines due / overdue: '+s.byKind.upgrade.ready);
+  html.push('<p>Instructions not opened: '+s.unread+' · In progress: '+s.inProgress+' · Upgrade lines due / overdue: '+s.byKind.upgrade.ready+'</p>');
   if(s.items.length){html.push('<ul style="padding-left:18px">');
    for(const item of s.items){
     const title=item.title?safeTitle(item.title):((labels[item.kind]||'Review')+' #'+item.id);
@@ -38,7 +38,7 @@ function render({staff,summary,team=[],slot,appUrl}){
  }
  section('Your own work',summary,true);
  if(team.length){html.push('<h2 style="font-size:21px;margin-top:26px">Staff accountability</h2>');text.push('','STAFF ACCOUNTABILITY');for(const row of team)if(row.staffId!==summary.staffId)section(row.name,row,false);}
- text.push('','Open authenticated CRM: '+appUrl+'/workspace');html.push('<p style="font-size:12px;color:#475569">Open the authenticated CRM to review full instructions, customer records and outcome evidence. This email never marks work as completed.</p></main></body></html>');
+ text.push('','Open authenticated CRM: '+appUrl+'/workspace');html.push('<p style="font-size:12px;color:#475569">Open the authenticated CRM to review full instructions, customer records and outcome evidence. Open allocations may require management review. This email never marks work as completed.</p></main></body></html>');
  return {subject,text:text.join('\n'),html:html.join('')};
 }
 async function sendActionBrief(args){
