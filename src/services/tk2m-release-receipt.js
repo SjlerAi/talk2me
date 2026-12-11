@@ -132,3 +132,44 @@ function loadReport(ops,worker,now) {
   return validateReport(JSON.parse(readPrivate(path.join(ops,REPORT),16384).text),worker,now);
 }
 module.exports={OPS,REPORT,MAX_AGE_MS,readBaseline,scanJournals,makeReport,validateReport,saveReport,loadReport};
+
+// Host-side publisher only. The HTTPS route below never calls this entry point.
+// The installed poller invokes it under its existing exclusive lock, after
+// validating the exact GitHub control manifest and acknowledging natural HOLD.
+function publishFromPoller(args) {
+  const {execFileSync}=require('node:child_process');
+  const run=(bin,argv)=>execFileSync(bin,argv,{encoding:'utf8',timeout:8000,maxBuffer:16384,stdio:['ignore','pipe','ignore']}).trim();
+  const json=url=>JSON.parse(run('curl',['-fsS','--max-time','6',url]));
+  const [mode,controlCommit,request,releaseCommit,branch]=args;
+  if(mode==='invalidate' && args.length===1) {
+    saveReport(OPS,{schema:1,status:'unavailable'});
+    return;
+  }
+  try {
+    check(mode==='hold' && args.length===5 && match(SHA,controlCommit) && match(REQUEST,request) && match(SHA,releaseCommit) && branchOk(branch));
+    const home=os.homedir();
+    const control=path.join(home,'tk2m-crm-deploy-control');
+    const app=path.join(home,'repositories','talk2me-crm-stage');
+    const ref=run('git',['-C',control,'rev-parse','HEAD']);
+    check(ref===controlCommit);
+    const m=JSON.parse(run('git',['-C',control,'show',controlCommit+':deploy/tk2m-crm-live-control.json']));
+    check(m.schema===2 && m.environment==='tk2m-production' && m.production_cutover===true && m.action==='hold' && m.route==='none' &&
+      m.owner_approved===false && m.request_id===request && m.release_sha===releaseCommit && m.release_branch===branch);
+    const baseline=readBaseline(OPS);
+    const journal=scanJournals(OPS,baseline);
+    const sourceCommit=run('git',['-C',app,'rev-parse','HEAD']);
+    const release=json('https://crm.tk2m.co.za/api/release');
+    const health=json('https://crm.tk2m.co.za/api/health');
+    const remote=run('git',['-C',control,'ls-remote','https://github.com/SjlerAi/talk2me.git','refs/heads/deploy/tk2m-crm-control']).split(/\s+/)[0];
+    check(remote===controlCommit);
+    const report=makeReport({baseline,journal,hold:{controlCommit,request,releaseCommit,branch},sourceCommit,release,health,observedAt:new Date().toISOString()});
+    saveReport(OPS,report);
+  } catch (_) {
+    saveReport(OPS,{schema:1,status:'unavailable'});
+    throw new Error('release report unavailable');
+  }
+}
+if(require.main===module) {
+  try { publishFromPoller(process.argv.slice(2)); }
+  catch (_) { console.error('TK2M_RELEASE_REPORT_UNAVAILABLE'); process.exitCode=1; }
+}
