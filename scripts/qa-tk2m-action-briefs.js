@@ -108,7 +108,8 @@ async function run(){
     const url=new URL(route.request().url());
     if(url.hostname!=='crm.tk2m.co.za')return route.abort();
     if(url.pathname==='/qa-action-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:{id,role},basePath:''})+'</script><script>'+js+'</script></body></html>'});
-    if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:data});
+    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{reminder:null}});
+     if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,id,now,{includeActions:true,includeTeam:role==='owner'})});
     if(url.pathname==='/api/tk2m/communications/brief/ack'&&route.request().method()==='POST'){
      const kind=route.request().postDataJSON().kind;
      const result=await acknowledgeDailyBrief(db,id,kind,now,{includeActions:true,includeTeam:role==='owner'});
