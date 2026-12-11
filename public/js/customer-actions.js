@@ -2,7 +2,7 @@
   'use strict';
 
   const params = new URLSearchParams(location.search);
-  const panelMode = params.get('panel') === '1' && window.parent !== window;
+  const panelMode = window.parent !== window && (params.get('panel') === '1' || document.body?.classList.contains('panel-mode'));
 
   function refreshOpenCustomerWindows(customerId) {
     if (!panelMode || !customerId) return;
