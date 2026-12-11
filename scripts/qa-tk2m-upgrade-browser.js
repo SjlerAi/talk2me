@@ -35,7 +35,7 @@ async function run(){
    CREATE TABLE staff_chat_messages(id BIGINT UNSIGNED PRIMARY KEY,body TEXT,message_type VARCHAR(30),conversation_key VARCHAR(100),sender_staff_id BIGINT UNSIGNED,created_at DATETIME);
    CREATE TABLE staff_chat_reads(staff_id BIGINT UNSIGNED,conversation_key VARCHAR(100),last_read_message_id BIGINT UNSIGNED,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
    CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,client_name VARCHAR(100),birthday DATE,id_number VARCHAR(30),first_name VARCHAR(80),surname VARCHAR(80),cell_number VARCHAR(30),cell_number_normalised VARCHAR(30),account_number VARCHAR(30),package_name VARCHAR(100),handset VARCHAR(100),is_active TINYINT,lifecycle_status VARCHAR(30),line_status VARCHAR(30),last_upgrade_consultant VARCHAR(100),main_contact_name VARCHAR(100),main_contact_number VARCHAR(30),account_authority_status VARCHAR(30),email VARCHAR(120),city_town VARCHAR(100),previous_upgrade_date DATE,next_upgrade_date DATE,upgrade_date DATE,contract_term_months INT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
-   CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
+   CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED,account_number VARCHAR(30),assigned_staff_id BIGINT UNSIGNED,is_active TINYINT,assigned_by BIGINT UNSIGNED NULL,assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(client_id),KEY(account_number)) ENGINE=InnoDB;
    CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,display_name VARCHAR(100),account_number VARCHAR(30)) ENGINE=InnoDB;
    CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,customer_name VARCHAR(100),account_number VARCHAR(30),account_id BIGINT UNSIGNED,account_number_normalised VARCHAR(30),linked_mobile_account_number VARCHAR(30)) ENGINE=InnoDB;
    CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED) ENGINE=InnoDB;
@@ -58,7 +58,7 @@ async function run(){
   await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20), ADD assignment_confirmed_at DATETIME NULL, ADD assigned_by BIGINT UNSIGNED NULL; UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
   await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
-  await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
+  await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT, ADD lead_source VARCHAR(255), ADD lead_status VARCHAR(40), ADD main_contact_number_normalised VARCHAR(30), ADD authority_notes TEXT, ADD authority_verified_at DATETIME, ADD authority_verified_by BIGINT UNSIGNED");
   await db.query(read('migrations/014_staff_tasks_notifications.sql'));
   await db.query(read('migrations/020_v3_0_6_login_attendance.sql'));
   await db.query(read('migrations/037_staff_chat_read_reply_audit_20261113.sql'));
@@ -1318,7 +1318,7 @@ async function run(){
   assert.equal(await code(manager.c,base+uploadPath),200);
   console.log('TK2M_DELEGATED_MONTHLY_IMPORT_UPLOAD_BROWSER_PASS: real XLSX, staging only, duplicate protection, actual actor audit, forbidden processing/decision/finalisation, CSRF and immediate revoke');
   // Existing edit screen: only the extra verified account/status fields are granted.
-  await db.query("ALTER TABLE client_assignments ADD assigned_by BIGINT UNSIGNED NULL, ADD assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP");
+  // Assignment audit fields are available from initial synthetic fixture creation.
   await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(987,'Synthetic Account Details','QA-DETAILS','QA-DETAILS','active',20)");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,account_id,account_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES(987,'Synthetic Delegated Details','0700000987','27700000987',987,'QA-DETAILS',1,'client','active',24),(986,'Synthetic Preserved Sibling','0700000986','27700000986',987,'QA-DETAILS',1,'client','active',24),(985,'Synthetic Archived Detail','0700000985','27700000985',987,'QA-DETAILS',0,'archived','inactive',24)");
   const accountPath='/customers/account-details',detailPath='/customers/987/details';
@@ -1370,7 +1370,7 @@ async function run(){
   // Process the actual uploaded spreadsheet through the real matching engine.
   await db.query(read('sql/ONE_OFF_060_monthly_import_matching_review.sql').split('\n').filter(l=>!l.trimStart().startsWith('--')).join('\n'));
   await db.query(read('migrations/040_account_intelligence_identity_decisions.sql').split('\n').filter(l=>!l.trimStart().startsWith('--')).join('\n'));
-  await db.query("ALTER TABLE clients ADD main_contact_number_normalised VARCHAR(30)");
+  // Canonical editor authority fields are installed in the initial synthetic fixture.
   await db.query("ALTER TABLE fixed_services ADD branch_name VARCHAR(100), ADD order_number VARCHAR(80), ADD solution_id VARCHAR(80), ADD mac_address VARCHAR(80), ADD mac_address_normalised VARCHAR(80), ADD sim_number VARCHAR(80)");
   await db.query("ALTER TABLE mobile_base_current ADD account_id BIGINT UNSIGNED, ADD client_id BIGINT UNSIGNED, ADD contract_status VARCHAR(30), ADD eligible_upgrade_date DATE, ADD eligible_upgrade_flag TINYINT");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active,lifecycle_status,line_status) VALUES(976,'Synthetic import customer','0700000976','27700000976',1,'client','active')");
