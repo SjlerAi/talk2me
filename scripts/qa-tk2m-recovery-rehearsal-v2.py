@@ -245,6 +245,37 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
     empty()
     print("PASS exact restricted MariaDB backup restore, table counts, mapped DEFINER/INVOKER views and cleanup", flush=True)
 
+    # MariaDB emits these exact CHECK forms after migration 042. Restore
+    # a real synthetic table with both constraints, preserving their meaning.
+    db("""CREATE TABLE tk2m_staff_priorities (
+      priority_rank TINYINT NOT NULL, source_kind ENUM('manual','task') NOT NULL,
+      source_id BIGINT NULL,
+      CONSTRAINT ck_tk2m_priority_rank CHECK (priority_rank BETWEEN 1 AND 3),
+      CONSTRAINT ck_tk2m_priority_source CHECK ((source_kind='manual' AND source_id IS NULL) OR (source_kind<>'manual' AND source_id IS NOT NULL AND source_id>0))
+    ) ENGINE=InnoDB; INSERT INTO tk2m_staff_priorities VALUES (1,'manual',NULL),(2,'task',42);""", SOURCE)
+    priority_dump = run(["docker", "exec", "-e", "MYSQL_PWD=" + ROOT_PASSWORD, CID,
+                         "mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--events", "--triggers", SOURCE])
+    attempt(backup("priorities-checks", priority_dump), request=REQUEST + "-priorities", table_count=11)
+    empty()
+    # Admit only the two canonical expressions on their exact table. The
+    # original grammar must continue to reject unreviewed SQL expressions.
+    rank = b"CONSTRAINT `ck_tk2m_priority_rank` CHECK (`priority_rank` between 1 and 3)"
+    source_check = b"CONSTRAINT `ck_tk2m_priority_source` CHECK (`source_kind` = 'manual' and `source_id` is null or `source_kind` <> 'manual' and `source_id` is not null and `source_id` > 0)"
+    for constraint in (rank, source_check):
+        assert constraint in priority_dump
+        ddl = lambda table, body: b"CREATE TABLE `" + table + b"` (\n" + body + b"\n) ENGINE=InnoDB;"
+        module["validate_ddl"](ddl(b"tk2m_staff_priorities", constraint))
+        for table, bad in ((b"other_table", constraint),
+                           (b"tk2m_staff_priorities", constraint + b";"),
+                           (b"tk2m_staff_priorities", constraint.replace(b"3)", b"4)").replace(b"> 0", b"> 1"))):
+            try:
+                module["validate_ddl"](ddl(table, bad))
+                raise AssertionError("unexpected CHECK admitted")
+            except refusal:
+                pass
+    db("DROP TABLE tk2m_staff_priorities;", SOURCE)
+    print("PASS real MariaDB 042 priority CHECK restore and exact negative constraints", flush=True)
+
     tampered = dump.replace(b"DEFINER=\x60root\x60@\x60localhost\x60", b"DEFINER=\x60foreign\x60@\x60localhost\x60", 1)
     assert tampered != dump
     attempt(backup("wrong-definer", tampered), expected="unreviewed source view definer", request=REQUEST + "-definer")
