@@ -967,6 +967,16 @@ async function run(){
   assert.equal((await editorPost(staff,900003,editorToken(conversion),'/customers/900003/convert-to-client')).status(),302);
   assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=900003 AND lifecycle_status='client' AND lead_status='converted'"),1);
   assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id IN (900001,900002,900003,900004)"),4);
+  // Independent records concurrently propose the same new contact value.
+  // Exactly one commit is permitted before a genuine duplicate review.
+  await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active,lifecycle_status,line_status) VALUES(900005,'Synthetic concurrent A','0700900005','27700900005',1,'prospect','unknown'),(900006,'Synthetic concurrent B','0700900006','27700900006',1,'prospect','unknown')");
+  const competingA=await editorForm(owner,900005),competingB=await editorForm(manager,900006);
+  const competing=await Promise.all([editorPost(owner,900005,{...editorToken(competingA),email:'editor-race@example.invalid'}),editorPost(manager,900006,{...editorToken(competingB),email:'editor-race@example.invalid'})]);
+  assert.deepEqual(competing.map(r=>r.status()).sort(),[302,409]);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id IN (900005,900006) AND email='editor-race@example.invalid'"),1);
+  assert.match(await competing.find(r=>r.status()===409).text(),/Possible existing customer found/);
+  const [[identityLockCheck]]=await db.query("SELECT IS_FREE_LOCK(CONCAT('tk2m:edit:',LEFT(SHA2(CONCAT('[',JSON_QUOTE(DATABASE()),',',JSON_QUOTE('email'),',',JSON_QUOTE('editor-race@example.invalid'),']'),256),48))) free");
+  assert.equal(Number(identityLockCheck.free),1,'Identity lock released after success and duplicate review');
   console.log('TK2M_CANONICAL_CUSTOMER_EDITOR_TRANSACTION_PASS: role and alias guards, stale writes, date/zero preservation, exact duplicate seal, authority rollback and readback, sibling/assignment protection, continuation, conversion');
   // Actual current ownership evidence, not the latest mobile assignment.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
