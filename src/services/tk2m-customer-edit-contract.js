@@ -43,7 +43,7 @@ function patchCustomer(client,body,{role,delegated=false}){
   if(!extended&&MANAGEMENT.some(k=>own(body,k)))throw fail(403,'Management fields require Owner or Manager access.');
   const patch={};
   function put(k,v,previous=client[k]){if(changed(v,previous))patch[k]=v;}
-  function text(k,max){if(!own(body,k))return;let v=input(body,k,max);if(k==='email')v=v.toLowerCase();if(k==='client_name'&&!v)throw fail(400,'Enter a client or company name.');put(k,v||null);}
+  function text(k,max){if(!own(body,k))return;if(typeof body[k]==='string'&&body[k]===blank(client[k]))return;let v=input(body,k,max);if(k==='email')v=v.toLowerCase();if(k==='client_name'&&!v)throw fail(400,'Enter a client or company name.');put(k,v||null);}
   function enumField(k,allowed){if(!own(body,k))return;const v=input(body,k,40);if(v===blank(client[k]))return;if(!allowed.includes(v))throw fail(400,'Invalid '+k.replaceAll('_',' ')+' selection.');put(k,v||null);}
   for(const [k,max] of Object.entries(BASIC))text(k,max);
   enumField('customer_type',['','unknown','individual','business']);
