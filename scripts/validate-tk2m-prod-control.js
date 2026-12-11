@@ -25,4 +25,16 @@ assert.match(agent,/if \[\[ "\$action" != hold \]\]; then publish_receipt invali
 assert.ok(agent.indexOf(holdBlock[0])>agent.indexOf('read -r action branch sha request expected_previous'));
 assert.ok(agent.indexOf(holdBlock[0])<agent.indexOf('contract="$("$DRIVER"'));
 assert.match(agent, /last-verified-release/);
+const reporter=fs.readFileSync(path.join(root,'src/services/tk2m-release-receipt.js'));
+const pinned=require('node:crypto').createHash('sha1').update('blob '+reporter.length+'\0').update(reporter).digest('hex');
+assert.ok(agent.includes('== "'+pinned+'"'),'installed reporter must be exact candidate');
+const commitPublish='publish_receipt committed "$head" "$request" "$sha" "$branch"';
+assert.equal(agent.split(commitPublish).length-1,2);
+const observe=agent.slice(agent.indexOf('# A completed request may be observed again'),agent.indexOf('rollback_and_fail(){'));
+assert.ok(observe.indexOf('TK2M_DRIVER_V2_COMMITTED')<observe.indexOf(commitPublish));
+assert.ok(observe.indexOf('previously accepted release does not match hosted production')<observe.indexOf(commitPublish));
+const finalize=agent.slice(agent.indexOf('finalize_candidate(){'),agent.indexOf('# Record exactly which CRM Passenger worker'));
+assert.ok(finalize.indexOf('final receipt/status mismatch; reconcile without replay')<finalize.indexOf(commitPublish));
+assert.ok(finalize.indexOf('post-finalization worker proof failed')<finalize.indexOf(commitPublish));
+assert.ok(finalize.indexOf(commitPublish)<finalize.indexOf('TK2M_PRODUCTION_DEPLOY_PROVEN'));
 console.log('TK2M_PRODUCTION_POLLER_CONTRACT_PASS');
