@@ -55,14 +55,15 @@ function smtpConfigured(key='primary') {
   return emailProfileConfig(key).configured;
 }
 
-function createTransporter(key='primary') {
+function createTransporter(key='primary',timeouts=null) {
   const profile=emailProfileConfig(key);
   if (!profile.configured || !nodemailer) return null;
   return nodemailer.createTransport({
     host:profile.host,
     port:profile.port,
     secure:profile.secure,
-    auth:{user:profile.user,pass:profile.password}
+    auth:{user:profile.user,pass:profile.password},
+    ...(timeouts?{connectionTimeout:timeouts.connectionTimeout,greetingTimeout:timeouts.greetingTimeout,socketTimeout:timeouts.socketTimeout}:{})
   });
 }
 
