@@ -16,8 +16,18 @@ for(const user of [
  {id:9,role:'owner',email:'gerda@talk-online.co.za'}
 ])assert.equal(mail.allowed(user),null);
 assert.equal(inbox.ID,'info@b4s.co.za');
+// Both verified owners share one From address, but only Stephan owns this inbox.
+assert.equal(mail.identity(gerda).from,mail.identity(stephan).from);
 assert.throws(()=>inbox.guard(gerda));
-assert.doesNotThrow(()=>inbox.guard(stephan));
+assert.equal(inbox.guard(stephan).email,inbox.ID);
+assert.equal(inbox.guard(stephan).from,'tasks@tk2m.co.za');
+for(const actor of [
+ {...stephan,role:'manager'},
+ {...stephan,role:'staff'},
+ {...stephan,id:1},
+ {...stephan,email:'tasks@tk2m.co.za'},
+ {...stephan,email:'gerda@talk-online.co.za'}
+])assert.throws(()=>inbox.guard(actor));
 assert.throws(()=>inbox.uid('1 OR 1=1'));
 assert.throws(()=>inbox.uid(-1));
 assert.equal(inbox.uid('123'),123);

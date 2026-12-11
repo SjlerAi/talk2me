@@ -11,7 +11,8 @@ const CONFIG='/home/talk/crm-live/private-mail/b4s-imap.env';
 const ID='info@b4s.co.za',HOST='mail.b4s.co.za';
 function guard(actor){
  const i=mail.identity(actor);
- if(i.id!==9||i.from!==ID)throw Error('Only Stephan may access the B4S mailbox');
+ // Incoming mailbox ownership follows the verified account, never the shared outbound sender.
+ if(i.id!==9||i.email!==ID)throw Error('Only Stephan may access the B4S mailbox');
  return i;
 }
 function settings(actor){
