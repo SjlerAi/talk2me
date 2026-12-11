@@ -3,7 +3,7 @@ const crypto=require('node:crypto');
 const db=require('../config/db');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const {resolveCustomerAccountForWrite}=require('../services/customer-account-link');
-const {own,fail,dateInput,patchCustomer,numberString,ACCOUNT,AUTHORITY}=require('../services/tk2m-customer-edit-contract');
+const {own,fail,dateInput,patchCustomer,numberString,phone,ACCOUNT,AUTHORITY}=require('../services/tk2m-customer-edit-contract');
 const CAP='customers.account_details';
 const roles=new Set(['owner','manager','admin','staff']);
 const extended=role=>role==='owner'||role==='manager';
@@ -33,10 +33,19 @@ async function snapshot(conn,id,roleName,lock=false){
   // Include all same-number and account-linked evidence. A conflicting
   // account_id must not be silently treated as a verified sibling.
   if(client.account_id||numberString(client.account_number)){
-   [authorityRows]=await conn.execute("SELECT id,account_id,account_number,main_contact_name,main_contact_number,main_contact_number_normalised,account_authority_status,authority_notes,authority_verified_at,authority_verified_by FROM clients WHERE id<>:id AND ((:accountId>0 AND account_id=:accountId) OR (:number<>'' AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:number)) ORDER BY id"+(lock?' FOR UPDATE':''),{id,accountId:Number(client.account_id)||0,number:numberString(client.account_number)});
+   [authorityRows]=await conn.execute("SELECT id,account_id,account_number,main_contact_name,main_contact_number,main_contact_number_normalised,account_authority_status,authority_notes,authority_verified_at,authority_verified_by FROM clients WHERE id<>:id AND ((:accountId>0 AND account_id=:accountId) OR (:number<>'' AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:number)) ORDER BY id",{id,accountId:Number(client.account_id)||0,number:numberString(client.account_number)});
   }
  }
  return {client,assignments,authorityRows};
+}
+// Normalised legacy-number conflict detection is a read-only scan, never a
+// locking table scan. Authority writes additionally lock the actual linked
+// account's rows by account_id and verify the exact previously displayed set.
+async function lockAuthorityRows(conn,snap){
+ const c=snap.client;
+ if(!c.account_id)return;
+ const [locked]=await conn.execute("SELECT id,account_id,account_number,main_contact_name,main_contact_number,main_contact_number_normalised,account_authority_status,authority_notes,authority_verified_at,authority_verified_by FROM clients WHERE account_id=? AND id<>? ORDER BY id FOR UPDATE",[c.account_id,c.id]);
+ if(JSON.stringify(locked)!==JSON.stringify(snap.authorityRows))throw fail(409,'The account authority evidence changed. Reopen Customer Details.');
 }
 function currentAssignee(snap){
  const current=snap.assignments.filter(a=>Number(a.is_active)===1);
@@ -68,8 +77,8 @@ async function get(req,res,next){
  }catch(error){return handle(res,next,error);}
 }
 async function duplicatesFor(conn,client){
- const phone=require('../services/tk2m-customer-edit-contract').phone(client.cell_number),mail=String(client.email||'').trim().toLowerCase(),identity=String(client.id_number||'').trim(),accountId=Number(client.account_id)||0,number=numberString(client.account_number);
- const [rows]=await conn.execute("SELECT id,client_name,cell_number,email,id_number,account_number,account_id,lifecycle_status,updated_at FROM clients WHERE id<>:id AND NOT (:accountId>0 AND :number<>'' AND COALESCE(account_id,0)=:accountId AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:number) AND ((:phone IS NOT NULL AND cell_number_normalised=:phone) OR (:mail<>'' AND LOWER(email)=:mail) OR (:identity<>'' AND id_number=:identity)) ORDER BY id DESC LIMIT 10",{id:client.id,phone,mail,identity,accountId,number});
+ const phoneValue=phone(client.cell_number),mail=String(client.email||'').trim().toLowerCase(),identity=String(client.id_number||'').trim(),accountId=Number(client.account_id)||0,number=numberString(client.account_number);
+ const [rows]=await conn.execute("SELECT id,client_name,cell_number,email,id_number,account_number,account_id,lifecycle_status,updated_at FROM clients WHERE id<>:id AND NOT (:accountId>0 AND :number<>'' AND COALESCE(account_id,0)=:accountId AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:number) AND ((:phone IS NOT NULL AND cell_number_normalised=:phone) OR (:mail<>'' AND LOWER(email)=:mail) OR (:identity<>'' AND id_number=:identity)) ORDER BY id DESC LIMIT 10",{id:client.id,phone:phoneValue,mail,identity,accountId,number});
  return rows;
 }
 async function audit(conn,req,id,action,before,after){
@@ -110,13 +119,40 @@ async function applyAssignment(conn,req,snap,body,patch){
  if(readback.length!==(chosen?1:0)||(chosen&&Number(readback[0].assigned_staff_id)!==chosen))throw Error('Assignment readback failed.');
  await audit(conn,req,snap.client.id,'client_assignment_changed',{assigned_staff_id:before.id},{assigned_staff_id:chosen,scope:'client'});
 }
+// Serialize competing canonical editor requests for the same submitted
+// contact identifiers before beginning their read snapshots. Lock names
+// contain only a database-scoped digest, never contact information. This
+// protects this edit path, not independent supplier imports or other writers.
+async function acquireIdentityLocks(conn,body,held){
+ const [[database]]=await conn.query('SELECT DATABASE() db');
+ const fields=[
+  ['phone',typeof body.cell_number==='string'?phone(body.cell_number):null],
+  ['email',typeof body.email==='string'?body.email.trim().toLowerCase():null],
+  ['identity',typeof body.id_number==='string'?body.id_number.trim():null]
+ ];
+ const names=[...new Set(fields.filter(([,v])=>v).map(([k,v])=>'tk2m:edit:'+crypto.createHash('sha256').update(JSON.stringify([database.db,k,v])).digest('hex').slice(0,48)))].sort();
+ for(const name of names){
+  const [[row]]=await conn.execute('SELECT GET_LOCK(?,2) acquired',[name]);
+  if(Number(row.acquired)!==1)throw fail(409,'A matching customer edit is being processed. Reopen the form before saving.');
+  held.push(name);
+ }
+}
+async function releaseEditorConnection(conn,held){
+ try{
+  for(const name of held.reverse()){
+   const [[row]]=await conn.execute('SELECT RELEASE_LOCK(?) released',[name]);
+   if(Number(row.released)!==1)throw Error('Identity lock release could not be verified');
+  }
+  conn.release();
+ }catch(_){conn.destroy();}
+}
 async function save(req,res,next){
- let conn,committed=false;
+ let conn,committed=false,started=false;const held=[];
  try{
   privatePage(res);if(String(req.body.panel||'')==='1')res.locals.panelMode=true;
   if(!same(req.body.customer_edit_csrf,req.session.customerEditCsrf))throw fail(403,'The edit form expired. Reopen Customer Details; nothing was changed.');
   const id=customerId(req),roleName=role(req),body=req.body;
-  conn=await db.getConnection();await conn.beginTransaction();await actor(conn,req,true);
+  conn=await db.getConnection();await acquireIdentityLocks(conn,body,held);await conn.beginTransaction();started=true;await actor(conn,req,true);
   const requestedExtra=!accountRole(roleName)&&(ACCOUNT.some(k=>own(body,k))||own(body,'account_details_revision'));
   if(requestedExtra&&(!same(body.account_details_csrf,req.session.customerEditCsrf)||!await delegation.inTransaction(req,res,conn,CAP)))throw fail(403,'The account-details responsibility is not active.');
   const snap=await snapshot(conn,id,roleName,true),client=snap.client;
@@ -140,7 +176,7 @@ async function save(req,res,next){
   let duplicates=await duplicatesFor(conn,proposed);
   let duplicateSeal=seal(token(req),[currentRev,patch,continuation,own(body,'assigned_staff_id')?body.assigned_staff_id:null,body.authority_scope==='account',duplicates]);
   if(duplicates.length&&!same(body.confirm_duplicate,duplicateSeal)){
-   await conn.rollback();conn.release();conn=null;
+   await conn.rollback();started=false;await releaseEditorConnection(conn,held);conn=null;
    return await renderForm(req,res,snap,{patch,duplicates,duplicateSeal,error:'Review the potential duplicate before saving. Existing customer records and contracts have not changed.',delegated:requestedExtra,continuation,status:409,draftAssignment:own(body,'assigned_staff_id')?body.assigned_staff_id:undefined,draftAuthorityScope:body.authority_scope==='account'});
   }
   const oldAccountId=client.account_id;
@@ -153,6 +189,7 @@ async function save(req,res,next){
    if(oldAccountId&&Number(proposed.account_id)!==Number(oldAccountId))throw Error('Existing linked account changed unexpectedly.');
   }
   if(authorityChanged){
+   await lockAuthorityRows(conn,snap);
    // Explicit authority operation; only these fields may propagate. Never
    // copy identity, contract, task, ownership or history columns to siblings.
    const confirmed=proposed.account_authority_status==='confirmed';
@@ -182,7 +219,7 @@ async function save(req,res,next){
   await conn.commit();committed=true;
   if(continuation)return res.redirect(res.locals.basePath+'/customers/'+id+'/add-'+continuation+panelSuffix(res));
   return res.redirect(res.locals.basePath+'/customers/'+id+'/360?details_saved=1'+(res.locals.panelMode?'&panel=1':''));
- }catch(error){if(conn&&!committed)await conn.rollback();return handle(res,next,error);}finally{if(conn)conn.release();}
+ }catch(error){if(conn&&started&&!committed)await conn.rollback();return handle(res,next,error);}finally{if(conn)await releaseEditorConnection(conn,held);}
 }
 async function convert(req,res,next){
  let conn,committed=false;
