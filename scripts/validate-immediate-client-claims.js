@@ -201,7 +201,9 @@ async function run() {
   assert(assignmentRoute.includes("query.set('panel', '1')") && indexRoute.includes("query.set('panel','1')"));
   assert(decisionRoute.includes('applyProvisionalAccountApproval(conn'), 'Provisional account-number approval must remain wired in');
   assert(provisionalService.includes("request_type || '') !== 'assign_account_number'"));
-  assert(assignmentRoute.includes('Only an owner can reassign a client while resolving an ownership conflict.'));
+  const compatibility=assignmentRoute.slice(assignmentRoute.indexOf("router.post('/client-claims/:id/owner-decision'"));
+  assert(compatibility.includes("req.session.user.role!=='owner'")&&compatibility.includes("res.redirect(303"));
+  assert(!/UPDATE |INSERT |DELETE |resolveOwnershipConflicts\(/.test(compatibility),'Retired owner action must not mutate ownership');
   assert(approvalTemplate.includes('Assign to claimant') && approvalTemplate.includes('Keep current assignment'));
   assert(approvalTemplate.includes("item.kind==='change'&&item.canReview"));
   const approvalSource=read('src/routes/approval-centre.js');

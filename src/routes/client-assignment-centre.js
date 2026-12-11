@@ -423,7 +423,7 @@ router.post('/clients/:id/request-claim', requireAuth, async (req, res, next) =>
 // conflict decision, recipient selection, revision and confirmation controls.
 router.post('/client-claims/:id/owner-decision',requireAuth,async(req,res,next)=>{
   try{
-    if(!await delegation.has(req,res,'ownership.resolve',{log:false}))return res.sendStatus(403);
+    if(req.session.user.role!=='owner')return res.sendStatus(403);
     return res.redirect(303,res.locals.basePath+'/approvals?tab=client_claims'+panelSuffix(req,'&'));
   }catch(e){next(e);}
 });

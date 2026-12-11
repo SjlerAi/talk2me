@@ -124,29 +124,40 @@ async function run(){
     assert.equal((await invoke(decide,{id:1,user:manager,body:{decision:'reject'}})).status,403);
     assert.equal((await invoke(decide,{id:1,user:staff,body:{decision:'approve'}})).status,403);
     assert.equal(await status(1),'pending_owner');
+    const oldAction=await invoke(decide,{id:1,body:{decision:'approve',comment:'Synthetic stale form'}});
+    assert.equal(oldAction.status,303);assert.match(oldAction.redirect,/approvals\?tab=client_claims/);
+    assert.equal(await status(1),'pending_owner');assert.deepEqual(await assignments(),initial);
+    // Retain independent reject/keep-existing-ownership behaviour in the
+    // existing safe claim service, not the retired duplicate writer.
+    const safeDecision=require('../src/services/legacy-client-claim-decision').decideLegacyClaim;
     for(const [id,representation] of [[1,'object'],[2,'buffer'],[3,'text']]){
       shape=representation;
-      const result=await invoke(decide,{id,body:{decision:'reject',comment:'Keep existing assignment'}});
-      assert.equal(result.status,302);assert.equal(await status(id),'rejected');
+      const result=await safeDecision(id,'reject',{user:owner,reason:'Keep existing assignment'},db);
+      assert.equal(result.classification,'rejected');assert.equal(await status(id),'rejected');
       assert.deepEqual(await assignments(),initial);
     }
     shape='object';
-    assert.equal((await invoke(decide,{id:6,body:{decision:'approve'}})).status,409);
-    assert.equal((await invoke(decide,{id:7,body:{decision:'approve'}})).status,409);
+    await assert.rejects(()=>safeDecision(6,'approve',{user:owner},db),/stored claim details/);
+    // A non-conflict legacy approval must not overwrite a trusted assignee.
+    const nonConflict=await safeDecision(7,'approve',{user:owner},db);
+    assert.equal(nonConflict.status,'conflict');assert.deepEqual(await assignments(),initial);
     failAudit=true;
-    assert.equal((await invoke(decide,{id:4,body:{decision:'reject'}})).status,409);
+    await assert.rejects(()=>safeDecision(4,'reject',{user:owner,reason:'Synthetic audit rollback'},db),/synthetic audit failure/);
     failAudit=false;assert.equal(await status(4),'pending_owner');assert.deepEqual(await assignments(),initial);
-    // Approve an actual two-line ownership conflict, preserve unrelated account.
-    assert.equal((await invoke(decide,{id:5,body:{decision:'approve',comment:'Synthetic reassignment'}})).status,302);
-    assert.equal(await status(5),'applied');
-    assert.deepEqual(await assignments(),[[1,4],[2,4],[3,5]]);
-    assert.equal((await invoke(decide,{id:5,body:{decision:'approve'}})).status,409);
-    const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
-    assert.equal(Number(claimAudit.n),4);
-    // New management route: independent scope, all competing requests, exact task references.
     const bulk=route(ar,'post','/approvals/client-claims/resolve');
     const selection=(ids,staffId=3)=>({request_ids:ids,staff_id:staffId,reason:'Verified current account consultant',
       confirm_resolution:'yes',claim_resolution_token:token});
+    // The actual management workflow closes the complete related claim scope.
+    await fixture.execute("UPDATE data_change_requests SET status='cancelled' WHERE id IN (6,7)");
+    const firstResolution=await invoke(bulk,{user:owner,body:selection([5],4)});
+    assert.equal(firstResolution.status,200);assert.equal(firstResolution.data.result.accounts,1);
+    assert.equal(await status(5),'applied');assert.equal(await status(4),'applied');assert.equal(await status(8),'applied');
+    assert.deepEqual(await assignments(),[[1,4],[2,4],[3,5]]);
+    assert.equal((await invoke(bulk,{user:owner,body:selection([5],4)})).status,409);
+    const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
+    assert.equal(Number(claimAudit.n),1);
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='legacy_client_claim_rejected'"))[0][0].n),3);
+    // New management route: independent scope, all competing requests, exact task references.
     const addClaim=async(id,clientId,accountId,accountNumber,claimantId)=>{
       const p=JSON.stringify({ownership_conflict:true,claimant_id:claimantId,account_id:accountId,
         current_assignee_id:4,linked_line_count:clientId===1?2:1});
