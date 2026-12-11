@@ -6,6 +6,7 @@ const {spawnSync}=require('node:child_process');
 const {applyReviewedPlan}=require('./tk2m-plan-source');
 const crypto=require('node:crypto');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+const exact=process.argv.includes('--exact-chain');
 const schema='tk2m_plan_node_qa',user='tk2m_plan_node_src',password='synthetic-node-plan-fixture-only';
 const port=Number(process.env.QA_DB_PORT),CID=process.env.QA_DB_CONTAINER;
 assert.match(CID||'',/^[a-f0-9]{12,64}$/);
@@ -15,10 +16,10 @@ assert.ok(Number.isInteger(port)&&port>0&&port<65536);
 const root=mysql.createPool({host:'127.0.0.1',port,user:'root',password:process.env.QA_DB_PASSWORD,connectionLimit:1});
 const pool=mysql.createPool({host:'127.0.0.1',port,user,password,database:schema,connectionLimit:1,charset:'utf8mb4'});
 const identity={schema,user,host:'%',allowExistingScopedAll:true};
-const python="import copy,json\nimport test_tk2m_migration_plan as f\nimport tk2m_migration_plan as p\ndef check(sql, result): return {\"sql\":sql,\"sha256\":p.digest(result)}\npreserve=[\"SELECT id,role,is_active,deleted_at FROM staff_users ORDER BY id;\",\"SELECT id,label FROM fixture_customer ORDER BY id;\"]\ntable=\"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations';\"\ncolumn=\"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations' AND COLUMN_NAME='qa_revision';\"\nd1=f.document()\nd1[\"migrations\"][0][\"before\"]=[check(table,b\"0\\n\")]\nd1[\"migrations\"][0][\"after\"]=[check(table,b\"1\\n\"),check(\"SELECT COUNT(*) FROM tk2m_staff_delegations;\",b\"0\\n\")]\nd1[\"migrations\"][0][\"preserve\"]=preserve\nactual=f.ROOT / \"migrations\" / \"plan.json\"\nif actual.exists():\n committed=json.loads(actual.read_bytes())\n d1=copy.deepcopy(committed)\n d1[\"migrations\"]=d1[\"migrations\"][:1]\n preserve=d1[\"migrations\"][0][\"preserve\"]\n assert (f.ROOT / f\"migrations/{f.FIRST_ID}.sql\").read_bytes()==f.FIRST\n import hashlib\n old=f.raw(d1)\n assert hashlib.sha1((\"blob %d\\0\" % len(old)).encode()+old).hexdigest()==\"7706de41dd9c759b604b3df6cf0d4cb158e7beba\"\n candidate=p.load_plan(actual.read_bytes(),p.repository_reader(str(f.ROOT.resolve())))\n assert candidate[:1]==p.load_plan(old,f.read_file)\n assert len(candidate)==2 and candidate[-1].id==\"042_staff_daily_priorities\"\nd2=copy.deepcopy(d1)\nm=f.descriptor(f.SECOND_ID,f.SECOND,[])\nm[\"before\"]=[check(column,b\"0\\n\")]\nm[\"after\"]=[check(column,b\"1\\n\")]\nm[\"preserve\"]=preserve+[\"SELECT staff_id,capability,granted_role,starts_on,ends_on,granted_by,invalidated_at FROM tk2m_staff_delegations ORDER BY staff_id,capability;\"]\nd2[\"migrations\"].append(m)\nprint(json.dumps([p.describe_plan(p.load_plan(f.raw(d),f.read_file),p.digest(f.raw(d))) for d in [d1,d2]]))";
-const r=spawnSync('python3',['-c',python],{cwd:__dirname,encoding:'utf8',timeout:10000});
+const python="import copy,json\nimport test_tk2m_migration_plan as f\nimport tk2m_migration_plan as p\ndef check(sql, result): return {\"sql\":sql,\"sha256\":p.digest(result)}\npreserve=[\"SELECT id,role,is_active,deleted_at FROM staff_users ORDER BY id;\",\"SELECT id,label FROM fixture_customer ORDER BY id;\"]\ntable=\"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations';\"\ncolumn=\"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_staff_delegations' AND COLUMN_NAME='qa_revision';\"\nd1=f.document()\nd1[\"migrations\"][0][\"before\"]=[check(table,b\"0\\n\")]\nd1[\"migrations\"][0][\"after\"]=[check(table,b\"1\\n\"),check(\"SELECT COUNT(*) FROM tk2m_staff_delegations;\",b\"0\\n\")]\nd1[\"migrations\"][0][\"preserve\"]=preserve\nactual=f.ROOT / \"migrations\" / \"plan.json\"\nif actual.exists():\n committed=json.loads(actual.read_bytes())\n d1=copy.deepcopy(committed)\n d1[\"migrations\"]=d1[\"migrations\"][:1]\n preserve=d1[\"migrations\"][0][\"preserve\"]\n assert (f.ROOT / f\"migrations/{f.FIRST_ID}.sql\").read_bytes()==f.FIRST\n import hashlib\n old=f.raw(d1)\n assert hashlib.sha1((\"blob %d\\0\" % len(old)).encode()+old).hexdigest()==\"7706de41dd9c759b604b3df6cf0d4cb158e7beba\"\n candidate=p.load_plan(actual.read_bytes(),p.repository_reader(str(f.ROOT.resolve())))\n assert candidate[:1]==p.load_plan(old,f.read_file)\n assert len(candidate)==3 and candidate[1].id==\"042_staff_daily_priorities\" and candidate[2].id==\"043_merge_proposal_storage\"\nd2=copy.deepcopy(d1)\nm=f.descriptor(f.SECOND_ID,f.SECOND,[])\nm[\"before\"]=[check(column,b\"0\\n\")]\nm[\"after\"]=[check(column,b\"1\\n\")]\nm[\"preserve\"]=preserve+[\"SELECT staff_id,capability,granted_role,starts_on,ends_on,granted_by,invalidated_at FROM tk2m_staff_delegations ORDER BY staff_id,capability;\"]\nd2[\"migrations\"].append(m)\nif __import__(\"sys\").argv[1]==\"exact\":\n prior=copy.deepcopy(committed)\n prior[\"migrations\"]=prior[\"migrations\"][:2]\n raw=(json.dumps(prior,sort_keys=True,separators=(\",\",\":\"))+\"\\n\").encode()\n assert p.digest(raw)==\"f3ad6b7c5cf5294aa432351dc8bcaf4c411af998e1fcb3be51ff6852ef515139\"\n reader=p.repository_reader(str(f.ROOT.resolve()))\n print(json.dumps([p.describe_plan(p.load_plan(x,reader),p.digest(x)) for x in [f.raw(d1),raw,actual.read_bytes()]]))\nelse:\n print(json.dumps([p.describe_plan(p.load_plan(f.raw(d),f.read_file),p.digest(f.raw(d))) for d in [d1,d2]]))";
+const r=spawnSync('python3',['-c',python,exact?'exact':'generic'],{cwd:__dirname,encoding:'utf8',timeout:10000});
 assert.equal(r.status,0,r.stderr);
-const [first,second]=JSON.parse(r.stdout);
+const [first,second,third]=JSON.parse(r.stdout);
 const tick=String.fromCharCode(96);
 const mirror='tk2m_plan_node_recovery_qa';
 function cli(sql){
@@ -121,18 +122,41 @@ async function main(){
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
   await pool.query("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'fixture-report','staff','2026-12-10',1)");
   cli("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'fixture-report','staff','2026-12-10',1);");
-  const receipt2=rehearse(second,[],['tk2m_staff_delegations']);
+  if(exact){
+    const fixture="CREATE TABLE staff_tasks(id INT PRIMARY KEY) ENGINE=InnoDB;CREATE TABLE tk2m_upgrade_worklist_items(id INT PRIMARY KEY) ENGINE=InnoDB;CREATE TABLE staff_attention_acknowledgments(id INT PRIMARY KEY) ENGINE=InnoDB;INSERT INTO staff_tasks VALUES(1);INSERT INTO tk2m_upgrade_worklist_items VALUES(2);INSERT INTO staff_attention_acknowledgments VALUES(3);";
+    for(const statement of fixture.split(';').filter(Boolean))await pool.query(statement);
+    cli(fixture);
+  }
+  const receipt2=rehearse(second,exact?['tk2m_priority_audit','tk2m_staff_priorities']:[],exact?[]:['tk2m_staff_delegations']);
   events=[];
   await assert.rejects(applyReviewedPlan(pool,second,identity,opts(second,events,{...receipt2,beforeSchemaSha256:{tk2m_staff_delegations:'0'.repeat(64)}})),/preflight refused/);
   assert.deepEqual(events,[]);
   await applyReviewedPlan(pool,second,identity,opts(second,events,receipt2));
   assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
-  const [grant]=await pool.query('SELECT staff_id,capability,qa_revision,invalidated_at FROM tk2m_staff_delegations');
+  const [grant]=await pool.query('SELECT staff_id,capability,'+(exact?'':'qa_revision,')+'invalidated_at FROM tk2m_staff_delegations');
   assert.equal(grant.length,1);assert.equal(Number(grant[0].staff_id),2);assert.equal(grant[0].capability,'fixture-report');
-  assert.equal(grant[0].qa_revision,0);assert.equal(grant[0].invalidated_at,null);
+  if(!exact)assert.equal(grant[0].qa_revision,0);assert.equal(grant[0].invalidated_at,null);
   events=[];
   await assert.rejects(applyReviewedPlan(pool,second,identity,opts(second,events,receipt2)),/preflight refused/);
   assert.deepEqual(events,[]);
+  if(exact){
+    const fixture="INSERT INTO tk2m_staff_priorities(staff_id,planned_for,priority_rank,source_kind,title) VALUES(2,'2026-12-11',1,'manual','Synthetic priority');INSERT INTO tk2m_priority_audit(staff_id,actor_staff_id,business_day,context_kind,view_id,event_type) VALUES(2,2,'2026-12-11','my_day','00000000-0000-4000-8000-000000000001','displayed');";
+    for(const statement of fixture.split(';').filter(Boolean))await pool.query(statement);
+    cli(fixture);
+    const before=JSON.stringify(await Promise.all(['tk2m_staff_priorities','tk2m_priority_audit','staff_tasks','tk2m_upgrade_worklist_items','staff_attention_acknowledgments','clients','customer_accounts','tk2m_staff_delegations'].map(async t=>(await pool.query('SELECT * FROM '+t))[0])));
+    const tables=['tk2m_merge_case_locks','tk2m_merge_proposal_history','tk2m_merge_proposals'];
+    const receipt3=rehearse(third,tables,[]);
+    events=[];
+    const pre3=await applyReviewedPlan(pool,third,identity,{...opts(third,events,receipt3),preflightOnly:true});
+    assert.equal(pre3.status,'preflight_verified');assert.deepEqual(events,[]);
+    const applied=await applyReviewedPlan(pool,third,identity,opts(third,events,receipt3));
+    assert.equal(applied.status,'applied');assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
+    for(const t of tables){const [[row]]=await pool.query('SELECT COUNT(*) n FROM '+t);assert.equal(Number(row.n),0);}
+    const [[ledger]]=await pool.execute('SELECT COUNT(*) n FROM schema_migrations WHERE migration_name=? AND checksum=?',['043_merge_proposal_storage.sql',third.migrations.at(-1).sha256]);assert.equal(Number(ledger.n),1);
+    assert.equal(JSON.stringify(await Promise.all(['tk2m_staff_priorities','tk2m_priority_audit','staff_tasks','tk2m_upgrade_worklist_items','staff_attention_acknowledgments','clients','customer_accounts','tk2m_staff_delegations'].map(async t=>(await pool.query('SELECT * FROM '+t))[0]))),before);
+    events=[];await assert.rejects(applyReviewedPlan(pool,third,identity,opts(third,events,receipt3)),/preflight refused/);assert.deepEqual(events,[]);
+    console.log('TK2M_EXACT_043_SOURCE_APPLY_PRESERVES_042_PRIORITIES_AND_AUDIT_PASS');
+  }
   await pool.query("UPDATE staff_users SET role='manager' WHERE id=2");
   await pool.query("UPDATE staff_users SET role='staff' WHERE id=2");
   const [[row]]=await pool.query('SELECT COUNT(*) n FROM tk2m_staff_delegations WHERE invalidated_at IS NOT NULL');
@@ -141,5 +165,11 @@ async function main(){
   console.log('TK2M_REAL_CLI_REHEARSAL_TO_NODE_SCHEMA_AND_DATA_BINDING_PASS');
   console.log('TK2M_REAL_READONLY_SOURCE_PREFLIGHT_BEFORE_MIGRATION_INTENT_PASS');
   console.log('TK2M_REAL_HOST_LATIN1_DATABASE_DEFAULT_TRIGGER_CONTEXT_PASS');
+  // The second invocation uses the same explicitly admitted CI identity,
+  // not a wider production guard. These fixture objects were created above
+  // in this disposable service, and are removed only after a successful proof.
+  await pool.end();
+  await root.query("DROP USER 'tk2m_plan_node_src'@'%'");
+  for(const n of [schema,mirror,legacy])await root.query('DROP DATABASE '+tick+n+tick);
 }
-main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end();await root.end()});
+main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await pool.end().catch(()=>{});await root.end()});
