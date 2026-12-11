@@ -894,6 +894,80 @@ async function run(){
    const oldDraft=await actor.c.request.post(base+'/backoffice/clients/990',{form:{client_name:'Must not save legacy draft'},maxRedirects:0});assert.equal(oldDraft.status(),403);
   }
   assert.equal(await code(staff.c,base+'/backoffice/clients/990/edit'),403);
+  // Canonical editor: actual HTTP routes, MariaDB transactions and real forms.
+  // These independent records exist ONLY in the disposable CI database.
+  await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(900001,'Synthetic editor account','QA-EDITOR','QA-EDITOR','active',10)");
+  await db.query("INSERT INTO clients(id,account_id,account_number,client_name,cell_number,cell_number_normalised,email,is_active,lifecycle_status,line_status,previous_upgrade_date,next_upgrade_date,upgrade_date,contract_term_months,account_authority_status,monthly_invoice_amount) VALUES(900001,900001,'QA-EDITOR','Synthetic editor line A','0700900001','27700900001','editor-a@example.invalid',1,'client','active','2024-02-29','2026-02-28','2026-02-28',24,'unknown',0),(900002,900001,'QA-EDITOR','Synthetic editor line B','0700900002','27700900002','editor-b@example.invalid',1,'client','active','2024-12-31','2027-12-31','2027-12-31',36,'unknown',125),(900003,NULL,NULL,'Synthetic unlinked editor prospect','0700900003','27700900003','editor-c@example.invalid',1,'prospect','unknown',NULL,NULL,NULL,24,NULL,NULL),(900004,NULL,NULL,'Synthetic independent editor prospect','0700900004','27700900004','editor-d@example.invalid',1,'prospect','unknown',NULL,NULL,NULL,24,NULL,NULL)");
+  await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active,assigned_by) VALUES(900001,'QA-EDITOR',10,1,1),(900002,'QA-EDITOR',10,1,1),(900003,NULL,10,1,1)");
+  const editorPath=id=>'/customers/'+id+'/details';
+  const editorForm=async(actor,id,suffix='?panel=1')=>{
+   await goto(actor.p,editorPath(id)+suffix);
+   return actor.p.locator('form[action$="'+editorPath(id)+'"]').evaluate(el=>Object.fromEntries(new FormData(el)));
+  };
+  const editorToken=f=>({customer_edit_csrf:f.customer_edit_csrf,customer_edit_revision:f.customer_edit_revision,panel:'1'});
+  const editorPost=(actor,id,form,pathOverride)=>actor.c.request.post(base+(pathOverride||editorPath(id)),{form,maxRedirects:0});
+  const editorRows=async()=> (await db.query('SELECT * FROM clients WHERE id IN (900001,900002,900003,900004) ORDER BY id'))[0];
+  const initialEditorRows=await editorRows();
+  const ownEdit=await editorForm(owner,900001);
+  assert.equal(await owner.p.getByRole('button',{name:'Archive Client Line',exact:true}).count(),1);
+  assert.equal(ownEdit.monthly_invoice_amount,'0.00');
+  const mgrEdit=await editorForm(manager,900001);
+  assert.equal(await manager.p.getByRole('button',{name:'Archive Client Line',exact:true}).count(),0);
+  const staffEdit=await editorForm(staff,900001);
+  assert.equal(Object.hasOwn(staffEdit,'lead_status'),false);
+  assert.equal(Object.hasOwn(staffEdit,'account_number'),false);
+  assert.equal((await editorPost(staff,900001,{...editorToken(staffEdit),lead_status:'converted'})).status(),403);
+  assert.equal((await editorPost(manager,900001,{...editorToken(mgrEdit),lifecycle_status:'inactive'})).status(),409);
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),account_number:'QA-OTHER'})).status(),409);
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),main_contact_name:'Synthetic authorised person',main_contact_number:'0700900999',account_authority_status:'confirmed'})).status(),409,'Explicit account scope required');
+  assert.deepEqual(await editorRows(),initialEditorRows);
+  // An old or simultaneous form may not overwrite a new committed edit.
+  assert.equal((await editorPost(owner,900001,{...editorToken(ownEdit),city_town:'Synthetic edited town'},'/backoffice/clients/900001')).status(),302);
+  assert.equal((await editorPost(manager,900001,{...editorToken(mgrEdit),notes:'Stale edit'})).status(),409);
+  let current=await editorRows();
+  assert.equal(current[0].city_town,'Synthetic edited town');assert.equal(current[0].notes,initialEditorRows[0].notes);
+  assert.deepEqual(current[1],initialEditorRows[1]);
+  assert.equal(String(current[0].monthly_invoice_amount),'0.00');
+  assert.deepEqual([current[0].previous_upgrade_date,current[0].next_upgrade_date,current[0].upgrade_date],[initialEditorRows[0].previous_upgrade_date,initialEditorRows[0].next_upgrade_date,initialEditorRows[0].upgrade_date]);
+  const freshAuthority=await editorForm(owner,900001);
+  const authorityInput={...editorToken(freshAuthority),main_contact_name:'Synthetic authorised person',main_contact_number:'0700900999',account_authority_status:'confirmed',authority_scope:'account'};
+  // Force a real audit write failure after the sibling update. Everything
+  // must roll back as one MariaDB transaction, including the other line.
+  await db.query("CREATE TRIGGER qa_editor_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW BEGIN IF NEW.entity_id=900001 AND NEW.action_type='customer_details_updated' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic editor audit failure'; END IF; END");
+  try{
+   const beforeFailure=await editorRows();
+   assert.equal((await editorPost(owner,900001,authorityInput)).status(),500);
+   assert.deepEqual(await editorRows(),beforeFailure);
+  }finally{await db.query('DROP TRIGGER qa_editor_audit_failure');}
+  assert.equal((await editorPost(owner,900001,authorityInput)).status(),302);
+  current=await editorRows();
+  assert.equal(current[0].account_authority_status,'confirmed');assert.equal(current[1].account_authority_status,'confirmed');
+  assert.equal(current[1].main_contact_name,'Synthetic authorised person');
+  assert.equal(Number(current[1].authority_verified_by),1);
+  assert.deepEqual([current[1].client_name,current[1].cell_number,current[1].previous_upgrade_date,current[1].next_upgrade_date,current[1].contract_term_months],[initialEditorRows[1].client_name,initialEditorRows[1].cell_number,initialEditorRows[1].previous_upgrade_date,initialEditorRows[1].next_upgrade_date,36]);
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id IN (900001,900002) AND assigned_staff_id=10 AND is_active=1"),2);
+  // An ordinary staff member cannot forge a duplicate confirmation.
+  const duplicateDraft=await editorForm(staff,900004);
+  const duplicateInput={...editorToken(duplicateDraft),email:'editor-a@example.invalid'};
+  const collision=await editorPost(staff,900004,{...duplicateInput,confirm_duplicate:'1'});
+  assert.equal(collision.status(),409);
+  const seal=(await collision.text()).match(/name="confirm_duplicate" value="([a-f0-9]{64})"/)?.[1];assert.ok(seal);
+  assert.equal((await editorPost(staff,900004,{...duplicateInput,notes:'Changed intent',confirm_duplicate:seal})).status(),409);
+  assert.equal((await editorPost(staff,900004,{...duplicateInput,confirm_duplicate:seal})).status(),302);
+  // Existing continuation resolves the official link without replacing the
+  // prospect or its assignment; do not actually create another service here.
+  const continuation=await editorForm(manager,900003,'?account_required=mobile&panel=1');
+  assert.equal(await manager.p.getByRole('button',{name:'Save & Continue to Add Mobile Line',exact:true}).count(),1);
+  const continued=await editorPost(manager,900003,{...editorToken(continuation),account_number:'QA-EDITOR',next_service:'mobile'});
+  assert.equal(continued.status(),302);assert.equal(continued.headers().location,'/customers/900003/add-mobile?panel=1');
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=900003 AND account_id=900001 AND account_number='QA-EDITOR'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id=900003 AND assigned_staff_id=10 AND account_number='QA-EDITOR' AND is_active=1"),1);
+  const conversion=await editorForm(staff,900003);
+  assert.equal((await editorPost(staff,900003,{},'/customers/900003/convert-to-client')).status(),403);
+  assert.equal((await editorPost(staff,900003,editorToken(conversion),'/customers/900003/convert-to-client')).status(),302);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id=900003 AND lifecycle_status='client' AND lead_status='converted'"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE id IN (900001,900002,900003,900004)"),4);
+  console.log('TK2M_CANONICAL_CUSTOMER_EDITOR_TRANSACTION_PASS: role and alias guards, stale writes, date/zero preservation, exact duplicate seal, authority rollback and readback, sibling/assignment protection, continuation, conversion');
   // Actual current ownership evidence, not the latest mobile assignment.
   await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
   await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
