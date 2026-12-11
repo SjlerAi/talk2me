@@ -191,7 +191,13 @@ async function routeCase(user,query) {
   const archived=render('manager',{...row,is_active:0,prospect_archive_action:'prospect_archived'},'archived');assert.match(archived,/value="restore"/);assert.doesNotMatch(archived,/data-assignment-form>/);assert.doesNotMatch(archived,/value="archive"/);
   assert.match(html,/Example Customer/);
   assert.match(html,/Account: AC1/);
-  assert.match(html,/name="return_filters"/);
+  // Numbered accounts open the canonical ownership panel rather than an
+  // inline POST that could overwrite sibling ownership. Standalone prospects
+  // retain the existing filter-preserving assignment form.
+  assert.match(html,/assignment-centre\?view=manage&amp;q=AC1/);
+  assert.doesNotMatch(html,/data-assignment-form>/);
+  assert.match(manager,/name="return_filters"/);
+  assert.match(manager,/data-assignment-form>/);
   assert.match(html,/type="month"/);
   assert.match(html,/1234567/);
   const css=fs.readFileSync(path.join(__dirname,'../public/css/uat-customer-filters.css'),'utf8');

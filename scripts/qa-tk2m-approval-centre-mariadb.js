@@ -29,7 +29,7 @@ async function invoke(handler,{id=1,user=owner,body={},query={}}={}){
   const req={params:{id:String(id)},body,query,session:{user,claimResolutionToken:token,delegatedTaskReviewCsrf:token,assignmentManagementCsrf:token,delegatedApprovalCsrf:token},headers:{'user-agent':'synthetic-qa'},ip:'127.0.0.1',get:()=>'',xhr:true};
   const res={locals:{basePath:'',isLive:true},set(){return this;},status(n){reply.status=n;return this;},
     render(view,locals){reply.view=view;reply.locals=locals;return this;},
-    redirect(url){reply.status=302;reply.redirect=url;return this;},
+    redirect(statusOrUrl,url){reply.status=typeof statusOrUrl==='number'?statusOrUrl:302;reply.redirect=typeof statusOrUrl==='number'?url:statusOrUrl;return this;},
     sendStatus(n){reply.status=n;return this;},
     json(data){reply.data=data;return this;}};
   await handler(req,res,e=>{if(e)throw e;throw Error('Unexpected next');});
@@ -116,7 +116,7 @@ async function run(){
     assert.equal(card.actionUrl,'/client-claims/1/owner-decision');assert.equal(card.ownershipConflict,true);assert.equal(card.canReview,true);
     assert.equal(queue.locals.items.find(x=>x.id===6).canReview,false);
     const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...queue.locals,basePath:'',panelMode:false,currentUser:owner,appVersion:'synthetic-ci'});
-    assert.match(html,/action="\/approvals\/client-claims\/resolve"/);assert.match(html,/Assign selected accounts &amp; resolve conflicts/);assert.match(html,/name="request_ids\[\]" value="1"/);
+    assert.match(html,/action="\/approvals\/client-claims\/resolve"/);assert.match(html,/Assign selected accounts &amp; resolve conflicts/);assert.match(html,/name="request_ids\[\]" value="1"/);assert.match(html,/assignment-centre\?view=review/);
     const managerQueue=await invoke(get,{user:manager,query:{tab:'client_claims'}});
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canReview,false);
     assert.equal(managerQueue.locals.items.find(x=>x.id===1).canResolveOwnership,true);
@@ -124,29 +124,40 @@ async function run(){
     assert.equal((await invoke(decide,{id:1,user:manager,body:{decision:'reject'}})).status,403);
     assert.equal((await invoke(decide,{id:1,user:staff,body:{decision:'approve'}})).status,403);
     assert.equal(await status(1),'pending_owner');
+    const oldAction=await invoke(decide,{id:1,body:{decision:'approve',comment:'Synthetic stale form'}});
+    assert.equal(oldAction.status,303);assert.match(oldAction.redirect,/approvals\?tab=client_claims/);
+    assert.equal(await status(1),'pending_owner');assert.deepEqual(await assignments(),initial);
+    // Retain independent reject/keep-existing-ownership behaviour in the
+    // existing safe claim service, not the retired duplicate writer.
+    const safeDecision=require('../src/services/legacy-client-claim-decision').decideLegacyClaim;
     for(const [id,representation] of [[1,'object'],[2,'buffer'],[3,'text']]){
       shape=representation;
-      const result=await invoke(decide,{id,body:{decision:'reject',comment:'Keep existing assignment'}});
-      assert.equal(result.status,302);assert.equal(await status(id),'rejected');
+      const result=await safeDecision(id,'reject',{user:owner,reason:'Keep existing assignment'},db);
+      assert.equal(result.classification,'rejected');assert.equal(await status(id),'rejected');
       assert.deepEqual(await assignments(),initial);
     }
     shape='object';
-    assert.equal((await invoke(decide,{id:6,body:{decision:'approve'}})).status,409);
-    assert.equal((await invoke(decide,{id:7,body:{decision:'approve'}})).status,409);
+    await assert.rejects(()=>safeDecision(6,'approve',{user:owner},db),/stored claim details/);
+    // A non-conflict legacy approval must not overwrite a trusted assignee.
+    const nonConflict=await safeDecision(7,'approve',{user:owner},db);
+    assert.equal(nonConflict.status,'conflict');assert.deepEqual(await assignments(),initial);
     failAudit=true;
-    assert.equal((await invoke(decide,{id:4,body:{decision:'reject'}})).status,409);
+    await assert.rejects(()=>safeDecision(4,'reject',{user:owner,reason:'Synthetic audit rollback'},db),/synthetic audit failure/);
     failAudit=false;assert.equal(await status(4),'pending_owner');assert.deepEqual(await assignments(),initial);
-    // Approve an actual two-line ownership conflict, preserve unrelated account.
-    assert.equal((await invoke(decide,{id:5,body:{decision:'approve',comment:'Synthetic reassignment'}})).status,302);
-    assert.equal(await status(5),'applied');
-    assert.deepEqual(await assignments(),[[1,4],[2,4],[3,5]]);
-    assert.equal((await invoke(decide,{id:5,body:{decision:'approve'}})).status,409);
-    const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
-    assert.equal(Number(claimAudit.n),4);
-    // New management route: independent scope, all competing requests, exact task references.
     const bulk=route(ar,'post','/approvals/client-claims/resolve');
     const selection=(ids,staffId=3)=>({request_ids:ids,staff_id:staffId,reason:'Verified current account consultant',
       confirm_resolution:'yes',claim_resolution_token:token});
+    // The actual management workflow closes the complete related claim scope.
+    await fixture.execute("UPDATE data_change_requests SET status='cancelled' WHERE id IN (6,7)");
+    const firstResolution=await invoke(bulk,{user:owner,body:selection([5],4)});
+    assert.equal(firstResolution.status,200);assert.equal(firstResolution.data.result.accounts,1);
+    assert.equal(await status(5),'applied');assert.equal(await status(4),'applied');assert.equal(await status(8),'applied');
+    assert.deepEqual(await assignments(),[[1,4],[2,4],[3,5]]);
+    assert.equal((await invoke(bulk,{user:owner,body:selection([5],4)})).status,409);
+    const [[claimAudit]]=await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='client_claim_conflict_resolved'");
+    assert.equal(Number(claimAudit.n),1);
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='legacy_client_claim_rejected'"))[0][0].n),3);
+    // New management route: independent scope, all competing requests, exact task references.
     const addClaim=async(id,clientId,accountId,accountNumber,claimantId)=>{
       const p=JSON.stringify({ownership_conflict:true,claimant_id:claimantId,account_id:accountId,
         current_assignee_id:4,linked_line_count:clientId===1?2:1});
@@ -212,7 +223,7 @@ async function run(){
       assert.deepEqual(scoped.locals.tabs,[['client_claims','Manage Conflicts']]);
       assert.ok(scoped.locals.items.every(i=>i.canResolveOwnership&&!i.canReview));
       const html=ejs.render(sqlFile('views/approval-centre.ejs'),{...scoped.locals,basePath:'',panelMode:false,currentUser:actor,appVersion:'synthetic-ci'});
-      assert.match(html,/Manage Conflicts/);assert.doesNotMatch(html,/Staff Requests|Task Approvals/);
+      assert.match(html,/Manage Conflicts/);assert.match(html,/assignment-centre\?view=review/);assert.doesNotMatch(html,/Staff Requests|Task Approvals/);
     }
     assert.equal((await invoke(get,{user:reviewer,query:{tab:'all'}})).status,403);
     assert.equal((await invoke(decide,{id:fresh.conflictId,user:reviewer,body:{decision:'approve'}})).status,403);
@@ -495,6 +506,99 @@ async function run(){
     await setKeys(reviewer,[]);
     assert.equal((await invoke(reassign,{id:40,user:reviewer,body:{...assignmentBody,staff_id:'5',expected_owner:'3'}})).status,403);
     console.log('TK2M_DELEGATED_WHOLE_ACCOUNT_REASSIGNMENT_REAL_MARIADB_PASS');
+    // Canonical ownership register must not trust the newest mobile line.
+    await fixture.query('ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD next_upgrade_date DATE');
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,display_name) VALUES(60,'QA-EVIDENCE','QA-EVIDENCE',5,'Synthetic ownership evidence'),(61,'QA-CANONICAL','QA-CANONICAL',5,'Synthetic canonical only'),(62,'QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE',NULL,'Synthetic fixed evidence'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(60,60,'QA-EVIDENCE','Synthetic disputed line A',1,'client','active'),(61,60,'QA-EVIDENCE','Synthetic disputed line B',1,'client','active'),(62,61,'QA-CANONICAL','Synthetic canonical only',1,'client','active'),(63,62,'QA-FIXED-EVIDENCE','Synthetic linked fixed',1,'client','active'); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(60,'QA-EVIDENCE',5,1,1),(61,'QA-EVIDENCE',3,1,1); INSERT INTO fixed_accounts(id,account_number,account_number_normalised,linked_mobile_account_number,account_id,linked_client_id,assigned_staff_id,account_status) VALUES(60,'QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE','QA-FIXED-EVIDENCE',62,63,5,'active')");
+    const assignmentGet=route(cr,'get','/clients/assignment-centre');
+    const review=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-EVIDENCE'}});
+    assert.equal(review.locals.clients.length,1);const disputed=review.locals.clients[0];
+    assert.equal(disputed.ownership_disputed,true);assert.equal(disputed.assigned_staff_id,null);assert.equal(disputed.can_reallocate,false);assert.deepEqual(disputed.ownership_evidence.map(e=>e.id),[3,5]);
+    assert.equal((await invoke(assignmentGet,{user:staff,query:{view:'unassigned',q:'QA-EVIDENCE'}})).locals.clients.length,0);
+    assert.equal((await invoke(assignmentGet,{user:staff,query:{view:'review'}})).status,403);
+    for(const q of ['QA-CANONICAL','QA-FIXED-EVIDENCE']){const r=await invoke(assignmentGet,{user:owner,query:{view:'all',q}});assert.equal(r.locals.clients.length,1);assert.equal(Number(r.locals.clients[0].assigned_staff_id),5);assert.equal(r.locals.clients[0].ownership_disputed,false);}
+    const beforeEvidence=(await fixture.query('SELECT * FROM client_assignments WHERE client_id IN (60,61,62,63) ORDER BY id'))[0];
+    const conflictFromClaim=await claim(61,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db);assert.equal(conflictFromClaim.status,'conflict');
+    const fixedConflict=await claim(63,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db);assert.equal(fixedConflict.status,'conflict');
+    assert.deepEqual((await fixture.query('SELECT * FROM client_assignments WHERE client_id IN (60,61,62,63) ORDER BY id'))[0],beforeEvidence);
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=60'))[0][0].assigned_staff_id),5);
+    const visibleClaims=await invoke(get,{user:owner,query:{tab:'client_claims',q:'QA-EVIDENCE'}});assert.equal(visibleClaims.locals.items.filter(x=>x.canResolveOwnership).length,1);
+    const resolveEvidence=await invoke(bulk,{user:manager,body:selection([conflictFromClaim.conflictId],3)});assert.equal(resolveEvidence.status,200);assert.equal(resolveEvidence.data.ok,true);
+    const resolved=await invoke(assignmentGet,{user:owner,query:{view:'all',q:'QA-EVIDENCE'}});assert.equal(resolved.locals.clients.length,1);assert.equal(resolved.locals.clients[0].ownership_disputed,false);assert.equal(Number(resolved.locals.clients[0].assigned_staff_id),3);
+    assert.equal((await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-EVIDENCE'}})).locals.clients.length,0);
+    console.log('TK2M_CANONICAL_OWNERSHIP_EVIDENCE_MARIADB_PASS: canonical-only, mixed mobile ownership, fixed-only evidence, safe conflict creation, role boundary and management resolution readback');
+    // Reconcile real ownership discrepancies without inventing a pending claim.
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,display_name) VALUES(70,'QA-DIRECT','QA-DIRECT',5,'Synthetic direct conflict'),(71,'QA-FIXED-ONLY','QA-FIXED-ONLY',5,'Synthetic fixed only'),(72,'QA-AMBIGUOUS','QA-AMBIGUOUS',5,'Synthetic identity conflict'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(70,70,'QA-DIRECT','Synthetic direct A',1,'client','active'),(71,70,'QA-DIRECT','Synthetic direct B',1,'client','active'),(72,70,'QA-AMBIGUOUS','Synthetic incorrect link',1,'client','active'); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(70,'QA-DIRECT',5,1,1),(71,'QA-DIRECT',4,1,1); INSERT INTO fixed_accounts(id,account_id,account_number,account_number_normalised,linked_mobile_account_number,linked_client_id,assigned_staff_id,account_status,customer_name) VALUES(70,70,'QA-DIRECT','QA-DIRECT','QA-DIRECT',70,4,'active','Synthetic mixed fixed'),(71,71,'QA-FIXED-ONLY','QA-FIXED-ONLY',NULL,NULL,5,'active','Synthetic fixed-only'),(72,71,'QA-FIXED-ONLY','QA-FIXED-ONLY',NULL,NULL,4,'cancelled','Synthetic inactive fixed')");
+    // The incorrectly linked mobile line must prevent a broad account transfer.
+    const directGet=async(view,q,user=owner)=>(await invoke(assignmentGet,{user,query:{view,q}})).locals.clients[0];
+    const direct=route(cr,'post','/accounts/:id/ownership');
+    const body=(card,operation,staffId='3')=>({csrf:token,confirm:'1',operation,staff_id:staffId,reason:'Synthetic verified ownership decision',ownership_revision:card.ownership_revision,q:card.account_number});
+    let directCard=await directGet('review','QA-DIRECT');
+    assert.equal(directCard.can_reconcile,false);assert.equal(directCard.ownership_disputed,true);
+    assert.equal(directCard.linked_line_count,3);
+    assert.equal(directCard.ownership_revision,null);
+    assert.match((await invoke(direct,{id:70,user:manager,body:body({...directCard,ownership_revision:'a'.repeat(64)},'reconcile')})).redirect,/assignment_error=/);
+    await fixture.execute('UPDATE clients SET account_id=72 WHERE id=72');
+    directCard=await directGet('review','QA-DIRECT');assert.equal(directCard.can_reconcile,true);
+    assert.equal((await invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')})).status,403);
+    assert.equal((await invoke(direct,{id:70,user:manager,body:{...body(directCard,'reconcile'),csrf:'bad'}})).status,403);
+    assert.match((await invoke(direct,{id:70,user:manager,body:body(directCard,'transfer')})).redirect,/assignment_error=/);
+    await setKeys(reviewer,['ownership.resolve']);
+    const directOriginal=(await fixture.query('SELECT * FROM clients WHERE id IN (70,71) ORDER BY id'))[0];
+    const fixedOriginal=(await fixture.query('SELECT * FROM fixed_accounts WHERE id=70'))[0][0];
+    failAudit=true;await assert.rejects(()=>invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')}),/synthetic audit failure/);failAudit=false;
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=70'))[0][0].assigned_staff_id),5);
+    await fixture.execute("UPDATE client_assignments SET assigned_staff_id=3,updated_at=NOW() WHERE client_id=71 AND is_active=1");
+    assert.match((await invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')})).redirect,/assignment_error=/);
+    directCard=await directGet('review','QA-DIRECT');
+    assert.match((await invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')})).redirect,/reassigned=1/);
+    assert.deepEqual((await fixture.query('SELECT * FROM clients WHERE id IN (70,71) ORDER BY id'))[0],directOriginal);
+    const fixedAfter=(await fixture.query('SELECT * FROM fixed_accounts WHERE id=70'))[0][0];
+    assert.deepEqual({...fixedAfter,assigned_staff_id:fixedOriginal.assigned_staff_id,updated_at:fixedOriginal.updated_at},fixedOriginal);
+    assert.equal(Number(fixedAfter.assigned_staff_id),3);
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=70'))[0][0].assigned_staff_id),3);
+    assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM client_assignments WHERE client_id IN (70,71) AND is_active=1 ORDER BY client_id'))[0].map(r=>Number(r.assigned_staff_id)),[3,3]);
+    assert.equal((await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-DIRECT'}})).locals.clients.length,0);
+    assert.match((await invoke(direct,{id:70,user:reviewer,body:body(directCard,'reconcile')})).redirect,/assignment_error=/);
+    await setKeys(reviewer,[]);
+    const mixed=await directGet('manage','QA-DIRECT');assert.equal(mixed.linked_fixed_count,1);assert.equal(mixed.can_reallocate,true);
+    const fixedOnly=await directGet('manage','QA-FIXED-ONLY');assert.equal(fixedOnly.fixed_only,true);assert.equal(fixedOnly.linked_line_count,0);assert.equal(fixedOnly.linked_fixed_count,1);
+    await setKeys(reviewer,['customers.assign']);
+    assert.match((await invoke(direct,{id:70,user:reviewer,body:body(mixed,'transfer','5')})).redirect,/reassigned=1/);
+    assert.match((await invoke(direct,{id:71,user:reviewer,body:body(fixedOnly,'transfer','3')})).redirect,/reassigned=1/);
+    assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id IN (70,71,72) ORDER BY id'))[0].map(r=>Number(r.assigned_staff_id)),[5,3,4]);
+    assert.equal(Number((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=71'))[0][0].assigned_staff_id),3);
+    await setKeys(reviewer,[]);
+    const freshCard=await directGet('manage','QA-FIXED-ONLY');assert.equal((await invoke(direct,{id:71,user:reviewer,body:body(freshCard,'transfer','5')})).status,403);
+    assert.equal(Number((await fixture.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='account_ownership_reconciled' AND entity_id=70 AND staff_id=8"))[0][0].n),1);
+    console.log('TK2M_DIRECT_CANONICAL_OWNERSHIP_MARIADB_PASS: no-claim reconciliation, verified mixed and fixed-only transfer, atomic audit failure, stale scope, exact active records, protected roles and revocation');
+    const inherit=require('../src/services/legacy-client-claim-decision').inheritVerifiedLineAssignment;
+    await fixture.query("INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(73,70,'QA-DIRECT','Synthetic newly linked line',1,'client','active')");
+    const siblingBefore=(await fixture.query("SELECT * FROM client_assignments WHERE client_id IN (70,71) ORDER BY id"))[0];
+    assert.equal(await inherit(73,3,1,db),5);
+    assert.deepEqual((await fixture.query("SELECT * FROM client_assignments WHERE client_id IN (70,71) ORDER BY id"))[0],siblingBefore);
+    assert.equal(Number((await fixture.query("SELECT assigned_staff_id FROM client_assignments WHERE client_id=73 AND is_active=1"))[0][0].assigned_staff_id),5);
+    assert.equal(Number((await fixture.query("SELECT assigned_staff_id FROM customer_accounts WHERE id=70"))[0][0].assigned_staff_id),5);
+    const legacyOwner=route(cr,'post','/client-claims/:id/owner-decision');
+    const claimBefore=(await fixture.query('SELECT * FROM data_change_requests WHERE id=?',[fixedConflict.conflictId]))[0];
+    assert.equal((await invoke(legacyOwner,{id:fixedConflict.conflictId,user:staff,body:{decision:'approve'}})).status,403);
+    // Existing legacy endpoint must navigate to the one verified decision screen.
+    assert.match((await invoke(legacyOwner,{id:fixedConflict.conflictId,user:owner,body:{decision:'approve'}})).redirect,/approvals\?tab=client_claims/);
+    assert.deepEqual((await fixture.query('SELECT * FROM data_change_requests WHERE id=?',[fixedConflict.conflictId]))[0],claimBefore);
+    console.log('TK2M_LEGACY_OWNERSHIP_ENTRYPOINT_PROTECTION_MARIADB_PASS');
+    // Historical safe approval and immediate claiming must use identical
+    // linked identity evidence and must not mutate cancelled fixed records.
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,display_name) VALUES(74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','Synthetic legacy claim'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(74,74,'QA-LEGACY-FIXED','Synthetic legacy line',1,'client','active'); INSERT INTO fixed_accounts(id,account_id,account_number,account_number_normalised,linked_mobile_account_number,linked_client_id,assigned_staff_id,account_status,customer_name) VALUES(74,74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','QA-WRONG-LINK',74,NULL,'active','Synthetic wrong mobile link'),(75,74,'QA-LEGACY-FIXED','QA-LEGACY-FIXED','QA-LEGACY-FIXED',74,5,'cancelled','Synthetic preserved cancelled fixed')");
+    await fixture.execute("INSERT INTO data_change_requests(id,request_type,entity_type,record_id,client_id,account_number,summary,reason,proposed_data_json,required_approval_role,status,requested_by) VALUES(74001,'claim_client','clients',74,74,'QA-LEGACY-FIXED','Synthetic historical claim','Verified synthetic source','{}','manager','pending_manager',3)");
+    await assert.rejects(()=>claim(74,{claimant:{id:3,name:'Synthetic Staff'},basePath:''},db),/different mobile account number/);
+    await assert.rejects(()=>safeDecision(74001,'approve',{user:manager},db),/different mobile account number/);
+    assert.equal(await status(74001),'pending_manager');
+    assert.equal((await fixture.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=74'))[0][0].assigned_staff_id,null);
+    await fixture.execute("UPDATE fixed_accounts SET linked_mobile_account_number='QA-LEGACY-FIXED' WHERE id=74");
+    const legacyFixedResult=await safeDecision(74001,'approve',{user:manager,reason:'Verified complete historical scope'},db);
+    assert.equal(legacyFixedResult.classification,'safe_to_apply');
+    assert.equal(await status(74001),'applied');
+    assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id IN (74,75) ORDER BY id'))[0].map(x=>Number(x.assigned_staff_id)),[3,5]);
+    console.log('TK2M_HISTORICAL_CLAIM_EXACT_LINKED_SCOPE_MARIADB_PASS');
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));

@@ -54,7 +54,8 @@ async function run(){
    ALTER TABLE crm_master_customers ADD service_count INT DEFAULT 0;
   `);
   // Existing contact-audience query columns, synthetic database only.
-  await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20)');
+  await db.query('ALTER TABLE fixed_accounts ADD email VARCHAR(120), ADD contact_number VARCHAR(40), ADD account_status VARCHAR(20), ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD linked_client_id BIGINT UNSIGNED NULL');
+  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL, ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20), ADD assignment_confirmed_at DATETIME NULL, ADD assigned_by BIGINT UNSIGNED NULL; UPDATE customer_accounts SET account_number_normalised=account_number,account_status='active'");
   await db.query('ALTER TABLE fixed_services ADD package_name VARCHAR(100), ADD service_title VARCHAR(100), ADD activation_date DATE');
   // Actual assignment/details routes use these additional existing CRM fields.
   await db.query("ALTER TABLE clients ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD company_name VARCHAR(255), ADD alt_number VARCHAR(50), ADD customer_type VARCHAR(20), ADD monthly_invoice_amount DECIMAL(12,2), ADD cancellation_date DATE, ADD notes TEXT");
@@ -790,7 +791,6 @@ async function run(){
   // Regression for the exact production 500: a CRM record supplied under
   // EJS's reserved "client" render option disables the include helper.
   // Exercise full actual Customer 360 pages, not just a navigation partial.
-  await db.query("ALTER TABLE customer_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL");
   await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
   await db.query("INSERT INTO clients(id,client_name,cell_number,is_active,lifecycle_status,line_status) VALUES(990,'Synthetic Prospect','0700000990',1,'prospect','active')");
   await db.query("INSERT INTO client_assignments(client_id,assigned_staff_id,is_active) VALUES(990,10,1)");
@@ -883,6 +883,33 @@ async function run(){
    assert.equal(await actor.p.locator('.t2m-os-window').count(),1);
    await shot(actor.p,'customer-details-save-'+(actor===owner?'owner':actor===manager?'manager':'staff'));
   }
+  // Actual current ownership evidence, not the latest mobile assignment.
+  await db.query("UPDATE customer_accounts SET assigned_staff_id=20 WHERE id=1");
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  const evidenceFrame=owner.p.locator('[data-window-id="route:/clients/assignment-centre"]').frameLocator('iframe');
+  const evidenceCard=evidenceFrame.locator('.assignment-client-card').filter({hasText:'Synthetic Line 101'});
+  await evidenceCard.getByText('Conflicting ownership evidence',{exact:true}).waitFor();
+  await evidenceCard.getByText('QA Staff A — Mobile lines',{exact:true}).waitFor();
+  await evidenceCard.getByText('QA Staff B — Main account',{exact:true}).waitFor();
+  await shot(owner.p,'canonical-ownership-evidence-conflict');
+  await goto(owner.p,'/clients/assignment-centre?view=manage&q=QA-ACCOUNT');
+  await evidenceFrame.getByText('Resolve conflicting evidence before transferring.',{exact:true}).waitFor();
+  assert.equal(await evidenceFrame.locator('form[action$="/ownership"]').count(),0);
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  const evidenceResolution=evidenceFrame.locator('.assignment-client-card').filter({hasText:'Synthetic Line 101'});
+  await evidenceResolution.getByText('Resolve account ownership evidence',{exact:true}).click();
+  const evidenceForm=evidenceResolution.locator('form[action="/accounts/1/ownership"]');
+  assert.equal(await evidenceForm.locator('input[name=operation]').inputValue(),'reconcile');
+  await evidenceForm.locator('select[name=staff_id]').selectOption('10');
+  await evidenceForm.locator('input[name=reason]').fill('Synthetic browser decision');
+  await evidenceForm.locator('input[name=confirm]').check();
+  await shot(owner.p,'canonical-ownership-resolution-form');
+  // This early fixture does not mount all transaction tables; the real
+  // canonical write is exercised against the complete MariaDB fixture.
+  await db.query("UPDATE customer_accounts SET assigned_staff_id=10 WHERE id=1");
+  await goto(owner.p,'/clients/assignment-centre?view=review&q=QA-ACCOUNT');
+  await evidenceFrame.getByRole('heading',{name:'No matching accounts'}).waitFor();
+  console.log('TK2M_CANONICAL_OWNERSHIP_EVIDENCE_BROWSER_PASS');
   // Link-to-record and search-to-record identities must be identical while
   // distinct mobile lines remain distinct records.
   await goto(owner.p,'/clients/assignment-centre?view=all');
@@ -1289,8 +1316,7 @@ async function run(){
   assert.equal(await code(manager.c,base+uploadPath),200);
   console.log('TK2M_DELEGATED_MONTHLY_IMPORT_UPLOAD_BROWSER_PASS: real XLSX, staging only, duplicate protection, actual actor audit, forbidden processing/decision/finalisation, CSRF and immediate revoke');
   // Existing edit screen: only the extra verified account/status fields are granted.
-  await db.query("ALTER TABLE customer_accounts ADD account_number_normalised VARCHAR(30), ADD account_status VARCHAR(20)");
-  await db.query("ALTER TABLE client_assignments ADD assigned_by BIGINT UNSIGNED NULL");
+  await db.query("ALTER TABLE client_assignments ADD assigned_by BIGINT UNSIGNED NULL, ADD assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP");
   await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(987,'Synthetic Account Details','QA-DETAILS','QA-DETAILS','active',20)");
   await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,account_id,account_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES(987,'Synthetic Delegated Details','0700000987','27700000987',987,'QA-DETAILS',1,'client','active',24),(986,'Synthetic Preserved Sibling','0700000986','27700000986',987,'QA-DETAILS',1,'client','active',24),(985,'Synthetic Archived Detail','0700000985','27700000985',987,'QA-DETAILS',0,'archived','inactive',24)");
   const accountPath='/customers/account-details',detailPath='/customers/987/details';
@@ -1632,7 +1658,7 @@ async function run(){
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_EXISTING_PUBLICATION_BROWSER_PASS: real independently approved existing mobile and fixed updates, actor and independent decisions preserved, stale/replay/revoked denied, no new customer/account/service or general approval authority');
   // Real read-only administration/report routes and separate permissions.
-  await db.query("ALTER TABLE inquiries ADD priority VARCHAR(30) DEFAULT 'normal'; ALTER TABLE fixed_accounts ADD assigned_staff_id BIGINT UNSIGNED NULL;");
+  await db.query("ALTER TABLE inquiries ADD priority VARCHAR(30) DEFAULT 'normal';");
   await db.query("INSERT INTO inquiries(id,client_id,client_name,cell_number,query_text,action_taken,status,priority,assigned_staff_id,staff_id,follow_up_at) VALUES(1951,1963,'Synthetic operational inquiry','0700001963','Synthetic open issue','Synthetic pending work','open','high',20,20,DATE_SUB(NOW(),INTERVAL 1 DAY))");
   await db.query("UPDATE clients SET birthday=DATE_SUB(CURRENT_DATE(),INTERVAL 35 YEAR),id_number='QA-BIRTHDAY-ONE' WHERE id IN (987,986)");
   const reportCaps=['work.command_report','work.inquiries_report','reports.birthdays','fixed.report'];
@@ -1772,7 +1798,15 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM fixed_services WHERE id=1969 AND service_status='cancelled' AND cancellation_date='2026-10-01'"),1);
   assert.equal(await count("SELECT COUNT(*) n FROM audit_log WHERE staff_id=10 AND action_type IN ('delegated_fixed_account_details','delegated_fixed_service_details')"),2);
   await setFixed([]);assert.equal(await code(staff.c,base+fixedServicePath),403);assert.equal(await code(other.c,base+maintPath),403);
-  await goto(manager.p,fixedContactPath);await manager.p.locator('select[name=assigned_staff_id]').waitFor();await goto(manager.p,'/fixed/services/1968/edit');await manager.p.locator('select[name=service_status]').waitFor();
+  await goto(manager.p,fixedContactPath);
+  await manager.p.getByRole('link',{name:'Manage account ownership'}).waitFor();
+  assert.equal(await manager.p.locator('[name=assigned_staff_id]').count(),0);
+  const managerFixedForm=manager.p.locator('form[action$="/fixed/accounts/1967"]');
+  const managerFixedFields=await managerFixedForm.evaluate(f=>Object.fromEntries(new FormData(f)));
+  const managerFixedSave=await manager.c.request.post(base+'/fixed/accounts/1967',{form:{...managerFixedFields,assigned_staff_id:'10'},maxRedirects:0});
+  assert.equal(managerFixedSave.status(),302);
+  assert.equal(await count("SELECT COUNT(*) n FROM fixed_accounts WHERE id=1967 AND assigned_staff_id=20 AND account_id=987 AND linked_mobile_account_number='QA-DETAILS'"),1,'legacy contact save cannot change account ownership');
+  await goto(manager.p,'/fixed/services/1968/edit');await manager.p.locator('select[name=service_status]').waitFor();
   await staff.p.setViewportSize({width:1280,height:900});
   console.log('TK2M_DELEGATED_FIXED_MAINTENANCE_BROWSER_PASS: canonical contact and service forms, exact grants, stale and forged protected fields denied, active record only, independently scoped report, actor audit and preserved identities, links, assignment and cancelled service');
   // Independent open team inquiry coordination and resolution, no owner note or customer reassignment.
@@ -2116,6 +2150,36 @@ async function run(){
   assert.equal((await db.execute('SELECT email FROM clients WHERE id=101'))[0][0].email,'delegated-approval@example.invalid');
   await setRoutine(false);assert.equal(await code(staff.c,base+scopedUrl),403);
   console.log('TK2M_DELEGATED_APPROVAL_CENTRE_BROWSER_PASS');
+  // Actual complete canonical transaction through the Owner browser, not
+  // manual fixture mutation of the ownership fields after a button click.
+  await db.query("INSERT INTO customer_accounts(id,display_name,account_number,account_number_normalised,account_status,assigned_staff_id) VALUES(98001,'Synthetic live ownership workflow','QA-OWNERSHIP-98001','QA-OWNERSHIP-98001','active',20); INSERT INTO clients(id,account_id,client_name,account_number,cell_number,is_active,lifecycle_status,line_status,contract_term_months) VALUES(98001,98001,'Synthetic ownership A','QA-OWNERSHIP-98001','0700098001',1,'client','active',24),(98002,98001,'Synthetic ownership B','QA-OWNERSHIP-98001','0700098002',1,'client','active',36); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active,assigned_by) VALUES(98001,'QA-OWNERSHIP-98001',20,1,1),(98002,'QA-OWNERSHIP-98001',10,1,1); INSERT INTO fixed_accounts(id,customer_name,account_number,account_id,account_number_normalised,linked_mobile_account_number,linked_client_id,account_status,assigned_staff_id) VALUES(98001,'Synthetic ownership fixed','QA-OWNERSHIP-98001',98001,'QA-OWNERSHIP-98001','QA-OWNERSHIP-98001',98001,'active',20)");
+  const owUrl='/clients/assignment-centre?view=review&q=QA-OWNERSHIP-98001&panel=1';
+  assert.equal(await code(staff.c,base+owUrl),403);
+  await goto(owner.p,owUrl);
+  let ownForm=owner.p.locator('form[action="/accounts/98001/ownership"]');
+  await owner.p.getByText('Resolve account ownership evidence',{exact:true}).click();
+  await ownForm.locator('select[name=staff_id]').selectOption('20');
+  await ownForm.locator('input[name=reason]').fill('Synthetic reviewed ownership evidence');
+  await ownForm.locator('input[name=confirm]').check();
+  await shot(owner.p,'ownership-confirm-complete-mixed-account');
+  await ownForm.getByRole('button',{name:'Save ownership resolution'}).click();
+  await owner.p.getByText('Account ownership saved and verified across the linked records.',{exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id IN (98001,98002) AND assigned_staff_id=20 AND is_active=1"),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM fixed_accounts WHERE id=98001 AND assigned_staff_id=20"),1);
+  await goto(owner.p,'/clients/assignment-centre?view=manage&q=QA-OWNERSHIP-98001&panel=1');
+  await owner.p.getByText('Reassign all linked records',{exact:true}).click();
+  ownForm=owner.p.locator('form[action="/accounts/98001/ownership"]');
+  await ownForm.locator('select[name=staff_id]').selectOption('10');
+  await ownForm.locator('input[name=reason]').fill('Synthetic complete account transfer');
+  await ownForm.locator('input[name=confirm]').check();
+  await ownForm.getByRole('button',{name:'Save account assignment'}).click();
+  await owner.p.getByText('Account ownership saved and verified across the linked records.',{exact:true}).waitFor();
+  assert.equal(await count("SELECT COUNT(*) n FROM client_assignments WHERE client_id IN (98001,98002) AND assigned_staff_id=10 AND is_active=1"),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM fixed_accounts WHERE id=98001 AND assigned_staff_id=10"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM customer_accounts WHERE id=98001 AND assigned_staff_id=10"),1);
+  assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE (id=98001 AND contract_term_months=24) OR (id=98002 AND contract_term_months=36)"),2);
+  await goto(owner.p,owUrl);await owner.p.getByRole('heading',{name:'No matching accounts'}).waitFor();
+  console.log('TK2M_CANONICAL_OWNERSHIP_FULL_BROWSER_TRANSACTION_PASS');
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}

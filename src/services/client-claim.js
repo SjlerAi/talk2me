@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const ownership=require('./customer-ownership-evidence');
 
 function positiveId(value) {
   const id = Number(value);
@@ -63,16 +64,22 @@ async function loadLockedScope(conn, clientId) {
       OR (:accountId IS NOT NULL AND account_id=:accountId)
     ) ORDER BY id FOR UPDATE`, { clientId: requested.id, normalised, accountId });
 
-  let account = null;
+  let accounts=[];
   if (accountId || normalised) {
-    [[account]] = await conn.execute(`SELECT id,account_number,account_number_normalised,assigned_staff_id,
-        assigned_by,assignment_confirmed_at
+    [accounts] = await conn.execute(`SELECT id,account_number,account_number_normalised,assigned_staff_id,
+        assigned_by,assignment_confirmed_at,account_status
       FROM customer_accounts
       WHERE (:accountId IS NOT NULL AND id=:accountId)
          OR (:normalised<>'' AND account_number_normalised=:normalised)
-      ORDER BY (id=:accountId) DESC,id LIMIT 1 FOR UPDATE`, { accountId, normalised });
+      ORDER BY id FOR UPDATE`, { accountId, normalised });
   }
-  return { requested, clients, account: account || null, normalised };
+  const account=accounts.length===1?accounts[0]:null;
+  const fixedWhere=[],fixedParams=[];
+  if(account?.id||accountId){fixedWhere.push('account_id=?');fixedParams.push(account?.id||accountId);}
+  if(clients.length){fixedWhere.push('linked_client_id IN ('+placeholders(clients)+')');fixedParams.push(...clients.map(c=>c.id));}
+  if(normalised){fixedWhere.push("account_number_normalised=? OR UPPER(REPLACE(TRIM(COALESCE(linked_mobile_account_number,'')),' ',''))=?");fixedParams.push(normalised,normalised);}
+  const [fixedAccounts]=fixedWhere.length?await conn.query('SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts WHERE '+fixedWhere.join(' OR ')+' ORDER BY id FOR UPDATE',fixedParams):[[]];
+  return { requested, clients, accounts, account, fixedAccounts, normalised };
 }
 
 async function loadLockedAssignments(conn, scope) {
@@ -86,7 +93,7 @@ async function loadLockedAssignments(conn, scope) {
   const [rows] = await conn.query(`SELECT a.id,a.client_id,a.account_number,a.assigned_staff_id,a.assigned_at,
       a.updated_at,s.full_name assigned_staff_name
     FROM client_assignments a
-    JOIN staff_users s ON s.id=a.assigned_staff_id
+    LEFT JOIN staff_users s ON s.id=a.assigned_staff_id
     WHERE a.is_active=1 AND (${where})
     ORDER BY a.updated_at DESC,a.id DESC FOR UPDATE`, params);
   return rows;
@@ -111,21 +118,15 @@ async function loadLockedLegacyClaims(conn, scope) {
   return rows;
 }
 
-function activeAssignment(scope, assignments) {
-  const row = assignments[0] || null;
-  if (row) return {
-    staffId: Number(row.assigned_staff_id),
-    staffName: row.assigned_staff_name,
-    assignedAt: row.assigned_at || row.updated_at,
-    source: 'client_assignments'
-  };
-  if (scope.account?.assigned_staff_id) return {
-    staffId: Number(scope.account.assigned_staff_id),
-    staffName: null,
-    assignedAt: scope.account.assignment_confirmed_at,
-    source: 'customer_accounts'
-  };
-  return null;
+function activeAssignment(scope,assignments,evidence,claimantId){
+  if(!evidence.owners.length)return null;
+  // Even when the newest mobile line belongs to the claimant, a different
+  // canonical, mobile or fixed owner requires the real conflict workflow.
+  const chosen=evidence.owners.find(e=>e.id!==claimantId)||evidence.owners[0];
+  const row=assignments.find(a=>Number(a.assigned_staff_id)===chosen.id);
+  return {staffId:chosen.id,staffName:chosen.name,assignedAt:row?.assigned_at||row?.updated_at||scope.account?.assignment_confirmed_at||null,
+    source:row?'client_assignments':chosen.sources.includes('Main account')?'customer_accounts':'fixed_accounts',
+    conflictingStaffIds:evidence.owners.length>1?evidence.owners.map(e=>e.id):[]};
 }
 
 async function staffName(conn, staffId, lock = false) {
@@ -151,6 +152,7 @@ function conflictProposal(scope, context, current, currentName, requestedAt, ori
     current_assignee_id: Number(current.staffId),
     current_assignee_name: currentName,
     current_assignment_timestamp: current.assignedAt || null,
+    current_ownership_conflicting_staff_ids:current.conflictingStaffIds||[],
     new_dispute_reason: context.newDisputeReason || null,
     links: claimLinks(context.basePath, main.id)
   };
@@ -160,7 +162,7 @@ async function createOrReuseConflict(conn, scope, context, current, legacyClaims
   const claimantId = Number(context.claimant.id);
   const requestedAt = context.claimTimestamp || new Date().toISOString();
   const currentStaff = await staffName(conn, current.staffId);
-  const currentName = currentStaff?.full_name || current.staffName || `staff member #${current.staffId}`;
+  const currentName = current.conflictingStaffIds?.length>1?'Multiple conflicting staff assignments':currentStaff?.full_name || current.staffName || `staff member #${current.staffId}`;
   let conflict = legacyClaims.find(row => Number(row.requested_by) === claimantId) || null;
   const existingProposal = conflict ? parseJson(conflict.proposed_data_json) : {};
   let created = false;
@@ -315,14 +317,8 @@ async function applyAssignment(conn, scope, context) {
     await conn.execute(`UPDATE customer_accounts SET assigned_staff_id=:staffId,assigned_by=:staffId,
       assignment_confirmed_at=NOW() WHERE id=:accountId`, { staffId: claimantId, accountId: scope.account.id });
   }
-  if (scope.normalised) {
-    await conn.execute(`UPDATE fixed_accounts SET assigned_staff_id=:staffId,updated_at=NOW()
-      WHERE UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:normalised
-         OR UPPER(REPLACE(TRIM(COALESCE(linked_mobile_account_number,'')),' ',''))=:normalised`, {
-      staffId: claimantId,
-      normalised: scope.normalised
-    });
-  }
+  const fixedIds=scope.fixedAccounts.filter(ownership.activeFixed).map(row=>Number(row.id));
+  if(fixedIds.length)await conn.query('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id IN ('+placeholders(fixedIds)+')',[claimantId,...fixedIds]);
 }
 
 async function claimClient(clientId, options, database = db) {
@@ -338,21 +334,24 @@ async function claimClient(clientId, options, database = db) {
   };
   const conn = await database.getConnection();
   try {
+    await conn.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
     await conn.beginTransaction();
     const scope = await loadLockedScope(conn, positiveId(clientId));
     const claimant = await staffName(conn, claimantId, true);
     if (!claimant) throw new Error('The claiming staff member is no longer active.');
     context.claimant.name = claimant.full_name;
     const assignments = await loadLockedAssignments(conn, scope);
+    const evidence=ownership.inspect({clients:scope.clients,accounts:scope.accounts,assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.normalised});
+    if(evidence.issues.length)throw new Error('Account ownership cannot be changed: '+evidence.issues.join(' ')+' Ask management to review the customer linkage.');
     const legacyClaims = await loadLockedLegacyClaims(conn, scope);
-    const current = activeAssignment(scope, assignments);
+    const current = activeAssignment(scope,assignments,evidence,claimantId);
     const main = scope.clients[0];
 
     if (current && Number(current.staffId) !== claimantId) {
       // A closed management decision must not be recreated by a repeated old
       // claim while the same canonical account assignment is still current.
       // A fresh, explicit reason or a changed assignment allows a new dispute.
-      if(scope.account?.id && Number(scope.account.assigned_staff_id)===Number(current.staffId) && scope.account.assignment_confirmed_at &&
+      if(!current.conflictingStaffIds.length&&scope.account?.id && Number(scope.account.assigned_staff_id)===Number(current.staffId) && scope.account.assignment_confirmed_at &&
           !legacyClaims.some(r=>Number(r.requested_by)===claimantId)){
         const [history]=await conn.query(
           "SELECT r.id,r.status,r.proposed_data_json FROM data_change_requests r "+
@@ -392,7 +391,8 @@ async function claimClient(clientId, options, database = db) {
       result: current ? 'already_assigned_to_claimant' : 'claimed'
     };
 
-    if (!current || current.source === 'customer_accounts') await applyAssignment(conn, scope, context);
+    if(!current||scope.clients.some(c=>!assignments.some(a=>Number(a.client_id)===Number(c.id)&&Number(a.assigned_staff_id)===claimantId))||
+      (scope.account&&Number(scope.account.assigned_staff_id)!==claimantId)||scope.fixedAccounts.filter(ownership.activeFixed).some(f=>Number(f.assigned_staff_id)!==claimantId))await applyAssignment(conn,scope,context);
     await markLegacyAfterClaim(conn, legacyClaims, context, scope, resultDetails);
     await insertAudit(conn, context, {
       actionType: current ? 'client_claim_idempotent' : 'client_claim_applied',

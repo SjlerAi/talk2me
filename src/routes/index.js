@@ -14,6 +14,7 @@ const { sendTaskEmail } = require('../services/mailer');
 const { hasPermission, requirePermission, requireRole } = require('../middleware/permissions');
 const { audit } = require('../services/audit');
 const { claimClient } = require('../services/client-claim');
+const {inheritVerifiedLineAssignment}=require('../services/legacy-client-claim-decision');
 const {changeProspect,returnFilters}=require('../services/tk2m-prospect-row-actions');
 const staffDelegation=require('../middleware/tk2m-staff-delegation');
 const {renderDelegatedCommand}=require('../services/tk2m-delegated-command-report');
@@ -799,14 +800,18 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
 router.post('/backoffice/clients/:id/assign', requireAuth, requireRole('owner','manager'), async (req,res,next) => {
   try {
     const clientId=Number(req.params.id); const staffId=Number(req.body.assigned_staff_id||0)||null;
-    const [[client]]=await db.execute('SELECT id,account_number,client_name,is_active FROM clients WHERE id=:id LIMIT 1',{id:clientId});
+    const [[client]]=await db.execute('SELECT id,account_id,account_number,client_name,is_active FROM clients WHERE id=:id LIMIT 1',{id:clientId});
     if(!client) return res.status(400).render('error',{title:'Invalid assignment',message:'The selected client could not be found.'});
     if(Number(client.is_active)===0)return res.status(409).render('error',{title:'Archived record',message:'Restore an eligible prospect before changing its assignment.'});
+    if(client.account_id||String(client.account_number||'').trim()){
+      const q=new URLSearchParams({view:'manage',q:client.account_number||client.client_name||''});
+      if(String(req.body.panel||'')==='1')q.set('panel','1');
+      return res.redirect(303,res.locals.basePath+'/clients/assignment-centre?'+q.toString());
+    }
     const [[before]]=await db.execute(`SELECT a.assigned_staff_id,s.full_name assigned_staff_name FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id WHERE a.is_active=1 AND (a.client_id=:clientId OR (:accountNumber<>'' AND a.account_number=:accountNumber)) ORDER BY (a.client_id=:clientId) DESC,a.updated_at DESC LIMIT 1`,{clientId,accountNumber:client.account_number||''});
     let afterName='Unassigned';
     if(staffId){const [[staff]]=await db.execute('SELECT id,full_name FROM staff_users WHERE id=:id AND is_active=1 LIMIT 1',{id:staffId});if(!staff)return res.status(400).render('error',{title:'Invalid assignment',message:'Select a valid active staff member.'});afterName=staff.full_name;}
-    if(client.account_number)await ensureCustomerAccount(client.account_number,client.client_name);
-    await saveClientAssignment(clientId,client.account_number,staffId,req.session.user.id);
+    await saveClientAssignment(clientId,null,staffId,req.session.user.id);
     await audit(req,{actionType:'client_assignment_changed',entityType:'clients',entityId:clientId,description:`Assignment for ${client.client_name} changed from ${before?.assigned_staff_name||'Unassigned'} to ${afterName}`,before:{assigned_staff_id:before?.assigned_staff_id||null,assigned_staff_name:before?.assigned_staff_name||'Unassigned'},after:{assigned_staff_id:staffId,assigned_staff_name:afterName,scope:client.account_number?'account':'client'}});
     const back=String(req.body.return_q||'').trim();
     const returnTo=String(req.body.return_to||'');
@@ -1166,6 +1171,9 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
 });
 
 async function saveClientAssignment(clientId, accountNumber, staffId, assignedBy) {
+  // For numbered accounts, a legacy customer edit/creation may inherit verified
+  // ownership on this line, never deactivate or replace sibling assignments.
+  if(String(accountNumber||'').trim())return inheritVerifiedLineAssignment(clientId,staffId,assignedBy);
   if (!staffId) {
     await db.execute(`UPDATE client_assignments SET is_active=0,updated_at=NOW()
       WHERE is_active=1 AND (client_id=:clientId OR (:accountNumber IS NOT NULL AND :accountNumber<>'' AND account_number=:accountNumber))`,{clientId,accountNumber:accountNumber||null});
@@ -1298,7 +1306,12 @@ router.post('/backoffice/clients/:id', requireAuth, requireRole('owner','manager
       if(!old)return res.status(404).render('error',{title:'Not found',message:'Client record not found.'});
       if(Number(old.is_active)!==Number(data.is_active)||(['inactive','lost'].includes(data.lifecycle_status)&&data.lifecycle_status!==old.lifecycle_status))return res.status(409).render('error',{title:'Protected status change',message:'Use Archive prospect or Restore prospect on Customers. Contract closure remains protected.'});
     }
-    const [[beforeAssignment]]=await db.execute(`SELECT a.assigned_staff_id,s.full_name assigned_staff_name FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id WHERE a.is_active=1 AND (a.client_id=:id OR (:account<>'' AND a.account_number=:account)) ORDER BY (a.client_id=:id) DESC,a.updated_at DESC LIMIT 1`,{id,account:data.account_number||''});
+    const [[originalLink]]=await db.execute('SELECT account_id,account_number FROM clients WHERE id=:id LIMIT 1',{id});
+    if(!originalLink)return res.sendStatus(404);
+    const hadAccount=Boolean(originalLink.account_id||String(originalLink.account_number||'').trim());
+    if(hadAccount&&String(originalLink.account_number||'').replace(/\s+/g,'').toUpperCase()!==String(data.account_number||'').replace(/\s+/g,'').toUpperCase())
+      return res.status(409).render('error',{title:'Account identity review required',message:'Use the reviewed account correction workflow to change a linked official account number.'});
+    const [[beforeAssignment]]=await db.execute(`SELECT a.assigned_staff_id,s.full_name assigned_staff_name FROM client_assignments a JOIN staff_users s ON s.id=a.assigned_staff_id WHERE a.is_active=1 AND a.client_id=:id ORDER BY a.updated_at DESC LIMIT 1`,{id});
     await db.execute(`UPDATE clients SET
       account_number=:account_number,first_name=:first_name,surname=:surname,company_name=:company_name,client_name=:client_name,
       cell_number=:cell_number,cell_number_normalised=:cell_number_normalised,alt_number=:alt_number,email=:email,city_town=:city_town,id_number=:id_number,birthday=:birthday,
@@ -1308,9 +1321,10 @@ router.post('/backoffice/clients/:id', requireAuth, requireRole('owner','manager
       cancellation_date=:cancellation_date,line_status=:line_status,main_contact_name=:main_contact_name,main_contact_number=:main_contact_number,
       main_contact_number_normalised=:main_contact_number_normalised,account_authority_status=:account_authority_status,authority_notes=:authority_notes,
       notes=:notes,is_active=:is_active,updated_at=NOW() WHERE id=:id`,{...data,id});
-    const account=await ensureCustomerAccount(data.account_number,data.client_name);await db.execute('UPDATE clients SET account_id=:accountId WHERE id=:id',{accountId:account?.id||null,id});
-    await saveClientAssignment(id,data.account_number,Number(req.body.assigned_staff_id||0)||null,req.session.user.id);
-    const newStaffId=Number(req.body.assigned_staff_id||0)||null;
+    if(!hadAccount){const account=await ensureCustomerAccount(data.account_number,data.client_name);await db.execute('UPDATE clients SET account_id=:accountId WHERE id=:id',{accountId:account?.id||null,id});}
+    if(!hadAccount)await saveClientAssignment(id,data.account_number,Number(req.body.assigned_staff_id||0)||null,req.session.user.id);
+    const [[actualAssignment]]=await db.execute('SELECT assigned_staff_id FROM client_assignments WHERE client_id=:id AND is_active=1 ORDER BY id LIMIT 1',{id});
+    const newStaffId=Number(actualAssignment?.assigned_staff_id||0)||null;
     if(Number(beforeAssignment?.assigned_staff_id||0)!==Number(newStaffId||0)){
       const [[newStaff]]=newStaffId?await db.execute('SELECT full_name FROM staff_users WHERE id=:id',{id:newStaffId}):[[]];
       await audit(req,{actionType:'client_assignment_changed',entityType:'clients',entityId:id,description:`Assignment for ${data.client_name} changed from ${beforeAssignment?.assigned_staff_name||'Unassigned'} to ${newStaff?.full_name||'Unassigned'}`,before:{assigned_staff_id:beforeAssignment?.assigned_staff_id||null,assigned_staff_name:beforeAssignment?.assigned_staff_name||'Unassigned'},after:{assigned_staff_id:newStaffId,assigned_staff_name:newStaff?.full_name||'Unassigned',scope:data.account_number?'account':'client'}});

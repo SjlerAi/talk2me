@@ -274,7 +274,7 @@ router.post('/fixed/accounts/:id', requireAuth, contactAccess, async (req, res, 
       contact_number=:contact_number,contact_number_normalised=:contact_number_normalised,email=:email,
       authorised_contact_name=:authorised_contact_name,authorised_contact_number=:authorised_contact_number,
       authority_status=:authority_status,linked_mobile_account_number=:linked_mobile_account_number,
-      assigned_staff_id=:assigned_staff_id,account_status=:account_status,notes=:notes WHERE id=:id`, {
+      account_status=:account_status,notes=:notes WHERE id=:id`, {
       id, customer_name: String(b.customer_name || '').trim(), contact_name: String(b.contact_name || '').trim() || null,
       contact_number: String(b.contact_number || '').trim() || null, contact_number_normalised: phone(b.contact_number),
       email: String(b.email || '').trim().toLowerCase() || null,
@@ -282,7 +282,6 @@ router.post('/fixed/accounts/:id', requireAuth, contactAccess, async (req, res, 
       authorised_contact_number: String(b.authorised_contact_number || '').trim() || null,
       authority_status: ['unknown','confirmed','not_authorised'].includes(b.authority_status) ? b.authority_status : 'unknown',
       linked_mobile_account_number: String(b.linked_mobile_account_number || '').trim() || null,
-      assigned_staff_id: b.assigned_staff_id ? Number(b.assigned_staff_id) : null,
       account_status: ['active','inactive','cancelled','unknown'].includes(b.account_status) ? b.account_status : 'unknown',
       notes: String(b.notes || '').trim() || null
     });
