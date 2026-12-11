@@ -270,7 +270,7 @@
  function showBrief(kind,data){
    briefOpen=kind;
    const morning=kind==='morning';
-   brief.querySelector('[data-tk2m-brief-time]').textContent=morning?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP';
+   brief.querySelector('[data-tk2m-brief-time]').textContent=morning?'DAILY START-UP REVIEW':kind==='early_afternoon'?'16:30 DAILY FOLLOW-UP — REQUESTED EARLY':'16:30 DAILY FOLLOW-UP';
    brief.querySelector('#tk2m-brief-heading').textContent=morning?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY';
    brief.querySelector('[data-tk2m-brief-intro]').textContent=morning
     ?'Review work carried over, work due today and allocated upgrades, including instructions sent overnight.'
@@ -366,7 +366,8 @@
    briefPolling=true;
    try{
      const data=await api('/api/tk2m/communications/brief');
-     if(data.prompts?.morning?.pending)showBrief('morning',data);
+     if(data.prompts?.earlyAfternoon?.pending)showBrief('early_afternoon',data);
+     else if(data.prompts?.morning?.pending)showBrief('morning',data);
      else if(data.prompts?.afternoon?.pending)showBrief('afternoon',data);
    }catch(e){console.error('Talk2Me daily communications check:',e.message);}
    finally{briefPolling=false;}

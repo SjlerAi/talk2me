@@ -104,7 +104,7 @@ router.get('/api/tk2m/communications/people',requireAuth,async(req,res,next)=>{
 router.get('/api/tk2m/communications/brief',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
  res.set('Cache-Control','private, no-store');
- try{res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){next(error);}
+ try{res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeEarly:true,includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){next(error);}
 });
 router.post('/api/tk2m/communications/brief/ack',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);

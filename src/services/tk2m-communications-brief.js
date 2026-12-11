@@ -91,8 +91,9 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
    sentCarried:n(tasks.sent_carry),receivedCarried:n(tasks.received_carry)+n(messages.carryover)
  };
  const slot=clock.minutes<16*60+30?'morning':'afternoon';
+ const early=Boolean(options.includeEarly&&options.includeTeam&&await require('./tk2m-early-priority-review').pendingEarlyReview(db,staffId,now));
  let actionSummary=null,teamActionSummaries=[];
- if(options.includeActions&&!acknowledged.has(slot)){
+ if(options.includeActions&&(early||!acknowledged.has(slot))){
    const team=options.includeTeam?await operationalStaff(db):[];
    const all=await loadActionBriefs(db,[staffId,...team.map(s=>s.id)],now,{includePriorities:Boolean(options.includePriorities),includeAudit:Boolean(options.includePriorities&&options.includeTeam)});
    actionSummary=all.get(staffId);
@@ -105,6 +106,7 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
  return {
   ok:true,day:clock.day,dayId:clock.dayId,localTime:String(clock.hour).padStart(2,'0')+':'+String(clock.minute).padStart(2,'0'),
   counts,actionSummary,teamActionSummaries,prompts:{
+    earlyAfternoon:{eligible:early,pending:early},
     morning:{eligible:morningEligible,pending:morningEligible&&!acknowledged.has('morning')},
     afternoon:{eligible:afternoonEligible,pending:afternoonEligible&&!acknowledged.has('afternoon')}
   },

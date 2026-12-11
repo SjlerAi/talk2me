@@ -168,6 +168,32 @@
   const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(refresh);root.append(header);
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
   const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
+  if(cfg.user?.role==='owner'){
+   const early=el('div','tk2m-prio-planner');
+   const open=button('Request 16:30 review now','tk2m-prio-button',async()=>{
+    open.disabled=true;early.replaceChildren(open,el('p','tk2m-prio-meta','Loading eligible Owners…'));
+    try{
+     await data();const value=await request('/early-review');
+     early.replaceChildren(open,el('h3','','Request the real afternoon review early'));
+     if(!value.available){early.append(el('p','tk2m-prio-meta','The normal afternoon review is available.'));return;}
+     early.append(el('p','tk2m-prio-meta','Select the Owner accounts to receive the live red reminder. Each recipient receives their own current work. The normal 16:30 reminder is not acknowledged.'));
+     const fields=[];
+     for(const person of value.recipients){
+      const label=el('label','tk2m-prio-meta'),check=el('input');check.type='checkbox';check.value=String(person.id);check.disabled=person.status!=='not_requested';
+      label.append(check,document.createTextNode(' '+person.name+' — '+person.status.replaceAll('_',' ')));early.append(label);fields.push(check);
+     }
+     const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','status');early.append(feedback);
+     const send=button('Send selected Owner reminders','tk2m-prio-button primary',async()=>{
+      const staffIds=fields.filter(f=>f.checked&&!f.disabled).map(f=>Number(f.value));
+      if(!staffIds.length){banner(feedback,'Select at least one Owner.',true);return;}
+      send.disabled=true;
+      try{const result=await request('/early-review',{staffIds});banner(feedback,result.requested+' Owner reminder(s) requested. Delivery depends on the authenticated CRM being open.');window.Talk2MeCommunications?.refreshBrief?.();}
+      catch(error){banner(feedback,error.message,true);send.disabled=false;}
+     });early.append(send);
+    }catch(error){early.replaceChildren(open,el('p','tk2m-prio-error',error.message));}
+    finally{open.disabled=false;}
+   });early.append(open);root.append(early);
+  }
   let currentObserver=null,busy=false,first=true;
   function editing(){return Boolean(root.querySelector('form:not([hidden])'));}
   async function load(force=false){
@@ -190,7 +216,7 @@
   const list=el('div');host.append(list);
   const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
   renderSummary(summary);
-  if(kind==='afternoon'){
+  if(kind==='afternoon'||kind==='early_afternoon'){
    const planner=el('section','tk2m-prio-planner');host.append(planner);
    planner.append(el('p','tk2m-prio-meta','Loading available priorities…'));
    void data(true).then(value=>{if(!host.isConnected||root.hidden)return;renderSummary(value.summary);planForm(planner,value,{autoOpen:!value.summary.submitted,onSaved:refreshed=>{renderSummary(refreshed.summary);onSaved?.(refreshed.summary);}});}).catch(error=>{planner.replaceChildren(el('p','tk2m-prio-error',error.message));});

@@ -10,7 +10,10 @@ const normal=v=>clean(v,255).normalize('NFKC').toLowerCase();
 const sourceKinds=new Set(['task','upgrade','reminder','followup','callback','inquiry']);
 const sourceLabel={task:'Instruction',upgrade:'Upgrade worklist',reminder:'Calendar reminder',followup:'Customer follow-up',callback:'Callback',inquiry:'Inquiry follow-up'};
 const terminal=new Set(['completed','cancelled']);
-const views=new Set(['morning','afternoon','my_day']);
+const views=new Set(['morning','afternoon','my_day','early_afternoon']);
+const earlyReview=require('./tk2m-early-priority-review');
+const earlyDetail='Early 16:30 review: ';
+const isEarlyEvent=e=>e.context_kind==='afternoon'&&String(e.detail||'').startsWith(earlyDetail);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const openInquiries=new Set(['open','follow_up','waiting_customer','waiting_network','waiting_supplier']);
 const saMinutes=now=>{const p=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Johannesburg',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now).split(':');return Number(p[0])*60+Number(p[1]);};
@@ -210,23 +213,25 @@ async function retireReference(db,user,input,now=new Date()){
 }
 async function observe(db,user,input,now=new Date()){
  const event=String(input?.event||''),context=String(input?.context||''),day=dayAt(now);
+ const early=context==='early_afternoon',storedContext=early?'afternoon':context;
  if(!views.has(context)||!['displayed','item_opened','list_scrolled','dismissed'].includes(event))throw fail(400,'Invalid review observation.');
  if(event==='displayed'){
   if(context==='morning'&&saMinutes(now)>=990||context==='afternoon'&&saMinutes(now)<990)throw fail(409,'Review time changed. Refresh.');
   return tx(db,async conn=>{
    const actor=await activeActor(conn,user,{lock:true});
+   if(early&&(actor.role!=='owner'||!await earlyReview.pendingEarlyReview(conn,actor.id,now)))throw fail(409,'No requested early review is pending.');
    const [[n]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND event_type='displayed'",[actor.id,day]);
    if(Number(n.n)>=100)throw fail(429,'Daily review observation limit reached.');
    const viewId=crypto.randomUUID();
-   await appendAudit(conn,{staffId:actor.id,day,context,viewId,event});
+   await appendAudit(conn,{staffId:actor.id,day,context:storedContext,viewId,event,detail:early?earlyDetail+'displayed':null});
    return {ok:true,viewId};
   });
  }
  if(!uuid.test(String(input.viewId||'')))throw fail(400,'Review session unavailable.');
  return tx(db,async conn=>{
   const actor=await activeActor(conn,user,{lock:true}),viewId=input.viewId;
-  const [[start]]=await conn.execute("SELECT context_kind,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,day,viewId]);
-  if(!start||start.context_kind!==context)throw fail(409,'Review session expired.');
+  const [[start]]=await conn.execute("SELECT context_kind,detail,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,day,viewId]);
+  if(!start||start.context_kind!==storedContext||isEarlyEvent(start)!==early)throw fail(409,'Review session expired.');
   const [[closed]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type='dismissed' LIMIT 1",[actor.id,viewId]);
   if(closed)return {ok:true,closed:true,replayed:true,acknowledged:event==='dismissed'&&context!=='my_day'};
   let priorityId=0;
@@ -237,14 +242,16 @@ async function observe(db,user,input,now=new Date()){
   }
   const elapsed=Math.min(Number(start.elapsed)||0,Math.max(0,Math.floor(Number(input.elapsedMs)||0)));
   let detail=event==='dismissed'?(input.destination==='communications'?'Opened communications':'Dismissed review'):null;
-  if(event==='dismissed'&&context==='afternoon'){
+  if(event==='dismissed'&&(context==='afternoon'||early)){
    const [[n]]=await conn.execute('SELECT COUNT(*) n FROM tk2m_staff_priorities WHERE staff_id=? AND planned_for=?',[actor.id,shift(day,1)]);
    detail+='; next-day plan '+Number(n.n)+'/3';
   }
   const [[prior]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type=? AND priority_id=?",[actor.id,viewId,event,priorityId]);
-  if(!prior)await appendAudit(conn,{staffId:actor.id,day,context,viewId,event,priorityId,elapsed,detail});
+  if(early)detail=earlyDetail+(detail||event);
+  if(!prior)await appendAudit(conn,{staffId:actor.id,day,context:storedContext,viewId,event,priorityId,elapsed,detail});
   const acknowledged=event==='dismissed'&&context!=='my_day';
-  if(acknowledged)await conn.execute("INSERT IGNORE INTO staff_attention_acknowledgments (staff_id,source_kind,source_id,source_key,ack_method) VALUES (?,?,?,'communications-brief','reviewed')",[actor.id,context,Number(day.replace(/-/g,''))]);
+  if(acknowledged&&early)await earlyReview.dismissEarlyReview(conn,actor.id,now);
+  if(acknowledged&&!early)await conn.execute("INSERT IGNORE INTO staff_attention_acknowledgments (staff_id,source_kind,source_id,source_key,ack_method) VALUES (?,?,?,'communications-brief','reviewed')",[actor.id,context,Number(day.replace(/-/g,''))]);
   return {ok:true,acknowledged,replayed:Boolean(prior)};
  });
 }
@@ -273,10 +280,10 @@ async function ownerAuditReport(db,user,filter,people){
   const day=shift(last,-offset),plannedFor=shift(day,1),own=priorities.filter(p=>p.staffId===Number(person.id)&&p.plannedFor===plannedFor);
   const observed=events.filter(e=>Number(e.staff_id)===Number(person.id)&&e.business_day===day);
   const summarize=context=>{
-   const list=observed.filter(e=>e.context_kind===context),dismissals=list.filter(e=>e.event_type==='dismissed');
+   const list=observed.filter(e=>context==='early_afternoon'?isEarlyEvent(e):e.context_kind===context&&!isEarlyEvent(e)),dismissals=list.filter(e=>e.event_type==='dismissed');
    return {displayed:list.filter(e=>e.event_type==='displayed').length,opened:list.filter(e=>e.event_type==='item_opened').length,scrolled:list.filter(e=>e.event_type==='list_scrolled').length,dismissed:dismissals.length,last:dismissals.at(-1)||null};
   };
-  rows.push({staffId:Number(person.id),name:person.full_name,day,plannedFor,planned:own.length,open:own.filter(p=>!terminal.has(p.status)).length,completed:own.filter(p=>p.status==='completed').length,cancelled:own.filter(p=>p.status==='cancelled').length,morning:summarize('morning'),afternoon:summarize('afternoon'),myDay:summarize('my_day')});
+  rows.push({staffId:Number(person.id),name:person.full_name,day,plannedFor,planned:own.length,open:own.filter(p=>!terminal.has(p.status)).length,completed:own.filter(p=>p.status==='completed').length,cancelled:own.filter(p=>p.status==='cancelled').length,morning:summarize('morning'),afternoon:summarize('afternoon'),earlyAfternoon:summarize('early_afternoon'),myDay:summarize('my_day')});
  }
  return {rows,events:filter.staffId?events:[],priorities:filter.staffId?priorities.filter(p=>p.plannedFor>=first&&p.plannedFor<=shift(last,1)):[]};
 }
