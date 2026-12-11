@@ -9,8 +9,8 @@ const MANAGEMENT=['lead_source','lead_status','main_contact_name','main_contact_
 const AUTHORITY=['main_contact_name','main_contact_number','account_authority_status','authority_notes'];
 function dateInput(value){
   if(value==null||value==='')return '';
-  if(value instanceof Date&&!Number.isNaN(value.getTime()))return [value.getFullYear(),String(value.getMonth()+1).padStart(2,'0'),String(value.getDate()).padStart(2,'0')].join('-');
-  return /^\d{4}-\d{2}-\d{2}(?:$|[ T])/.test(String(value))?String(value).slice(0,10):'';
+  const v=value instanceof Date&&!Number.isNaN(value.getTime())?[value.getFullYear(),String(value.getMonth()+1).padStart(2,'0'),String(value.getDate()).padStart(2,'0')].join('-'):/^\d{4}-\d{2}-\d{2}(?:$|[ T])/.test(String(value))?String(value).slice(0,10):'';
+  return validDate(v)?v:'';
 }
 function validDate(v){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(v)||Number(v.slice(0,4))<1000)return false;
@@ -54,6 +54,16 @@ function patchCustomer(client,body,{role,delegated=false}){
     if(v&&!validDate(v))throw fail(400,'Enter a valid '+k.replaceAll('_',' ')+'.');
     if(k==='previous_upgrade_date'&&!v&&previous)throw fail(409,'Preserve historical upgrade dates. Use the reviewed upgrade correction workflow.');
     put(k,v||null,previous);
+  }
+  // Retain an existing manually verified birthday. Derive only when the ID
+  // is explicitly changed and there is no recorded or entered birthday.
+  if(own(patch,'id_number')&&patch.id_number&&!dateInput(client.birthday)&&!patch.birthday&&!body.birthday){
+    const digits=patch.id_number.replace(/\D/g,'');
+    if(/^\d{13}$/.test(digits)){
+      const yy=Number(digits.slice(0,2)),now=new Date().getUTCFullYear();
+      const candidate=String(yy>now%100?1900+yy:2000+yy)+'-'+digits.slice(2,4)+'-'+digits.slice(4,6);
+      if(validDate(candidate))patch.birthday=candidate;
+    }
   }
   if(own(body,'monthly_invoice_amount')){
     const v=input(body,'monthly_invoice_amount',20),previous=client.monthly_invoice_amount;
