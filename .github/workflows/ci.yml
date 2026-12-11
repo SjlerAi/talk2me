@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - name: Validate owner-only release receipt reporting and fail-closed evidence
+        run: node --test scripts/qa-tk2m-release-receipt.js
       - name: Verify actual Approval Centre browser asset and decision refresh
         run: node --check public/js/approval-centre.js && node --test scripts/validate-approval-centre-browser.js
       - name: Validate Account Intelligence statement parsing and privacy controls
