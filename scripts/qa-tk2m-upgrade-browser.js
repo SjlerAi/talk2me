@@ -148,6 +148,15 @@ async function run(){
   for(const [url,customerSection] of [['/backoffice/clients','records'],['/master-register','register']]){
    app.get(url,require('../src/middleware/auth').requireAuth,(req,res)=>{
     if(customerSection==='register' && req.session.user.role!=='owner')return res.sendStatus(403);
+    // Actual Customers form, exclusively for the synthetic unavailable-assignment baseline case.
+    if(customerSection==='records'&&req.query.qa_assignment_baseline==='1'){
+     const role=req.session.user.role;
+     if(!['owner','manager'].includes(role))return res.sendStatus(403);
+     const now=new Date('2026-12-12T12:00:00Z'),filters=require('../src/services/uat-customer-filters').normaliseFilters({},now);
+     const attention=require('../src/services/uat-customer-attention').parseAttention({},now);
+     const queryStringFor=extra=>{const q={view:'prospects',scope:'mine',...extra};return new URLSearchParams(Object.entries(q).filter(([,v])=>v!=null).map(([k,v])=>[k,String(v)])).toString();};
+     return res.render('clients-admin',{title:'Customers',q:'',view:'prospects',saved:false,clients:[{id:901,client_name:'Synthetic unavailable assignment',account_number:null,account_id:null,lifecycle_status:'prospect',lead_status:'new',is_active:1,assigned_staff_id:99,assigned_staff_name:'QA Former Staff',archiveProtection:''}],staff:[{id:10,full_name:'QA Staff A'},{id:20,full_name:'QA Staff B'}],counts:{active_count:1,prospect_count:1,incomplete_count:0,unassigned_count:0,archived_count:0},staffVisibilityScope:'mine',staffVisibilitySelectedId:null,staffVisibilityManagement:true,filters,attention,total:1,page:1,pageCount:1,pageSize:50,firstRecord:1,lastRecord:1,queryStringFor});
+    }
     res.render('partials/tk2m-customer-navigation',{title:'Customer navigation QA',customerSection});
    });
   }
@@ -543,6 +552,33 @@ async function run(){
    await listNav.locator('[aria-current="page"]').waitFor();
    assert.equal(await listWindowCount(),1,'Customers filters must reuse the canonical list window');
    if(actor!==staff){
+    await addListLink('/backoffice/clients?view=prospects&scope=mine&qa_assignment_baseline=1');
+    await listFrame.locator('#qa-customer-view-link').click();
+    await waitList({view:'prospects',scope:'mine',qa_assignment_baseline:'1'});
+    const currentAssignment=listFrame.locator('[data-assignment-form] select[name="assigned_staff_id"]');
+    const saveAssignment=listFrame.locator('[data-assignment-form] .assignment-save-button');
+    await currentAssignment.waitFor();
+    assert.equal(await currentAssignment.inputValue(),'99');
+    assert.equal(await currentAssignment.getAttribute('data-original-value'),'99');
+    assert.match(await currentAssignment.locator('option:checked').textContent(),/unavailable \(current assignment\)/);
+    assert.equal(await saveAssignment.isEnabled(),false,'Unavailable current assignment is not a new draft');
+    const archiveTab=listFrame.locator('.client-tabs').getByRole('link',{name:/^Archived/});
+    await currentAssignment.selectOption('10');
+    assert.equal(await saveAssignment.isEnabled(),true);
+    let unavailableDraftPrompt='';
+    actor.p.once('dialog',async d=>{unavailableDraftPrompt=d.message();await d.dismiss();});
+    await archiveTab.click();
+    assert.match(unavailableDraftPrompt,/discard unsubmitted assignment or archive changes/);
+    assert.equal(await currentAssignment.inputValue(),'10');
+    await currentAssignment.selectOption('99');
+    assert.equal(await saveAssignment.isEnabled(),false);
+    await archiveTab.click();
+    await waitList({view:'archived',scope:'mine'});
+    assert.equal(await listWindowCount(),1,'Clean unavailable assignment must navigate without a discard warning');
+    await addListLink('/backoffice/clients?view=prospects&scope=mine&q=QA%20Only&page=2');
+    await listFrame.locator('#qa-customer-view-link').click();
+    await waitList({view:'prospects',scope:'mine',q:'QA Only',page:'2'});
+    await listNav.locator('[aria-current="page"]').waitFor();
     await listFrame.locator('body').evaluate(body=>{
      const form=body.ownerDocument.createElement('div');
      form.innerHTML='<form data-assignment-form><select id="qa-assignment" data-original-value="1"><option value="1">Original</option><option value="2">Unsaved</option></select></form><details open class="prospect-archive-form"><summary>Archive QA</summary><textarea id="qa-archive-reason" name="reason"></textarea></details>';body.append(form);
