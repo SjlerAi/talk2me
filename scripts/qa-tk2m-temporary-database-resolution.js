@@ -13,7 +13,7 @@ function fixtures(){let reads=0,ownerReads=0;const db={query:async(sql,args)=>{
  assert.match(sql,/^SELECT /);reads++;
  if(sql.includes('FROM staff_users WHERE id=')){ownerReads++;return [[{...owner,id:args[0]}]];}
  if(sql.includes('COUNT(DISTINCT id)'))return [[{n:4}]];
- if(sql.includes('AS ')||sql.includes('fixed_count'))return [[{lines:4,accounts:1,fixed_count:0,tasks:4,upgrades:0}]];
+ if(sql.includes('AS ')||sql.includes('fixed_count'))return [[{line_count:4,accounts:1,fixed_count:0,tasks:4,upgrades:0}]];
  throw Error('Unexpected fixture query');
  }};
  return {db,counts:()=>({reads,ownerReads}),loadCases:async()=>cases(),loadGroups:async()=>[{ownership_disputed:true,can_reconcile:true},{ownership_incomplete:true,can_reconcile:false},{pending_claim_id:4,can_reconcile:true}],johnny};
