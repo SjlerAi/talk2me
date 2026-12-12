@@ -123,12 +123,13 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  assert.equal(expired.statements.length,0);
 });
 test('bounded evidence labels complete counts and fails closed on invalid or interrupted scans',async t=>{
- const valid=await serve(t,{boundedResult:{total_rows:2,c0:1,c1:1}});
+ const source=()=>{const a=cases();a[0].members.push({id:100,client_name:'Synthetic second member'});return a;};
+ const valid=await serve(t,{source,boundedResult:{total_rows:2,c0:1,c1:1}});
  let r=await fetch(valid.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
  assert.equal(r.status,200);let html=await r.text();
  assert.match(html,/bounded complete scan/);assert.match(html,/Execution remains blocked/);
  for(const result of [{total_rows:501,c0:1,c1:1},{total_rows:2,c0:null,c1:1},{total_rows:2,c0:2,c1:2},Error('private synthetic database error')]){
-  const rejected=await serve(t,{boundedResult:result});
+  const rejected=await serve(t,{source,boundedResult:result});
   r=await fetch(rejected.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
   assert.equal(r.status,200);html=await r.text();
   assert.doesNotMatch(html,/bounded complete scan|private synthetic database error/);
