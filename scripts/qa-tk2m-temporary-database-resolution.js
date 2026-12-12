@@ -71,13 +71,37 @@ test('expired and inactive sessions never load case data',async t=>{
  let r=await fetch(old.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,410);assert.equal(old.counts().reads,0);
  const inactive=await serve(t,{active:false});r=await fetch(inactive.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,403);assert.equal(inactive.counts().reads,0);
 });
+// Measure the rendered page with the actual shared stylesheet, not only the
+// declared component palette. The former test could pass with dark-on-dark text.
+async function assertReadableResolution(page,width,colorScheme){
+ const result=await page.evaluate(()=>{
+  const css=el=>getComputedStyle(el);
+  const rgb=value=>(value.match(/[\d.]+/g)||[]).map(Number);
+  const luminance=([r,g,b])=>[r,g,b].map(v=>v/255).map(v=>v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4)).reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
+  const surface=el=>{for(let p=el;p;p=p.parentElement){const c=rgb(css(p).backgroundColor);if(c.length===3||c[3]===1)return c.slice(0,3);if(c.length===4&&c[3]!==0)throw Error('Unexpected translucent resolution surface');}return [255,255,255];};
+  const nodes=new Set([...document.querySelectorAll('input,select')]);
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  while(walker.nextNode()){const n=walker.currentNode,p=n.parentElement;if(n.textContent.trim()&&p&&p.getClientRects().length&&css(p).visibility==='visible'&&!p.closest('script,style,option'))nodes.add(p);}
+  const failures=[];
+  for(const el of nodes){const fg=rgb(css(el).color),bg=surface(el),l1=luminance(fg),l2=luminance(bg),ratio=(Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);if(!Number.isFinite(ratio)||ratio<4.5)failures.push({tag:el.tagName,classes:el.className,color:css(el).color,background:bg,ratio});}
+  return {shared:!!document.querySelector('link[data-tk2m-blue-refresh]')?.sheet,scheme:css(document.documentElement).colorScheme,workspace:css(document.body).backgroundColor,surfaces:[...document.querySelectorAll('.card,.queue,.row,input,select')].map(el=>css(el).backgroundColor),checked:nodes.size,failures};
+ });
+ const context=width+'px / '+colorScheme;
+ assert.equal(result.shared,true,'actual shared theme not loaded '+context);
+ assert.equal(result.scheme,'light','approved light scheme '+context);
+ assert.equal(result.workspace,'rgb(243, 248, 253)','approved light workspace '+context);
+ assert.ok(result.surfaces.length>10&&result.surfaces.every(c=>c==='rgb(255, 255, 255)'),'all cards, rows and controls must remain white '+context);
+ assert.ok(result.checked>20,'insufficient visible text contrast coverage '+context);
+ assert.deepEqual(result.failures,[],'text contrast below 4.5:1 '+context);
+}
 test('responsive actual template in Chromium when browser test is requested',{skip:!process.env.QA_PLAYWRIGHT||!process.env.QA_CHROME},async t=>{
  const {chromium}=require(process.env.QA_PLAYWRIGHT);const {url}=await serve(t);
  const browser=await chromium.launch({executablePath:process.env.QA_CHROME,headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
  for(const width of [320,390,768,1280])for(const colorScheme of ['light','dark']){
   const page=await browser.newPage({viewport:{width,height:900},colorScheme,extraHTTPHeaders:{'x-test-role':'owner','x-test-id':'1'}});
   try{
-   await page.goto(url,{waitUntil:'domcontentloaded'});
+   await page.goto(url,{waitUntil:'load'});
+   await assertReadableResolution(page,width,colorScheme);
    assert.equal(await page.getByRole('heading',{name:'Database Resolution Centre',exact:true}).count(),1);
    assert.ok(await page.getByRole('link',{name:'Compare evidence and record decision'}).count()>0);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'horizontal overflow '+width+' '+colorScheme);
