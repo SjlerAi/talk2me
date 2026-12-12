@@ -574,6 +574,12 @@ body.command-body .page-head {
   flex-wrap:wrap;gap:12px;min-width:0;
 }
 body.command-body .page-head>div {min-width:0;flex:1 1 320px;}
+/* app.css changes page-head to a column at 600px. A 320px flex basis then
+ * becomes a height, stretching headings and action buttons vertically.
+ * Restore intrinsic block sizing at that same breakpoint for all shared headers. */
+@media(max-width:600px){
+  body.command-body .page-head>div {flex:0 1 auto;max-width:100%;}
+}
 body.command-body .page-head>div p {max-width:78ch;overflow-wrap:anywhere;}
 body.command-body .page-head>.btn {
   max-width:100%;white-space:normal;flex:0 1 auto;
