@@ -4,6 +4,7 @@
 const {positiveId}=require('./tk2m-staff-attention');
 const {getArchiveCutoffs}=require('./tk2m-communications-archive');
 const {loadActionBriefs,operationalStaff}=require('./tk2m-staff-action-brief');
+const {acknowledgeLegacyBrief}=require('./tk2m-owner-reminders');
 const CARRYOVER_CUTOVER='2026-11-17';
 const TZ='Africa/Johannesburg';
 function saClock(now=new Date()){
@@ -81,8 +82,11 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
  const [ackRows]=await db.execute(
   `SELECT source_kind FROM staff_attention_acknowledgments
    WHERE staff_id=:staffId AND source_id=:dayId
-     AND source_kind IN ('morning','afternoon')`,{staffId,dayId:clock.dayId});
- const acknowledged=new Set(ackRows.map(r=>r.source_kind));
+     AND source_kind IN ('morning','afternoon','early_brief_done')`+(options.includePriorities?`
+   UNION SELECT context_kind source_kind FROM tk2m_priority_audit
+    WHERE staff_id=:staffId AND business_day=:today AND event_type='dismissed'
+      AND context_kind IN ('morning','afternoon') AND detail LIKE 'Owner reminder #% %'`:''),{staffId,dayId:clock.dayId,today:clock.day});
+ const acknowledged=new Set(ackRows.map(r=>r.source_kind==='early_brief_done'?'afternoon':r.source_kind));
  const counts={
    tasks:n(tasks.total),unreadMessages:n(messages.total),
    carriedTasks:n(tasks.carryover),carriedMessages:n(messages.carryover),
@@ -91,7 +95,7 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
    sentCarried:n(tasks.sent_carry),receivedCarried:n(tasks.received_carry)+n(messages.carryover)
  };
  const slot=clock.minutes<16*60+30?'morning':'afternoon';
- const early=Boolean(options.includeEarly&&options.includeTeam&&await require('./tk2m-early-priority-review').pendingEarlyReview(db,staffId,now));
+ const early=Boolean(options.includeEarly&&options.includeTeam&&!acknowledged.has('afternoon')&&await require('./tk2m-early-priority-review').pendingEarlyReview(db,staffId,now));
  let actionSummary=null,teamActionSummaries=[];
  if(options.includeActions&&(options.manual||early||!acknowledged.has(slot))){
    const team=options.includeTeam?await operationalStaff(db):[];
@@ -124,6 +128,9 @@ async function acknowledgeDailyBrief(db,staffId,kind,now=new Date(),options={}){
  if(!id||!['morning','afternoon'].includes(String(kind||'')))return {status:400};
  const summary=await dailyBrief(db,id,now,options);
  if(!summary.prompts[kind].eligible)return {status:409};
+ // The live priority client normally records observed dismissal. Its
+ // legacy click fallback shares the same recipient lock and slot coverage.
+ if(options.includePriorities)return acknowledgeLegacyBrief(db,id,kind,now);
  await db.execute(
   `INSERT IGNORE INTO staff_attention_acknowledgments
    (staff_id,source_kind,source_id,source_key,ack_method)
