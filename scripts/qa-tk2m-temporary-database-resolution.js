@@ -13,7 +13,7 @@ function fixtures(){let reads=0,ownerReads=0;const db={query:async(sql,args)=>{
  assert.match(sql,/^SELECT /);reads++;
  if(sql.includes('FROM staff_users WHERE id=')){ownerReads++;return [[{...owner,id:args[0]}]];}
  if(sql.includes('COUNT(DISTINCT id)'))return [[{n:4}]];
- if(sql.includes('AS ')||sql.includes('fixed_count'))return [[{lines:4,accounts:1,fixed_count:0,tasks:4,upgrades:0}]];
+ if(sql.includes('AS ')||sql.includes('fixed_count'))return [[{line_count:4,accounts:1,fixed_count:0,tasks:4,upgrades:0}]];
  throw Error('Unexpected fixture query');
  }};
  return {db,counts:()=>({reads,ownerReads}),loadCases:async()=>cases(),loadGroups:async()=>[{ownership_disputed:true,can_reconcile:true},{ownership_incomplete:true,can_reconcile:false},{pending_claim_id:4,can_reconcile:true}],johnny};
@@ -87,4 +87,39 @@ test('responsive actual template in Chromium when browser test is requested',{sk
    assert.equal(await page.getByRole('link',{name:'Compare evidence and record decision'}).count(),1);
   }finally{await page.close();}
  }
+});
+
+test('actual isolated MariaDB inventory handles unavailable staff without a reserved SQL alias',{skip:!process.env.QA_DB_PORT},async()=>{
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!=='synthetic-ci-only-not-a-production-secret'||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('Disposable CI MariaDB only');
+ const mysql=require('mysql2/promise'),database='tk2m_resolution_inventory_qa';
+ const cfg={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:process.env.QA_DB_PASSWORD};
+ const admin=await mysql.createConnection(cfg);
+ let db;
+ try{
+  await admin.query('CREATE DATABASE '+database);
+  db=mysql.createPool({...cfg,database,connectionLimit:2});
+  const [[identity]]=await db.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,database);assert.match(identity.version,/MariaDB/i);
+  for(const sql of [
+   'CREATE TABLE staff_users(id BIGINT PRIMARY KEY,is_active INT,deleted_at DATETIME NULL)',
+   'CREATE TABLE clients(id BIGINT PRIMARY KEY,is_active INT,lifecycle_status VARCHAR(30))',
+   'CREATE VIEW crm_v_master_clients AS SELECT id,is_active,lifecycle_status FROM clients',
+   'CREATE TABLE client_assignments(id BIGINT PRIMARY KEY,client_id BIGINT,assigned_staff_id BIGINT NULL,is_active INT)',
+   'CREATE TABLE customer_accounts(id BIGINT PRIMARY KEY,assigned_staff_id BIGINT NULL,account_status VARCHAR(30))',
+   'CREATE TABLE fixed_accounts LIKE customer_accounts',
+   'CREATE TABLE staff_tasks(id BIGINT PRIMARY KEY,assigned_to BIGINT NULL,status VARCHAR(30))',
+   'CREATE TABLE tk2m_upgrade_worklists(id BIGINT PRIMARY KEY,recipient_staff_id BIGINT)',
+   'CREATE TABLE tk2m_upgrade_worklist_items(id BIGINT PRIMARY KEY,worklist_id BIGINT,status VARCHAR(30))',
+   "INSERT INTO staff_users VALUES(1,1,NULL),(2,0,NULL),(3,1,'2026-12-01 00:00:00')",
+   "INSERT INTO clients VALUES(1,1,'client'),(2,1,'client'),(3,1,'client'),(4,0,'archived'),(5,1,'client'),(6,1,'client'),(7,1,'client')",
+   'INSERT INTO client_assignments VALUES(1,1,2,1),(2,2,3,1),(3,3,999,1),(4,4,2,1),(5,5,1,1),(6,6,2,0),(7,7,NULL,1)',
+   "INSERT INTO customer_accounts VALUES(1,2,'active'),(2,3,'provisional'),(3,2,'inactive'),(4,1,'active'),(5,NULL,'active')",
+   "INSERT INTO fixed_accounts VALUES(1,2,'active'),(2,2,'cancelled'),(3,1,'active')",
+   "INSERT INTO staff_tasks VALUES(1,2,'unread'),(2,3,'seen'),(3,999,'in_progress'),(4,2,'completed'),(5,1,'unread'),(6,NULL,'unread')",
+   'INSERT INTO tk2m_upgrade_worklists VALUES(1,2),(2,1),(3,999)',
+   "INSERT INTO tk2m_upgrade_worklist_items VALUES(1,1,'pending'),(2,1,'upgraded'),(3,2,'pending'),(4,3,'declined'),(5,3,'pending')"
+  ])await db.query(sql);
+  const result=await inventory(db,async()=>[],johnny,now);
+  assert.deepEqual(result.unavailable,{lines:3,accounts:2,fixed:1,tasks:3,upgrades:2});
+  assert.deepEqual(result.archived,{total:1});
+ }finally{if(db)await db.end();await admin.end();}
 });
