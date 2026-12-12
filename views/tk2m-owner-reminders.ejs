@@ -13,7 +13,7 @@
 @media(max-width:480px){.owner-reminder-control{padding:8px}.owner-reminder-control .panel{padding:12px}.owner-reminder-control .actions button{width:100%}}
 </style>
 <main id="tk2m-owner-reminders" class="owner-reminder-control" data-endpoint="<%= basePath %>/api/tk2m/priorities/owner-reminders" data-csrf="<%= reminderCsrf %>">
- <header class="panel"><h1>Daily Reminder Control Centre</h1><p>Send or resend the real red CRM reminder to selected staff at any time.</p><p class="muted">Each send creates a separate request. It does not mark work completed, acknowledge a scheduled briefing, or change the normal reminder and email schedule.</p></header>
+ <header class="panel"><h1>Daily Reminder Control Centre</h1><p>Send or resend the real red CRM reminder to selected staff at any time.</p><p class="muted">One review per person and daily slot. Repeated outstanding sends are combined. Sending again after acknowledgement deliberately opens a new review. Reviewing never marks work completed or changes the email schedule.</p></header>
  <section class="panel" aria-labelledby="reminder-send-heading">
   <h2 id="reminder-send-heading">Send a reminder now</h2>
   <label for="reminder-kind">Reminder type</label>
@@ -26,7 +26,7 @@
  </section>
  <section class="panel">
   <h2>Recent reminder requests</h2>
-  <p class="muted">Displayed means a browser reported the visible reminder. Acknowledged means someone dismissed that request in a browser; neither proves it was read or acted on. Each browser is tracked separately. Active updated CRM sessions check for new requests about every 10 seconds; an open review is not replaced until it is closed.</p>
+  <p class="muted">Displayed means a browser reported a visible reminder. Acknowledged means an actual review was dismissed; consolidated requests are covered by that review, not counted as separately displayed. Previous-day requests expire. Active updated CRM sessions check about every 10 seconds, and acknowledging a review applies across sessions. An open priority draft is not replaced. Neither display nor acknowledgement proves work was read or completed.</p>
   <div class="scroll"><table><thead><tr><th>Requested (SAST)</th><th>Recipient</th><th>Reminder</th><th>Requested by</th><th>Delivery evidence</th></tr></thead><tbody id="reminder-history"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
  </section>
 </main>
