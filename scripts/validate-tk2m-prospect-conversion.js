@@ -52,8 +52,53 @@ async function rowActionTests(){
   console.log('TK2M_PROSPECT_ROW_ACTIONS_PASS');
 }
 
+// Execute the exact production report and legacy archive route handlers with
+// synthetic adapters, without loading unrelated application routes.
+async function canonicalWalkInTests(){
+  const vm=require('node:vm'),ejs=require('ejs');
+  const src=fs.readFileSync(path.join(__dirname,'../src/routes/index.js'),'utf8');
+  function handler(start,kind,db){
+    const i=src.indexOf(start),j=src.indexOf('\n});',i)+4;
+    assert.ok(i>=0&&j>i,'Actual route must exist');
+    let callback,guard;
+    const router={[kind]:(url,...args)=>{callback=args.at(-1);}};
+    vm.runInNewContext(src.slice(i,j),{router,requireAuth:()=>{},requireRole:(...roles)=>{guard=roles;return()=>{};},staffDelegation:{guard:()=>()=>{}},requireOwnerRole:()=>{},db,Date});
+    assert.equal(typeof callback,'function');
+    return {callback,guard};
+  }
+  const reportStart="router.get('/backoffice/reports/new-contacts'";
+  for(const isLive of [true,false]){
+    const sql=[],renders=[];
+    const db={async execute(query,params){sql.push(query);assert.equal(params.from,'2026-12-01');assert.equal(params.to,'2026-12-12');assert.equal(params.staffId,5);return query.includes('COUNT(*) total')&&!query.includes('GROUP BY')?[[{total:1}]]:[[]];},async query(){return [[]];}};
+    const {callback}=handler(reportStart,'get',db);
+    await callback({query:{from:'2026-12-01',to:'2026-12-12',staff_id:'5'}},{locals:{isLive},render:(view,data)=>renders.push({view,data})},e=>{throw e;});
+    assert.equal(sql.length,3);
+    for(const q of sql){assert.equal(/AND c\.is_active=1/.test(q),isLive,'All live report rows and totals must use the same active filter');assert.match(q,/c\.created_by_staff_id=:staffId/);}
+    assert.equal(renders[0].view,'report-new-contacts');
+  }
+  let writes=0;
+  const legacy=handler("router.post('/backoffice/clients/:id/delete'",'post',{execute:async()=>{writes++;throw Error('Live legacy archive must not touch the database');}});
+  assert.equal(legacy.guard.join(','),'owner');
+  const responses=[];
+  await legacy.callback({params:{id:'11'},body:{delete_reason:'Synthetic',owner_password:'synthetic-only'}},{locals:{isLive:true},status(code){responses.push(code);return this;},render(view,data){responses.push({view,data});}},e=>{throw e;});
+  assert.equal(writes,0);assert.equal(responses[0],409);assert.match(responses[1].data.message,/Customers > Prospects/);
+  const tpl=fs.readFileSync(path.join(__dirname,'../views/report-new-contacts.ejs'),'utf8');
+  const locals={basePath:'',filters:{from:'2026-12-01',to:'2026-12-12',staff_id:null},staff:[],summary:[],totals:{total:1},rows:[{id:11,created_at:'2026-12-12T07:00:00Z',client_name:'Synthetic prospect',cell_number:'0820000000',lead_status:'new'}]};
+  for(const role of ['owner','manager','staff']){
+    const html=ejs.render(tpl,{...locals,isLive:true,currentUser:{role}});
+    assert.doesNotMatch(html,/\/backoffice\/clients\/11\/delete/);
+    assert.equal(html.includes('Manage prospect</a>'),role!=='staff');
+    if(role!=='staff')assert.match(html,/\/backoffice\/clients\?view=prospects&amp;q=0820000000/);
+    assert.match(html,/Archived history remains available in Customers/);
+  }
+  const oldHtml=ejs.render(tpl,{...locals,isLive:false,currentUser:{role:'owner'}});
+  assert.match(oldHtml,/\/backoffice\/clients\/11\/delete/);
+  console.log('TK2M_WALKIN_CANONICAL_ARCHIVE_PASS: actual live route refuses legacy writes, report filters and counts aligned, canonical management link, role guard and legacy non-live unchanged.');
+}
+
 (async()=>{
   await rowActionTests();
+  await canonicalWalkInTests();
   assert.equal(prospectFields(lead).phone,'27821234567');
   assert.throws(()=>prospectFields({prospect_name:'Test'}),/cellphone number or email/);
   assert.throws(()=>prospectFields({...lead,cell_number:'123'}),/valid South African mobile/);
