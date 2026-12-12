@@ -268,6 +268,7 @@
   '<p class="tk2m-brief-carry" data-tk2m-brief-carry></p>'+
   '<div class="tk2m-brief-accountability" data-tk2m-brief-accountability></div>'+
   '<div class="tk2m-brief-list" data-tk2m-brief-list></div>'+
+   '<div data-tk2m-brief-planner></div>'+
   '<p class="tk2m-brief-error" data-tk2m-brief-error role="alert" hidden></p>'+
   '<footer class="tk2m-brief-actions"><button type="button" data-tk2m-brief-open="communications">Open Communications</button>'+
 
@@ -292,13 +293,14 @@
     ?'Outstanding communications remain in your combined list until completed.'
     :'Received and sent items requiring attention appear in one Communications list.';
    const priorityHost=brief.querySelector('[data-tk2m-brief-priorities]');
-   priorityHost.replaceChildren();briefPriorityObserver?.dispose();briefPriorityObserver=null;
+   const plannerHost=brief.querySelector('[data-tk2m-brief-planner]');
+    priorityHost.replaceChildren();plannerHost.replaceChildren();briefPriorityObserver?.dispose();briefPriorityObserver=null;
    const planning=data.actionSummary?.priorities;briefHasPriorities=Boolean(planning);
    const close=brief.querySelector('[data-tk2m-brief-open="dismiss"]');
    const setCloseLabel=s=>{close.textContent=!morning&&s&&!s.submitted?'Dismiss without submitting':'Received — continue';};
    setCloseLabel(planning);
    if(planning){
-     briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel,manual)||null;
+     briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel,manual,plannerHost)||null;
      if(!briefPriorityObserver)priorityHost.append(el('p','tk2m-prio-error','Priority review is unavailable. Refresh the CRM before continuing.'));
    }
    renderActionBrief(data);
