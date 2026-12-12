@@ -5,6 +5,7 @@ const path=require('node:path');
 const express=require('express');
 const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/routes/temporary-database-resolution');
 const {scopeFor,inspectPreservation}=require('../src/services/tk2m-resolution-preservation');
+const {listArchiveEvidence}=require('../src/services/tk2m-archive-provenance');
 const now=Date.parse('2026-12-12T14:00:00+02:00');
 const owner={id:1,role:'owner',is_active:1,deleted_at:null};
 const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
@@ -52,6 +53,7 @@ async function serve(t,{clock=()=>now,source=cases,active=true}={}){
  const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);},getConnection:async()=>({
   query:async(sql,args)=>{statements.push(sql);
    if(sql==='SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'||sql==='START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')return [[]];
+   if(sql.startsWith('SET STATEMENT max_statement_time=3 FOR SELECT c.id,c.client_name'))return [[{id:7,client_name:'Synthetic archived record',account_id:4,account_number:'QA',cell_number_normalised:'27800000007',is_active:0,lifecycle_status:'inactive',line_status:'active',active_assignments:0,audit_id:1,audit_action:'client_archived',audit_before:JSON.stringify({id:7,is_active:1,lifecycle_status:'client',account_id:4,account_number:'QA',cell_number_normalised:'27800000007'}),audit_after:JSON.stringify({is_active:0,lifecycle_status:'inactive'})}]];
    if(sql.includes('FROM information_schema.COLUMNS'))return [[{table_name:'clients',column_name:'id',data_type:'bigint',engine:'InnoDB',indexed:1},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint',engine:'InnoDB',indexed:0}]];
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
@@ -97,6 +99,24 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  assert.equal((await get('owner','/evidence/not-a-case')).status,404);
  const expired=await serve(t,{clock:()=>CLOSE_AT});
  assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
+ assert.equal(expired.statements.length,0);
+});
+test('archive provenance route is read-only, owner-only and renders evidence without audit JSON',async t=>{
+ const {url,statements}=await serve(t);
+ const endpoint=url+'/archive-evidence';
+ const get=role=>fetch(endpoint,{redirect:'manual',headers:role?{'x-test-role':role}:{}});
+ assert.equal((await get(null)).status,302);
+ assert.equal((await get('staff')).status,403);assert.equal((await get('manager')).status,403);
+ assert.equal(statements.length,0);
+ const r=await get('owner');assert.equal(r.status,200);const html=await r.text();
+ assert.match(html,/Archived record provenance/);assert.match(html,/Synthetic archived record/);assert.match(html,/Documented legacy archive/);
+ assert.doesNotMatch(html,/27800000007|audit_before|audit_after/);
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
+ const before=statements.length;
+ assert.equal((await fetch(endpoint,{method:'POST',headers:{'x-test-role':'owner'}})).status,405);
+ assert.equal(statements.length,before);
+ const expired=await serve(t,{clock:()=>CLOSE_AT});
+ assert.equal((await fetch(expired.url+'/archive-evidence',{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
 });
 test('expired and inactive sessions never load case data',async t=>{
@@ -214,5 +234,15 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   }finally{try{await conn.rollback();}finally{conn.release();}}
   const [[unchanged]]=await db.query('SELECT is_active FROM clients WHERE id=1');assert.equal(unchanged.is_active,1);
   console.log('TK2M_READ_ONLY_CASE_PRESERVATION_MARIADB_PASS');
+  await db.query('ALTER TABLE clients ADD COLUMN client_name VARCHAR(100),ADD COLUMN account_id BIGINT,ADD COLUMN account_number VARCHAR(40),ADD COLUMN cell_number_normalised VARCHAR(20),ADD COLUMN line_status VARCHAR(20),ADD COLUMN cancellation_date DATE');
+  await db.query("UPDATE clients SET client_name='Synthetic archived record',account_id=1,account_number='QA',cell_number_normalised='27800000004',line_status='active',lifecycle_status='inactive' WHERE id=4");
+  await db.query('UPDATE client_assignments SET is_active=0 WHERE client_id=4');
+  await db.query('CREATE TABLE audit_log(id BIGINT PRIMARY KEY,entity_type VARCHAR(30),entity_id BIGINT,action_type VARCHAR(50),before_json LONGTEXT,after_json LONGTEXT,KEY(entity_type,entity_id,id)) ENGINE=InnoDB');
+  await db.query("INSERT INTO audit_log VALUES(1,'clients',4,'client_archived',?,?)",[JSON.stringify({id:4,is_active:1,lifecycle_status:'client',account_id:1,account_number:'QA',cell_number_normalised:'27800000004'}),JSON.stringify({is_active:0,lifecycle_status:'inactive'})]);
+  const archive=await listArchiveEvidence(db);
+  assert.equal(archive.total,1);assert.equal(archive.counts.legacy,1);assert.equal(archive.rows[0].customerLabel,'Synthetic archived record');assert.equal(archive.rows[0].restoreAllowed,false);
+  assert.ok(!Object.hasOwn(archive.rows[0],'audit_before'));
+  const [[inactive]]=await db.query('SELECT is_active FROM clients WHERE id=4');assert.equal(inactive.is_active,0);
+  console.log('TK2M_READ_ONLY_ARCHIVE_PROVENANCE_MARIADB_PASS');
  }finally{if(db)await db.end();await admin.end();}
 });
