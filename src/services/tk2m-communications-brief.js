@@ -83,9 +83,13 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
   `SELECT source_kind FROM staff_attention_acknowledgments
    WHERE staff_id=:staffId AND source_id=:dayId
      AND source_kind IN ('morning','afternoon','early_brief_done')`+(options.includePriorities?`
-   UNION SELECT context_kind source_kind FROM tk2m_priority_audit
-    WHERE staff_id=:staffId AND business_day=:today AND event_type='dismissed'
-      AND context_kind IN ('morning','afternoon') AND detail LIKE 'Owner reminder #% %'`:''),{staffId,dayId:clock.dayId,today:clock.day});
+   UNION SELECT a.context_kind source_kind FROM tk2m_priority_audit a
+    JOIN staff_attention_acknowledgments q ON q.staff_id=a.staff_id AND a.detail LIKE CONCAT('Owner reminder #',q.id,' %')
+    WHERE a.staff_id=:staffId AND a.business_day=:today AND a.event_type='dismissed'
+      AND q.source_kind=CASE a.context_kind WHEN 'morning' THEN 'owner_morn_req' WHEN 'afternoon' THEN 'owner_aft_req' ELSE '' END
+      AND q.ack_method='requested' AND q.acknowledged_at>=FROM_UNIXTIME(:reviewStart)
+      AND q.acknowledged_at<FROM_UNIXTIME(:reviewEnd)`:''),{staffId,dayId:clock.dayId,today:clock.day,
+      reviewStart:Date.parse(clock.day+'T00:00:00+02:00')/1000,reviewEnd:Date.parse(clock.day+'T00:00:00+02:00')/1000+86400});
  const acknowledged=new Set(ackRows.map(r=>r.source_kind==='early_brief_done'?'afternoon':r.source_kind));
  const counts={
    tasks:n(tasks.total),unreadMessages:n(messages.total),
