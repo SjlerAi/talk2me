@@ -29,7 +29,7 @@
  function fmt(s){return s?.replace('T',' ').slice(0,19)||'Not recorded';}
  // Browser observations, not proof of reading or attention. Send only after
  // the element has rendered visibly; count foreground time, not time hidden.
- function observer(context,root,manual=null){
+ function observer(context,root,manual=null,onSuperseded=null){
   const path=manual?'/owner-reminders/observe':'/observe';
   const identity=manual?{requestId:manual.id,clientId:manual.clientId}:{};
   let viewId=null,queue=Promise.resolve(),closed=false,activeAt=null,visibleMs=0,started=false,disposed=false;
@@ -42,7 +42,7 @@
   function start(){
    if(started||disposed||closed||!active())return;
    started=true;update();
-   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request(path,{event:'displayed',context,...identity});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
+   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request(path,{event:'displayed',context,...identity});if(r.closed){closed=true;dispose();onSuperseded?.();return;}viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
    queue.catch(()=>{});
   }
   function record(event,priorityId,destination){
@@ -51,6 +51,7 @@
    const key=event+':'+(priorityId||0);if(recorded.has(key))return queue;recorded.add(key);
    const elapsedMs=duration();
    queue=queue.catch(()=>{}).then(async()=>{
+    if(closed)return event==='dismissed';
     if(!viewId){recorded.delete(key);return false;}
     const result=await request(path,{event,context,viewId,priorityId,destination,elapsedMs,...identity});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
    }).catch(error=>{recorded.delete(key);throw error;});
@@ -194,10 +195,10 @@
   const refreshListener=()=>{if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}if(!editing())void load();};
   mounted.add(refreshListener);const timer=setInterval(refreshListener,60000);void load();
  }
- function showBrief(host,summary,kind,root,onSaved,manual=null,plannerHost=null){
+ function showBrief(host,summary,kind,root,onSaved,manual=null,plannerHost=null,onSuperseded=null){
   if(!host||!summary)return null;
   host.replaceChildren();host.classList.add('tk2m-prio-brief');
-  const o=observer(kind,root,manual);
+  const o=observer(kind,root,manual,onSuperseded);
   const heading=el('h3','','My Priorities');host.append(heading);
   const list=el('div');host.append(list);
   const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
