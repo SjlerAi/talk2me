@@ -1,6 +1,7 @@
 'use strict';
 const crypto=require('crypto');
 const masterResolver=require('../services/master-service-conflict-resolver');
+const {loadCases,linkedDuplicatePhoneCaseId}=require('../services/tk2m-review-cases');
 const express=require('express');
 const db=require('../config/db');
 const {requireOwner}=require('../middleware/auth');
@@ -284,13 +285,26 @@ router.get('/master-register/service/:key',registerAccess,async(req,res,next)=>{
    's.full_name reviewer_name,s.role reviewer_role '+
    'FROM crm_master_service_decisions d LEFT JOIN staff_users s ON s.id=d.reviewed_by '+
    'WHERE d.service_key=? LIMIT 1',[key]);
+  const evidence=JSON.parse(service.evidence_json||'{}');
+  let repeatedReviewCaseId=null;
+  // The permanent review route retains its own live access and case checks.
+  // Do not revive the retired cleanup screen or guess from historical phone.
+  if(resolution?.blocked&&Array.isArray(evidence.issues)&&evidence.issues.includes('multiple_active_crm_rows_same_phone')){
+   try{
+    const reviewAll=await delegation.has(req,res,'reviews.decide',{log:false});
+    if(reviewAll||req.session.user?.role==='staff'){
+     const cases=await loadCases(req.session.user,db,{reviewAll:reviewAll===true});
+     repeatedReviewCaseId=linkedDuplicatePhoneCaseId(service,evidence,sources,cases);
+    }
+   }catch(_){repeatedReviewCaseId=null;}
+  }
   res.set('Cache-Control','private, no-store');
   return res.render('master-customer-service-detail',{title:'Resolve master CRM service conflict',
    active,service:(await overlayRegisterServices([service],await currentRegisterAccount(customer)))[0],customer:currentAccountDisplay(customer,await currentRegisterAccount(customer))||null,sources,resolution,
    recordedDecision:recordedDecision||null,canResolve:await delegation.has(req,res,'register.resolve',{log:false}),
    csrfToken:csrfFor(req),flash:text(req.query.message,250),
    error:text(req.query.error,450),
-   evidence:JSON.parse(service.evidence_json||'{}')});
+   evidence,repeatedReviewCaseId});
  }catch(e){next(e)}
 });
 // This is the ONLY write action from a Master Register conflict detail.
