@@ -5,6 +5,7 @@ const express=require('express');
 const {findUniqueCase}=require('../services/tk2m-review-cases');
 const {scopeFor,inspectPreservation,preservationProblem}=require('../services/tk2m-resolution-preservation');
 const {listArchiveEvidence}=require('../services/tk2m-archive-provenance');
+const {listGroups,reportGroup}=require('../services/tk2m-individual-blocker-evidence');
 const PATH='/temporary-cleanup/database-resolution';
 const CLOSE_AT=Date.parse('2027-01-15T00:00:00+02:00');
 const OWNER_IDS=new Set([1,9]);
@@ -133,6 +134,32 @@ function createRouter({db,requireAuth,loadCases,loadGroups,johnny,now=Date.now})
   }catch(e){next(e);}
  });
  router.all(PATH+'/archive-evidence',protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Archive evidence is read-only.'));
+ // Explain the transfer guards using the same fresh canonical group inventory.
+ // These routes intentionally never call preview/apply or change eligibility.
+ async function individualEvidence(req,res,next){
+  try{
+   const requested=req.params.groupId;
+   if(requested!==undefined&&(!/^\d+$/.test(requested)||!id(requested)))return res.sendStatus(404);
+   let result=null;
+   const conn=await db.getConnection();
+   try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    const data=await johnny.load(conn);
+    const groups=johnny.groups(data);
+    result=requested===undefined?{listing:listGroups(groups,req.query.page)}:{detail:reportGroup(groups,requested,data.staff,johnny.SOURCE)};
+   }catch(_){result=null;}
+   finally{try{await conn.rollback();}finally{conn.release();}}
+   if(now()>=CLOSE_AT)return res.status(410).type('text/plain').send('This temporary resolution centre has expired.');
+   const base=res.locals.basePath||'';
+   const status=!result?503:requested!==undefined&&!result.detail?404:result.detail?.limited?409:200;
+   res.status(status).render('temporary-database-resolution',{layout:false,basePath:base,path:base+PATH,title:'Database Resolution Centre — individual allocation evidence',individualEvidence:{result,transferAvailable:now()<johnny.CLOSE_AT},expires:'15 January 2027 (00:00 SAST)',generatedAt:new Date(now()).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'})});
+  }catch(e){next(e);}
+ }
+ router.get(PATH+'/individual-evidence',protectedHeaders,requireAuth,guard,individualEvidence);
+ router.get(PATH+'/individual-evidence/:groupId',protectedHeaders,requireAuth,guard,individualEvidence);
+ router.all(PATH+'/individual-evidence',protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Individual allocation evidence is read-only.'));
+ router.all(PATH+'/individual-evidence/:groupId',protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Individual allocation evidence is read-only.'));
  // No state-changing route: existing workflow guards and history stay canonical.
  router.all(PATH,protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Use the linked protected CRM workflow to record a decision.'));
  return router;
