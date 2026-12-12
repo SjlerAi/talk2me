@@ -17,20 +17,42 @@ const normPhone = x => {
   return /^27[1-9]\d{8}$/.test(value) ? value : '';
 };
 const numbers = value => {
-  try {const r=JSON.parse(value||'[]');return Array.isArray(r)?r.map(Number).filter(x=>Number.isSafeInteger(x)&&x>0).slice(0,150):[];}
+  try {const r=JSON.parse(value||'[]');return Array.isArray(r)?[...new Set(r.map(Number).filter(x=>Number.isSafeInteger(x)&&x>0))].slice(0,150):[];}
   catch(_){return [];}
 };
+// The assignment JOIN can produce multiple rows for one CRM record. Preserve
+// all active assignment evidence without interpreting repeated JOIN rows as
+// distinct customer contracts. Existing single-row fingerprints stay unchanged.
+function uniqueClients(rows) {
+  const groups=new Map();
+  for(const row of rows) {
+    const id=Number(row.id);
+    if(!Number.isSafeInteger(id)||id<1)throw Error('Invalid customer record identity');
+    if(!groups.has(id))groups.set(id,[]);
+    groups.get(id).push(row);
+  }
+  return [...groups.entries()].sort((a,b)=>a[0]-b[0]).map(([,group])=>{
+    if(group.length===1)return group[0];
+    const evidence=group.map(r=>[r.assignment_id??null,r.assigned_staff_id??null])
+      .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const staffIds=[...new Set(group.map(r=>Number(r.assigned_staff_id)).filter(id=>Number.isSafeInteger(id)&&id>0))].sort((a,b)=>a-b);
+    const names=[...new Set(group.filter(r=>Number(r.assigned_staff_id)>0).map(r=>text(r.assigned_staff_name)||'Staff record unavailable'))].sort();
+    return {...group[0],assigned_staff_id:staffIds.length===1?staffIds[0]:null,
+      assigned_staff_name:names.join(' / ')||null,assignmentStaffIds:staffIds,assignmentEvidence:evidence};
+  });
+}
+const memberStaffIds=x=>Array.isArray(x.assignmentStaffIds)?x.assignmentStaffIds:[Number(x.assigned_staff_id||0)].filter(Boolean);
 const memberVersion = list => list.map(x=>[
   x.id,x.is_active,x.client_name,x.account_id,x.account_number,
   normPhone(x.cell_number_normalised||x.cell_number),
   date(x.next_upgrade_date),date(x.previous_upgrade_date),date(x.upgrade_date),
   x.id_number,x.email,x.package_name,x.line_status,x.assigned_staff_id
-]);
+].concat(x.assignmentEvidence?[x.assignmentEvidence]:[]));
 function make(kind,key,label,description,members,details) {
   return {
     id:hash('tk2m-review-v1:'+kind+':'+key),kind,kindLabel:TYPES[kind],
     label,description,members,details,
-    staffIds:[...new Set(members.map(x=>Number(x.assigned_staff_id||0)).filter(Boolean))],
+    staffIds:[...new Set(members.flatMap(memberStaffIds))].sort((a,b)=>a-b),
     fingerprint:hash(JSON.stringify([details.version||[],memberVersion(members)]))
   };
 }
@@ -38,7 +60,8 @@ const canManage = user => ['owner','manager'].includes(String(user?.role||'').to
 const canSee = (item,user) => Boolean(user && (canManage(user) ||
   (user.role==='staff' && item.kind!=='migration' && item.staffIds.length===1 && item.staffIds[0]===Number(user.id))));
 async function loadCases(user,conn=db,{reviewAll=false}={}) {
-  const [clients]=await conn.query('SELECT c.id,c.client_name,c.account_id,c.account_number,c.cell_number,c.cell_number_normalised,c.email,c.id_number,c.next_upgrade_date,c.previous_upgrade_date,c.upgrade_date,c.package_name,c.line_status,c.birthday,c.is_active,c.updated_at,a.assigned_staff_id,u.full_name assigned_staff_name FROM clients c LEFT JOIN client_assignments a ON a.client_id=c.id AND a.is_active=1 LEFT JOIN staff_users u ON u.id=a.assigned_staff_id ORDER BY c.id');
+  const [joinedClients]=await conn.query('SELECT c.id,c.client_name,c.account_id,c.account_number,c.cell_number,c.cell_number_normalised,c.email,c.id_number,c.next_upgrade_date,c.previous_upgrade_date,c.upgrade_date,c.package_name,c.line_status,c.birthday,c.is_active,c.updated_at,a.id assignment_id,a.assigned_staff_id,u.full_name assigned_staff_name FROM clients c LEFT JOIN client_assignments a ON a.client_id=c.id AND a.is_active=1 LEFT JOIN staff_users u ON u.id=a.assigned_staff_id ORDER BY c.id,a.id');
+  const clients=uniqueClients(joinedClients);
   const byId=new Map(clients.map(x=>[Number(x.id),x]));
   const grouped=new Map(),cases=[];
   for(const c of clients) {
@@ -106,6 +129,12 @@ async function loadCases(user,conn=db,{reviewAll=false}={}) {
         sourceValue:text(d.source_value),stageValue:text(d.stage_value),
         checkedAt:date(d.checked_at),version:[d.source_value,d.stage_value,d.source_hash]}));
   }
+  // Case identifiers may collide across repeated supplier import batches.
+  // Detect against the entire source before role filtering. Never attach one
+  // saved decision to multiple distinct cases or permit first-match selection.
+  const caseCounts=new Map();
+  for(const c of cases)caseCounts.set(c.id,(caseCounts.get(c.id)||0)+1);
+  for(const c of cases)c.collision=caseCounts.get(c.id)>1;
   const visible=cases.filter(c=>reviewAll===true||canSee(c,user));
   let decisionsAvailable=true;
   let decisions=[];
@@ -121,14 +150,18 @@ async function loadCases(user,conn=db,{reviewAll=false}={}) {
     }
     const indexed=new Map(decisions.map(x=>[x.case_id,x]));
     for(const c of visible){
-      c.review=indexed.get(c.id)||null;
-      c.state=c.review?(c.review.source_hash===c.fingerprint?c.review.status:'stale'):'pending';
+      c.review=c.collision?null:indexed.get(c.id)||null;
+      c.state=c.collision?'hold':c.review?(c.review.source_hash===c.fingerprint?c.review.status:'stale'):'pending';
     }
   }
   // Keep missing optional source snapshots and unavailable decision storage distinct.
   visible.sourceComparisonAvailable=sourceComparisonAvailable;
   visible.decisionsAvailable=decisionsAvailable;
   return visible;
+}
+function findUniqueCase(cases,id){
+  const matches=cases.filter(c=>c.id===id);
+  return matches.length===1&&!matches[0].collision?matches[0]:null;
 }
 function summarize(cases) {
   const kinds=Object.fromEntries(Object.keys(TYPES).map(k=>[k,{total:0,pending:0,stale:0,done:0}]));
@@ -141,4 +174,4 @@ function summarize(cases) {
   }
   return {kinds,total:cases.length,pending,stale,done};
 }
-module.exports={loadCases,TYPES,canManage,canSee,summarize,normPhone,hash};
+module.exports={loadCases,TYPES,canManage,canSee,summarize,normPhone,hash,uniqueClients,findUniqueCase};
