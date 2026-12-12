@@ -210,9 +210,11 @@ const staffFormValues=new URLSearchParams(queryStringFor({scope:'staff',staff_id
             <input type="hidden" name="return_scope" value="<%= staffScope %>">
             <% if(staffScopeSelectedId){ %><input type="hidden" name="return_staff_id" value="<%= staffScopeSelectedId %>"><% } %>
             <input type="hidden" name="return_filters" value="<%= queryStringFor({page:page}) %>">
-            <select name="assigned_staff_id" aria-label="Assigned staff for <%= c.client_name %>" data-original-value="<%= c.assigned_staff_id||'' %>">
-              <option value="">Unassigned</option>
-              <% staff.forEach(s=>{ %><option value="<%= s.id %>" <%= Number(c.assigned_staff_id)===Number(s.id)?'selected':'' %>><%= s.full_name %></option><% }) %>
+            <% const currentAssignmentId=c.assigned_staff_id==null?'':String(c.assigned_staff_id);const unavailableAssignment=currentAssignmentId!==''&&!staff.some(s=>String(s.id)===currentAssignmentId); %>
+            <select name="assigned_staff_id" aria-label="Assigned staff for <%= c.client_name %>" data-original-value="<%= currentAssignmentId %>">
+              <option value="" <%= currentAssignmentId===''?'selected':'' %>>Unassigned</option>
+              <% if(unavailableAssignment){ %><option value="<%= currentAssignmentId %>" selected data-unavailable-current><%= c.assigned_staff_name?c.assigned_staff_name+' — unavailable (current assignment)':'Current assignment unavailable — review required' %></option><% } %>
+              <% staff.forEach(s=>{ %><option value="<%= s.id %>" <%= currentAssignmentId===String(s.id)?'selected':'' %>><%= s.full_name %></option><% }) %>
             </select>
             <button class="assignment-save-button" type="submit" aria-label="Save assignment" title="Save assignment" disabled>✓</button>
           </form>
