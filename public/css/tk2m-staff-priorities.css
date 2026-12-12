@@ -32,7 +32,7 @@
 .tk2m-prio-button.primary{background:#ba1c2b!important;border-color:#ba1c2b!important;color:#fff!important}
 .tk2m-prio-button:disabled{opacity:.6;cursor:wait}
 .tk2m-prio-panel :focus-visible,.tk2m-prio-brief :focus-visible,.tk2m-prio-team :focus-visible{outline:2px solid #ba1c2b!important;outline-offset:2px}
-.tk2m-prio-panel [hidden],.tk2m-prio-brief [hidden],.tk2m-prio-team [hidden]{display:none!important}
+.tk2m-prio-panel [hidden],.tk2m-prio-brief [hidden],.tk2m-prio-team [hidden],.tk2m-prio-planner [hidden]{display:none!important}
 .tk2m-prio-early-recipient{display:flex!important;align-items:center;gap:8px;min-height:36px}.tk2m-prio-panel input[type=checkbox]{width:18px!important;min-height:18px!important;height:18px!important;padding:0!important;flex:0 0 18px;accent-color:#ba1c2b}
 .tk2m-prio-history summary{font-size:12px;color:#22384e;font-weight:800;cursor:pointer}
 @media(max-width:620px){.tk2m-prio-brief{margin:0 12px 10px;padding:8px}.tk2m-prio-scroll.compact{max-height:230px}.tk2m-prio-panel{padding:8px}.tk2m-prio-plan-form select,.tk2m-prio-plan-form input{font-size:16px!important}}

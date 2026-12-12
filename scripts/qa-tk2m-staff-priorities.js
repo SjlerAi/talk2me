@@ -125,6 +125,11 @@ async function exercise(db,browser){
  // same disposable database. All other requests are intercepted/aborted.
  const js=read('public/js/tk2m-staff-priorities.js')+'\n'+read('public/js/tk2m-quick-communications.js');
  const css=read('public/css/tk2m-quick-communications.css')+'\n'+read('public/css/tk2m-staff-priorities.css');
+ // Exercise the real priority-aware briefing query before rendering. A
+ // database failure must fail at its cause rather than a modal timeout.
+ const priorityBrief=await dailyBrief(db,20,afternoon,{includeActions:true,includePriorities:true});
+ assert.equal(priorityBrief.prompts.afternoon.pending,true);
+ assert.equal(priorityBrief.actionSummary.staffId,20);
  const context=await browser.newContext({viewport:{width:390,height:850}}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{
@@ -136,7 +141,7 @@ async function exercise(db,browser){
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,afternoon)});
    if(url.pathname==='/api/tk2m/priorities/submit')return route.fulfill({json:await svc.submitPlan(db,other,body,afternoon)});
-  }catch(e){return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  }catch(e){if(!e.status||e.status>=500)console.error('Priority browser fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
   return route.abort();
  });
  try{
@@ -164,5 +169,49 @@ async function exercise(db,browser){
  console.log('TK2M_PRIORITY_RED_POPUP_MIXED_PLAN_MOBILE_DISMISSAL_PASS');
  await require('./qa-tk2m-early-priority-review').exercise(db,browser);
  await require('./qa-tk2m-owner-reminders').exercise(db,browser);
+ // First-day/missed-plan recovery uses the same actual service and modal.
+ // Run after existing fixtures so their independent planning counts are unchanged.
+ const firstMorning=new Date('2026-12-15T05:00:00Z'),firstAfternoon=new Date('2026-12-15T14:30:00Z');
+ const today='2026-12-15';
+ const firstPlan=plan(today,[manual('QA morning order stationery'),manual('QA morning inspect supplies'),manual('QA morning prepare briefing')]);
+ assert.equal((await svc.getMine(db,other,firstMorning)).summary.today.length,0);
+ await assert.rejects(svc.submitPlan(db,other,firstPlan,firstAfternoon),/planning date changed/i);
+ const morningContext=await browser.newContext({viewport:{width:390,height:850}}),morningPage=await morningContext.newPage(),morningErrors=[];
+ morningPage.on('pageerror',e=>morningErrors.push(e.message));
+ await morningContext.route('**/*',async route=>{
+  const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
+  if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script></body></html>'});
+  try{
+   if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
+   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true})});
+   if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,firstMorning),csrf:'synthetic-csrf'}});
+   const body=route.request().postDataJSON();
+   if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,firstMorning)});
+   if(url.pathname==='/api/tk2m/priorities/submit')return route.fulfill({json:await svc.submitPlan(db,other,body,firstMorning)});
+  }catch(e){if(!e.status||e.status>=500)console.error('Priority browser fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  return route.abort();
+ });
+ try{
+  await morningPage.goto('https://crm.tk2m.co.za/qa-morning-priority-brief');await morningPage.bringToFront();
+  const dialog=morningPage.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).waitFor();
+  assert.equal(await dialog.locator('[data-tk2m-brief-priorities]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  assert.equal(await dialog.locator('[data-tk2m-brief-list]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  assert.equal(await dialog.getByRole('combobox',{name:'Priority 1 source'}).isVisible(),false,'Morning planner is optional and collapsed');
+  await dialog.getByRole('button',{name:'Set my three priorities'}).click();
+  for(let i=0;i<3;i++){
+   await dialog.getByRole('combobox',{name:'Priority '+(i+1)+' source'}).selectOption('manual');
+   await dialog.getByRole('textbox',{name:'Own priority '+(i+1)}).fill(firstPlan.choices[i].title);
+  }
+  await dialog.getByRole('button',{name:'Save my three priorities'}).click();
+  await dialog.getByText('Saved: 3 priorities for '+today+'.',{exact:false}).waitFor();
+  assert.equal((await svc.getMine(db,other,firstMorning)).summary.today.length,3);
+  assert.equal((await svc.submitPlan(db,other,firstPlan,firstMorning)).replayed,true);
+  await assert.rejects(svc.submitPlan(db,other,plan(today,[manual('Different A'),manual('Different B'),manual('Different C')]),firstMorning),/already been saved/i);
+  await dialog.getByRole('button',{name:'Received — continue'}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(morningErrors,[]);
+ }finally{await morningContext.close();}
+ console.log('TK2M_MORNING_OPTIONAL_BOTTOM_PLANNER_FIRST_DAY_ATOMIC_PRESERVATION_PASS');
 }
 module.exports={migrate,exercise};

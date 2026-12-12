@@ -29,7 +29,9 @@ async function exercise(db,browser){
  await assert.rejects(priority.observe(db,owner,{context:'afternoon',event:'dismissed',viewId:a.viewId,elapsedMs:1},now),/session expired/i);
  await priority.observe(db,owner,{context:'early_afternoon',event:'dismissed',viewId:a.viewId,elapsedMs:1},now);
  assert.equal(await early.pendingEarlyReview(db,1,now),false);assert.equal(await early.pendingEarlyReview(db,42,now),true);
- assert.equal((await dailyBrief(db,1,after,options)).prompts.afternoon.pending,true);
+ assert.equal((await dailyBrief(db,1,after,options)).prompts.afternoon.pending,false);
+ assert.equal((await early.requestEarlyReview(db,owner,{staffIds:[1]},now)).created,0);
+ assert.equal((await early.listOwners(db,owner,now)).recipients.find(x=>x.id===1).status,'dismissed');
  const report=await priority.ownerAuditReport(db,owner,{first:'2026-12-11',last:'2026-12-11',days:1,staffId:1},[{id:1,full_name:'QA Gerda'}]);
  assert.equal(report.rows[0].earlyAfternoon.dismissed,1);assert.equal(report.rows[0].afternoon.dismissed,0);
  // Test actual Owner HTTP route permissions and CSRF; clock-independent reads.
@@ -47,7 +49,7 @@ async function exercise(db,browser){
   const got=await call('owner');assert.equal(got.status,200);const result=await got.json();assert.match(result.csrf,/^[a-f0-9]{64}$/);assert.equal(result.recipients.length,2);
   assert.equal((await call('owner',{staffIds:[42]},'bad')).status,403);
  }finally{await new Promise(r=>server.close(r));if(cached)require.cache[dbPath]=cached;else delete require.cache[dbPath];if(oldRoute)require.cache[routePath]=oldRoute;else delete require.cache[routePath];if(oldMode===undefined)delete process.env.CRM_LIVE_MODE;else process.env.CRM_LIVE_MODE=oldMode;}
- console.log('TK2M_EARLY_REVIEW_TARGET_OWNER_ONLY_IDEMPOTENT_SEPARATE_1630_RECEIPT_PASS');
+ console.log('TK2M_EARLY_REVIEW_TARGET_OWNER_ONLY_IDEMPOTENT_SHARED_1630_RECEIPT_PASS');
  const js=read('public/js/tk2m-staff-priorities.js')+'\n'+read('public/js/tk2m-quick-communications.js'),css=read('public/css/tk2m-quick-communications.css')+'\n'+read('public/css/tk2m-staff-priorities.css');
  const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -72,8 +74,8 @@ async function exercise(db,browser){
   await dialog.getByRole('button',{name:'Dismiss without submitting'}).click();await dialog.waitFor({state:'hidden'});assert.deepEqual(errors,[]);
  }finally{await context.close();}
  assert.equal(await early.pendingEarlyReview(db,42,now),false);
- assert.equal((await dailyBrief(db,42,after,options)).prompts.afternoon.pending,true);
+ assert.equal((await dailyBrief(db,42,after,options)).prompts.afternoon.pending,false);
  assert.equal((await priority.getMine(db,second,now)).summary.submissionCount,0);
- console.log('TK2M_EARLY_REVIEW_ACTUAL_RED_POPUP_AND_NORMAL_1630_PRESERVED_PASS');
+ console.log('TK2M_EARLY_REVIEW_ACTUAL_RED_POPUP_NO_DUPLICATE_1630_PASS');
 }
 module.exports={exercise};

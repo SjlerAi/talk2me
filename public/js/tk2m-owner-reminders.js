@@ -22,7 +22,7 @@
    history.replaceChildren();
    for(const h of data.history){
     const tr=el('tr');for(const v of [h.requestedAt,h.name,h.kind==='morning'?'Morning start-up':'16:30 follow-up',h.sender])tr.append(el('td',v));
-    const evidence=el('td');evidence.append(el('strong',h.dismissed?'Acknowledged':h.displayed?'Displayed — not acknowledged':'Requested — no display observed'),el('div',h.displayed+' browser display(s), '+h.dismissed+' browser acknowledgement(s)'));
+    const evidence=el('td');evidence.append(el('strong',h.dismissed?'Acknowledged':h.covered?'Covered by combined review':h.superseded?'Superseded by a later acknowledged review':h.expired?'Expired — no acknowledgement recorded':h.displayed?'Displayed — not acknowledged':'Requested — no display observed'),el('div',h.displayed+' browser display(s), '+h.dismissed+' browser acknowledgement(s)'));
     if(h.lastDisplayed)evidence.append(el('div','Last displayed: '+h.lastDisplayed));if(h.lastDismissed)evidence.append(el('div','Last acknowledged: '+h.lastDismissed));tr.append(evidence);history.append(tr);
    }
    if(!data.history.length){const tr=el('tr'),td=el('td','No manual reminders sent.');td.colSpan=5;tr.append(td);history.append(tr);}

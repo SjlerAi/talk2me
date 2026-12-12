@@ -29,7 +29,7 @@
  function fmt(s){return s?.replace('T',' ').slice(0,19)||'Not recorded';}
  // Browser observations, not proof of reading or attention. Send only after
  // the element has rendered visibly; count foreground time, not time hidden.
- function observer(context,root,manual=null){
+ function observer(context,root,manual=null,onSuperseded=null){
   const path=manual?'/owner-reminders/observe':'/observe';
   const identity=manual?{requestId:manual.id,clientId:manual.clientId}:{};
   let viewId=null,queue=Promise.resolve(),closed=false,activeAt=null,visibleMs=0,started=false,disposed=false;
@@ -42,7 +42,7 @@
   function start(){
    if(started||disposed||closed||!active())return;
    started=true;update();
-   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request(path,{event:'displayed',context,...identity});viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
+   queue=queue.catch(()=>{}).then(async()=>{await data();const r=await request(path,{event:'displayed',context,...identity});if(r.closed){closed=true;dispose();onSuperseded?.();return;}viewId=r.viewId;}).catch(error=>{started=false;viewId=null;throw error;});
    queue.catch(()=>{});
   }
   function record(event,priorityId,destination){
@@ -51,6 +51,7 @@
    const key=event+':'+(priorityId||0);if(recorded.has(key))return queue;recorded.add(key);
    const elapsedMs=duration();
    queue=queue.catch(()=>{}).then(async()=>{
+    if(closed)return event==='dismissed';
     if(!viewId){recorded.delete(key);return false;}
     const result=await request(path,{event,context,viewId,priorityId,destination,elapsedMs,...identity});return event!=='dismissed'||context==='my_day'||Boolean(result.acknowledged);
    }).catch(error=>{recorded.delete(key);throw error;});
@@ -112,16 +113,18 @@
   wrapper.append(scroll);
   return wrapper;
  }
- function planForm(host,current,{onSaved,autoOpen=false}={}){
+ function planForm(host,current,{onSaved,autoOpen=false,forToday=false}={}){
   host.replaceChildren();
-  const summary=current.summary;
-  const heading=el('h3','','Set My Priorities for Tomorrow');host.append(heading);
-  if(summary.submitted){
-   host.append(el('p','tk2m-prio-success','Saved: 3 priorities for '+summary.tomorrow+'. Your earlier outstanding priorities remain on the list.'));return;
+  const summary=current.summary,target=forToday?summary.day:summary.tomorrow;
+  const saved=forToday?(summary.today||[]):(summary.next||[]);
+  const heading=el('h3','',forToday?'Set My Priorities for Today':'Set My Priorities for Tomorrow');host.append(heading);
+  if(saved.length){
+   host.append(el('p',saved.length===3?'tk2m-prio-success':'tk2m-prio-meta',saved.length===3?'Saved: 3 priorities for '+target+'. Your earlier outstanding priorities remain on the list.':'An existing plan requires review. Saved priorities will not be replaced.'));return;
   }
+  if(forToday&&summary.planDue){host.append(el('p','tk2m-prio-meta','Today’s planning period has ended. Set tomorrow’s priorities instead.'));return;}
   const toggle=button('Set my three priorities','tk2m-prio-button primary',()=>{form.hidden=false;toggle.hidden=true;form.querySelector('select')?.focus();});
   const form=el('form','tk2m-prio-plan-form');form.hidden=!autoOpen;toggle.hidden=autoOpen;
-  form.append(el('p','tk2m-prio-meta','Choose three different new priorities for '+summary.tomorrow+'. Select existing work or enter your own. Do not enter customer contact details, passwords or other private information.'));
+  form.append(el('p','tk2m-prio-meta','Choose three different new priorities for '+target+'. Select existing work or enter your own. Do not enter customer contact details, passwords or other private information.'));
   const rows=[];
   for(let i=0;i<3;i++){
    const row=el('div','tk2m-prio-plan-row'),label=el('label','','Priority '+(i+1)),select=el('select');
@@ -142,7 +145,7 @@
    const choices=rows.map(({select,input})=>{if(select.value==='manual')return {kind:'manual',title:input.value};const [kind,id]=select.value.split(':');return {kind,id:Number(id)};});
    if(choices.some(c=>!c.kind||(c.kind==='manual'&&!c.title.trim()))){banner(feedback,'Choose all three priorities.',true);return;}
    busy=true;save.disabled=true;
-   try{await request('/submit',{plannedFor:summary.tomorrow,choices});const refreshed=await data(true);planForm(host,refreshed,{onSaved,autoOpen:false});notify();onSaved?.(refreshed);}
+   try{await request('/submit',{plannedFor:target,choices});const refreshed=await data(true);planForm(host,refreshed,{onSaved,autoOpen:false,forToday});notify();onSaved?.(refreshed);}
    catch(error){banner(feedback,error.message,true);}
    finally{busy=false;save.disabled=false;}
   });
@@ -192,18 +195,26 @@
   const refreshListener=()=>{if(!root.isConnected){mounted.delete(refreshListener);clearInterval(timer);currentObserver?.dispose();return;}if(!editing())void load();};
   mounted.add(refreshListener);const timer=setInterval(refreshListener,60000);void load();
  }
- function showBrief(host,summary,kind,root,onSaved,manual=null){
+ function showBrief(host,summary,kind,root,onSaved,manual=null,plannerHost=null,onSuperseded=null){
   if(!host||!summary)return null;
   host.replaceChildren();host.classList.add('tk2m-prio-brief');
-  const o=observer(kind,root,manual);
+  const o=observer(kind,root,manual,onSuperseded);
   const heading=el('h3','','My Priorities');host.append(heading);
   const list=el('div');host.append(list);
   const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
   renderSummary(summary);
-  if(kind==='afternoon'||kind==='early_afternoon'||kind==='manual_afternoon'){
-   const planner=el('section','tk2m-prio-planner');host.append(planner);
+  const forToday=kind==='morning'||kind==='manual_morning';
+  const forTomorrow=kind==='afternoon'||kind==='early_afternoon'||kind==='manual_afternoon';
+  if(plannerHost)plannerHost.replaceChildren();
+  if(forTomorrow||(forToday&&!summary.planDue&&!(summary.today||[]).length)){
+   const planner=el('section','tk2m-prio-planner');(plannerHost||host).append(planner);
    planner.append(el('p','tk2m-prio-meta','Loading available priorities…'));
-   void data(true).then(value=>{if(!host.isConnected||root.hidden)return;renderSummary(value.summary);planForm(planner,value,{autoOpen:!value.summary.submitted,onSaved:refreshed=>{renderSummary(refreshed.summary);onSaved?.(refreshed.summary);}});}).catch(error=>{planner.replaceChildren(el('p','tk2m-prio-error',error.message));});
+   void data(true).then(value=>{
+    if(!planner.isConnected||root.hidden)return;
+    renderSummary(value.summary);
+    if(forToday&&(value.summary.planDue||(value.summary.today||[]).length)){planner.remove();return;}
+    planForm(planner,value,{forToday,autoOpen:forTomorrow&&!value.summary.submitted,onSaved:refreshed=>{renderSummary(refreshed.summary);onSaved?.(refreshed.summary);}});
+   }).catch(error=>{if(planner.isConnected)planner.replaceChildren(el('p','tk2m-prio-error',error.message));});
   }
   return o;
  }
