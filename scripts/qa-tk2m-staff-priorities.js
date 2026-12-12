@@ -125,6 +125,11 @@ async function exercise(db,browser){
  // same disposable database. All other requests are intercepted/aborted.
  const js=read('public/js/tk2m-staff-priorities.js')+'\n'+read('public/js/tk2m-quick-communications.js');
  const css=read('public/css/tk2m-quick-communications.css')+'\n'+read('public/css/tk2m-staff-priorities.css');
+ // Exercise the real priority-aware briefing query before rendering. A
+ // database failure must fail at its cause rather than a modal timeout.
+ const priorityBrief=await dailyBrief(db,20,afternoon,{includeActions:true,includePriorities:true});
+ assert.equal(priorityBrief.prompts.afternoon.pending,true);
+ assert.equal(priorityBrief.actionSummary.staffId,20);
  const context=await browser.newContext({viewport:{width:390,height:850}}),page=await context.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{
@@ -136,7 +141,7 @@ async function exercise(db,browser){
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,afternoon)});
    if(url.pathname==='/api/tk2m/priorities/submit')return route.fulfill({json:await svc.submitPlan(db,other,body,afternoon)});
-  }catch(e){return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  }catch(e){if(!e.status||e.status>=500)console.error('Priority browser fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
   return route.abort();
  });
  try{
@@ -183,7 +188,7 @@ async function exercise(db,browser){
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,firstMorning)});
    if(url.pathname==='/api/tk2m/priorities/submit')return route.fulfill({json:await svc.submitPlan(db,other,body,firstMorning)});
-  }catch(e){return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  }catch(e){if(!e.status||e.status>=500)console.error('Priority browser fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
   return route.abort();
  });
  try{
