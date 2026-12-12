@@ -3,7 +3,7 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
-const {loadCases,TYPES,canManage,canSee,summarize}=require('../services/tk2m-review-cases');
+const {loadCases,TYPES,canManage,canSee,summarize,findUniqueCase}=require('../services/tk2m-review-cases');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const {candidatesForCase,formatted:formatMergeValue}=require('../services/tk2m-merge-planner');
 const router=express.Router();
@@ -106,7 +106,7 @@ router.get('/data-review/case/:id',protectedPage,reviewSession,authorize,async(r
     const id=String(req.params.id||'');
     if(!hex.test(id))return alertPage(res,404,'Case identifier not found.');
     const all=await authenticatedCases(req);
-    const selected=all.find(x=>x.id===id);
+    const selected=findUniqueCase(all,id);
     if(!selected)return alertPage(res,404,'This case is not available to your account or has been resolved in the current data.');
     let history=[];
     if(all.decisionsAvailable) {
@@ -153,7 +153,7 @@ router.post('/data-review/case/:id/decision',protectedPage,requireAuth,authorize
       return alertPage(res,403,'Only a manager or owner can verify a case. Staff can flag it for correction or hold.');
     if(note.length<12)return alertPage(res,422,'Please write at least 12 characters explaining the decision.');
     const all=await authenticatedCases(req);
-    const selected=all.find(x=>x.id===id);
+    const selected=findUniqueCase(all,id);
     if(!all.decisionsAvailable)return alertPage(res,503,'Review decisions are temporarily unavailable. No changes have been saved. Contact an administrator to install the required review schema.');
     if(!selected)return alertPage(res,409,'The case has been resolved or is no longer assigned to you. Reload the queue.');
     if(String(req.body.source_hash||'')!==selected.fingerprint)
@@ -166,7 +166,7 @@ router.post('/data-review/case/:id/decision',protectedPage,requireAuth,authorize
       await conn.beginTransaction();
       if(req.fullReview&&!canManage(req.session.user)){
         if(!await delegation.inTransaction(req,res,conn,'reviews.decide')){await conn.rollback();return alertPage(res,403,'Your additional review responsibility has been withdrawn.');}
-        const current=(await authenticatedCases(req,conn)).find(x=>x.id===id);
+        const current=findUniqueCase(await authenticatedCases(req,conn),id);
         if(!current||current.fingerprint!==selected.fingerprint){await conn.rollback();return alertPage(res,409,'The underlying review evidence changed. Reload the case.');}
       }
       const [prev]=await conn.execute('SELECT revision FROM tk2m_review_decisions WHERE case_id=? FOR UPDATE',[id]);
