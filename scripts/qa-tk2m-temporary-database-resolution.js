@@ -297,6 +297,8 @@ test('responsive actual template in Chromium when browser test is requested',{sk
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'individual group list horizontal overflow '+width);
    await page.getByRole('link',{name:/Different references and master relationship flag/}).click();
    await page.waitForURL(/category=both/);
+   assert.equal(await page.locator('a[aria-current="page"]').count(),1);
+   assert.match(await page.locator('a[aria-current="page"]').textContent(),/Different references and master relationship flag/);
    await page.getByRole('link',{name:'Inspect blocked group'}).click();
    await page.waitForURL(/\/individual-evidence\/11$/);
    assert.equal(await page.getByRole('heading',{name:'Connected customer records'}).count(),1);
