@@ -19,7 +19,7 @@ async function assertOwner(db,user,lock=false){
 async function listOwners(db,user,now=new Date()){
  await assertOwner(db,user);
  const [rows]=await db.execute("SELECT s.id,s.full_name, r.acknowledged_at requested_at,d.acknowledged_at dismissed_at FROM staff_users s LEFT JOIN staff_attention_acknowledgments r ON r.staff_id=s.id AND r.source_kind=? AND r.source_id=? LEFT JOIN staff_attention_acknowledgments d ON d.staff_id=s.id AND d.source_kind=? AND d.source_id=? WHERE s.role='owner' AND "+staffSql.replace(/\b(id|is_active|deleted_at|password_hash|role|username|full_name)\b/g,'s.$1')+" ORDER BY s.full_name,s.id",[REQUEST,dayId(now),DONE,dayId(now)]);
- return {ok:true,available:beforeAfternoon(now),day:dayAt(now),recipients:rows.map(r=>({id:id(r.id),name:r.full_name,status:r.dismissed_at?'dismissed':r.requested_at?'requested':'not_requested'}))};
+ return {ok:true,available:beforeAfternoon(now),day:dayAt(now),recipients:await Promise.all(rows.map(async r=>({id:id(r.id),name:r.full_name,status:r.dismissed_at||await slotAcknowledged(db,Number(r.id),'afternoon',now)?'dismissed':r.requested_at?'requested':'not_requested'})))};
 }
 async function requestEarlyReview(db,user,input,now=new Date()){
  if(!beforeAfternoon(now))throw fail(409,'The normal 16:30 review is now available.');
