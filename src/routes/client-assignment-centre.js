@@ -429,3 +429,5 @@ router.post('/client-claims/:id/owner-decision',requireAuth,async(req,res,next)=
 });
 
 module.exports = router;
+// Shared read-only evidence inventory for the temporary owner workspace.
+module.exports.loadAccountGroups = loadAccountGroups;

@@ -1,0 +1,90 @@
+'use strict';
+const assert=require('node:assert/strict');
+const test=require('node:test');
+const path=require('node:path');
+const express=require('express');
+const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/routes/temporary-database-resolution');
+const now=Date.parse('2026-12-12T14:00:00+02:00');
+const owner={id:1,role:'owner',is_active:1,deleted_at:null};
+const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
+function cases(){const a=Array.from({length:27},(_,i)=>c(i+1));a.push(c(28,'hold'),c(29,'needs_update'),c(30,'verified'),c(31,'keep_separate'),c(32,'stale'),c(32,'verified'));a.decisionsAvailable=true;return a;}
+const johnny={CLOSE_AT:Date.parse('2026-12-18T00:00:00+02:00'),load:async()=>({}),groups:()=>[{lines:[{},{}],eligible:false},{lines:[{}],eligible:true}]};
+function fixtures(){let reads=0,ownerReads=0;const db={query:async(sql,args)=>{
+ assert.match(sql,/^SELECT /);reads++;
+ if(sql.includes('FROM staff_users WHERE id=')){ownerReads++;return [[{...owner,id:args[0]}]];}
+ if(sql.includes('COUNT(DISTINCT id)'))return [[{n:4}]];
+ if(sql.includes('AS ')||sql.includes('fixed_count'))return [[{lines:4,accounts:1,fixed_count:0,tasks:4,upgrades:0}]];
+ throw Error('Unexpected fixture query');
+ }};
+ return {db,counts:()=>({reads,ownerReads}),loadCases:async()=>cases(),loadGroups:async()=>[{ownership_disputed:true,can_reconcile:true},{ownership_incomplete:true,can_reconcile:false},{pending_claim_id:4,can_reconcile:true}],johnny};
+}
+test('only the two active owner identities within time window are admitted',()=>{
+ assert.equal(authorised(owner,owner,now),true);
+ assert.equal(authorised({id:9,role:'owner'},{...owner,id:9},now),true);
+ for(const u of [{id:2,role:'owner'},{id:1,role:'manager'},{id:1,role:'staff'},null])assert.equal(authorised(u,owner,now),false);
+ for(const r of [{...owner,is_active:0},{...owner,deleted_at:'2026-12-12'},{...owner,role:'manager'},null])assert.equal(authorised(owner,r,now),false);
+ assert.equal(authorised(owner,owner,CLOSE_AT),false);
+});
+test('queue pages, filters, pending states, collision and review counts',()=>{
+ const a=queue(cases(),{});
+ assert.equal(a.total,32);assert.equal(a.open,30);assert.equal(a.reviewed,2);assert.equal(a.collisions,1);assert.equal(a.rows.length,25);
+ assert.equal(queue(cases(),{page:99}).rows.length,5);
+ assert.equal(queue(cases(),{state:'hold'}).filtered,1);
+ assert.equal(queue(cases(),{state:'needs_update'}).filtered,1);
+ assert.equal(queue(cases(),{state:'keep_separate'}).filtered,1);
+ assert.equal(queue(cases(),{q:'Synthetic 31',state:'all'}).filtered,1);
+ assert.equal(queue(cases(),{kind:'not-allowed',state:'not-allowed',page:-9}).kind,'all');
+});
+test('unavailable sources do not silently become zero',async()=>{
+ const f=fixtures();const n=await inventory(f.db,f.loadGroups,johnny,now);
+ assert.deepEqual(n.ownership,{total:3,ready:1,blocked:2,pending:1});
+ assert.equal(n.archived.total,4);assert.equal(n.unavailable.fixed,0);assert.equal(n.johnny.lines,3);
+ const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
+ assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
+});
+async function serve(t,{clock=()=>now,source=cases,active=true}={}){
+ const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
+ app.use('/public',express.static(path.join(__dirname,'../public')));
+ app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
+ const loadCases=async()=>source();
+ const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);}};
+ app.use(createRouter({...f,db:database,loadCases,requireAuth:(req,res,next)=>req.session.user?next():res.redirect('/login'),now:clock}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const url='http://127.0.0.1:'+server.address().port+PATH;
+ return {url,counts:f.counts};
+}
+test('actual HTTP route protects data, rejects writes, escapes fields and renders correct links',async t=>{
+ const {url,counts}=await serve(t,{source:()=>{const a=cases();a[0].label='<script>synthetic</script>';return a;}});
+ const get=(role,id=1,qs='')=>fetch(url+qs,{redirect:'manual',headers:role?{'x-test-role':role,'x-test-id':String(id)}:{}});
+ let r=await get(null);assert.equal(r.status,302);assert.equal(counts().reads,0);
+ for(const [role,id] of [['staff',1],['manager',1],['owner',2]]){r=await get(role,id);assert.equal(r.status,403);}
+ assert.equal(counts().reads,0);
+ r=await get('owner',1,'?state=all');assert.equal(r.status,200);assert.match(r.headers.get('cache-control'),/no-store/);assert.match(r.headers.get('x-robots-tag'),/noindex/);
+ const html=await r.text();assert.match(html,/Database Resolution Centre/);assert.match(html,/Compare evidence and record decision/);assert.match(html,/Plan combination \(no merge\)/);assert.match(html,/no new bulk merge/i);assert.match(html,/&lt;script&gt;synthetic&lt;\/script&gt;/);assert.doesNotMatch(html,/<script>synthetic<\/script>/);assert.match(html,/\/backoffice\/monthly-import-management/);
+ r=await get('owner',9,'?state=hold');assert.equal(r.status,200);
+ const before=counts().reads;
+ r=await fetch(url,{method:'POST',headers:{'x-test-role':'owner','x-test-id':'1'},redirect:'manual'});assert.equal(r.status,405);assert.equal(counts().reads,before);
+ r=await fetch(url,{method:'DELETE',redirect:'manual'});assert.equal(r.status,405);assert.equal(counts().reads,before);
+});
+test('expired and inactive sessions never load case data',async t=>{
+ const old=await serve(t,{clock:()=>CLOSE_AT});
+ let r=await fetch(old.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,410);assert.equal(old.counts().reads,0);
+ const inactive=await serve(t,{active:false});r=await fetch(inactive.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,403);assert.equal(inactive.counts().reads,0);
+});
+test('responsive actual template in Chromium when browser test is requested',{skip:!process.env.QA_PLAYWRIGHT||!process.env.QA_CHROME},async t=>{
+ const {chromium}=require(process.env.QA_PLAYWRIGHT);const {url}=await serve(t);
+ const browser=await chromium.launch({executablePath:process.env.QA_CHROME,headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
+ for(const width of [320,390,768,1280])for(const colorScheme of ['light','dark']){
+  const page=await browser.newPage({viewport:{width,height:900},colorScheme,extraHTTPHeaders:{'x-test-role':'owner','x-test-id':'1'}});
+  try{
+   await page.goto(url,{waitUntil:'domcontentloaded'});
+   assert.equal(await page.getByRole('heading',{name:'Database Resolution Centre',exact:true}).count(),1);
+   assert.ok(await page.getByRole('link',{name:'Compare evidence and record decision'}).count()>0);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'horizontal overflow '+width+' '+colorScheme);
+   await page.getByLabel('Status',{exact:true}).selectOption('hold');
+   await page.getByRole('button',{name:'Filter cases'}).click();
+   await page.waitForURL(/state=hold/);
+   assert.equal(await page.getByRole('link',{name:'Compare evidence and record decision'}).count(),1);
+  }finally{await page.close();}
+ }
+});

@@ -425,6 +425,22 @@ if (CRM_LIVE_MODE) {
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');
 app.use('/', clientAssignmentCentre);
 if (BASE_PATH) app.use(BASE_PATH, clientAssignmentCentre);
+ 
+// Separate, expiring owner-only database cleanup workspace. No OS menu entry,
+// new credentials, legacy UAT cleanup activation or business-data writer.
+if (CRM_LIVE_MODE) {
+  const resolution = require('./src/routes/temporary-database-resolution');
+  const resolutionRouter = resolution.createRouter({
+    db,
+    requireAuth: require('./src/middleware/auth').requireAuth,
+    loadCases: require('./src/services/tk2m-review-cases').loadCases,
+    loadGroups: clientAssignmentCentre.loadAccountGroups,
+    johnny: require('./src/services/temporary-johnny-reassignment')
+  });
+  app.use('/', resolutionRouter);
+  if (BASE_PATH) app.use(BASE_PATH, resolutionRouter);
+}
+
 
 // UENT customer follow-through and upgrade review workflows.
 const blackFridayCampaign = require('./src/routes/black-friday-campaign');

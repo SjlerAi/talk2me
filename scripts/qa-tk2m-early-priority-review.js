@@ -57,21 +57,31 @@ async function exercise(db,browser){
   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
   if(url.pathname==='/qa-early-review')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><div id="my-priorities"></div><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:second,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("my-priorities"));</script></body></html>'});
   try{
+   if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
    if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,42,now,options)});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await priority.getMine(db,second,now),csrf:'synthetic-csrf'}});
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await priority.observe(db,second,route.request().postDataJSON(),now)});
-  }catch(e){return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  }catch(e){console.error('Early review fixture service failure:',url.pathname,e.status||500,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
   return route.abort();
  });
  try{
+  // The production observer admits display only in an actually foreground browser.
+  // Await its real database-backed receipt before exercising dismissal; do not
+  // treat a rendered modal or a mock acknowledgement as proof of observation.
+  const displayReceipt=page.waitForResponse(r=>r.url().endsWith('/api/tk2m/priorities/observe')&&r.request().postDataJSON()?.context==='early_afternoon'&&r.request().postDataJSON()?.event==='displayed');
   await page.goto('https://crm.tk2m.co.za/qa-early-review');await page.bringToFront();
+  await page.waitForFunction(()=>document.visibilityState==='visible'&&document.hasFocus());
   const dialog=page.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
   await dialog.getByText('16:30 DAILY FOLLOW-UP — REQUESTED EARLY',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Set My Priorities for Tomorrow'}).waitFor();
   assert.equal(await dialog.getByRole('combobox',{name:'Priority 1 source'}).count(),1);
   await dialog.getByRole('combobox',{name:'Priority 1 source'}).selectOption('task:42');
   assert.equal(await dialog.getByRole('combobox',{name:'Priority 1 source'}).inputValue(),'task:42');
-  await dialog.getByRole('button',{name:'Dismiss without submitting'}).click();await dialog.waitFor({state:'hidden'});assert.deepEqual(errors,[]);
+  const displayed=await displayReceipt;assert.equal(displayed.status(),200);const observed=await displayed.json();assert.match(observed.viewId,/^[a-f0-9-]{36}$/);
+  const ackReceipt=page.waitForResponse(r=>r.url().endsWith('/api/tk2m/priorities/observe')&&r.request().postDataJSON()?.context==='early_afternoon'&&r.request().postDataJSON()?.event==='dismissed');
+  await dialog.getByRole('button',{name:'Dismiss without submitting'}).click();
+  const acknowledged=await ackReceipt;assert.equal(acknowledged.status(),200);assert.equal((await acknowledged.json()).acknowledged,true);assert.equal(acknowledged.request().postDataJSON().viewId,observed.viewId);
+  try{await dialog.waitFor({state:'hidden'});}catch(e){console.error('Early review modal after acknowledgement:',await dialog.locator('[data-tk2m-brief-error]').textContent());throw e;}assert.deepEqual(errors,[]);
  }finally{await context.close();}
  assert.equal(await early.pendingEarlyReview(db,42,now),false);
  assert.equal((await dailyBrief(db,42,after,options)).prompts.afternoon.pending,false);

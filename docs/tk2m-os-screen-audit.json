@@ -1359,6 +1359,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/temporary-database-resolution.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/temporary-cleanup/database-resolution",
+      "purpose": "One-time owner database resolution workspace with live inventory and canonical review actions",
+      "scope": "Read-only inventory; no new business-data writes; existing protected review/ownership/import/customer workflows",
+      "roles": "Exact two active authorised owners; deny staff/manager/other owner identities; live-only",
+      "disposition": "Temporary standalone link, no CRM navigation; automatic expiry 15 January 2027 SAST or controlled earlier removal",
+      "evidence": "Source candidate; exact CI and live acceptance required",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/temporary-johnny-reassignment.ejs",
       "group": "data management and review",
       "kind": "screen-or-state",
