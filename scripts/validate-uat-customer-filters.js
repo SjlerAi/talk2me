@@ -205,6 +205,24 @@ async function routeCase(user,query) {
   const render=(role,client,view='prospects')=>ejs.render(template,{...fixture,currentUser:{id:7,role},clients:[client],view},renderOptions);
   const manager=render('manager',row);assert.match(manager,/value="won_sale"/);assert.match(manager,/Archive prospect<\/summary>/);assert.match(manager,/name="reason" required/);
   const unassigned=render('manager',{...row,assigned_staff_id:null});assert.doesNotMatch(unassigned,/value="won_sale"/);assert.match(unassigned,/Assign staff before confirming sale/);
+  // An existing assignment may reference a staff member excluded from the
+  // active-only roster. Its visible selection must agree with the stored ID.
+  for(const role of ['owner','manager']){
+    const active=render(role,row);
+    assert.match(active,/<select name="assigned_staff_id"[^>]+data-original-value="7">/);
+    assert.match(active,/<option value="7" selected>Jonathan Olivier<\/option>/);
+    assert.doesNotMatch(active,/data-unavailable-current/);
+    const former=render(role,{...row,assigned_staff_id:99,assigned_staff_name:'QA Former Staff <review>'});
+    assert.match(former,/<select name="assigned_staff_id"[^>]+data-original-value="99">/);
+    assert.match(former,/<option value="99" selected data-unavailable-current>QA Former Staff &lt;review&gt; — unavailable \(current assignment\)<\/option>/);
+    assert.doesNotMatch(former,/<option value="" selected>Unassigned/);
+    const unknown=render(role,{...row,assigned_staff_id:'100',assigned_staff_name:null});
+    assert.match(unknown,/<option value="100" selected data-unavailable-current>Current assignment unavailable — review required<\/option>/);
+    const none=render(role,{...row,assigned_staff_id:null,assigned_staff_name:null});
+    assert.match(none,/<select name="assigned_staff_id"[^>]+data-original-value="">/);
+    assert.match(none,/<option value="" selected>Unassigned<\/option>/);
+    assert.doesNotMatch(none,/data-unavailable-current/);
+  }
   const displayEnriched=render('manager',{...row,line_status:'active',master_account_number:'Display-only',archiveProtection:''});assert.match(displayEnriched,/value="archive"/);
   const unavailable=render('manager',{...row,archiveProtection:undefined});assert.doesNotMatch(unavailable,/value="archive"/);assert.match(unavailable,/Archive eligibility unavailable/);
   const protectedRow=render('manager',{...row,account_number:'QA123',archiveProtection:'Linked account — review first'});assert.doesNotMatch(protectedRow,/value="archive"/);assert.match(protectedRow,/Linked account — review first/);
