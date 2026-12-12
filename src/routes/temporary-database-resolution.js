@@ -19,6 +19,7 @@ function queue(cases,query={}){
  const byId=new Map(),collisions=new Set();
  for(const c of cases){
   if(!/^[a-f0-9]{64}$/.test(c.id||'')||!kinds.includes(c.kind))continue;
+  if(c.collision)collisions.add(c.id);
   if(byId.has(c.id))collisions.add(c.id);
   else byId.set(c.id,c);
  }
