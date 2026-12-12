@@ -164,6 +164,24 @@ function findUniqueCase(cases,id){
   const matches=cases.filter(c=>c.id===id);
   return matches.length===1&&!matches[0].collision?matches[0]:null;
 }
+// A master snapshot is evidence, not a current review-case identifier.
+// Require two distinct original CRM sources to belong to the exact current,
+// visible repeated-phone case. Never route a stale phone to unrelated clients.
+function linkedDuplicatePhoneCaseId(service,evidence,sources,cases){
+  if(service?.link_state!=='needs_conflict_review' ||
+     !Array.isArray(evidence?.issues) ||
+     !evidence.issues.includes('multiple_active_crm_rows_same_phone'))return null;
+  const phone=normPhone(service.phone);
+  if(!phone)return null;
+  const item=findUniqueCase(cases,hash('tk2m-review-v1:duplicate_phone:'+phone));
+  if(!item||item.kind!=='duplicate_phone'||item.details?.phone!==phone)return null;
+  const originalIds=new Set((sources||[]).filter(s=>s.source_type==='client')
+    .map(s=>Number(s.source_id)).filter(i=>Number.isSafeInteger(i)&&i>0));
+  const verifiedIds=new Set((item.members||[]).filter(c=>
+    Number(c.is_active)===1&&normPhone(c.cell_number_normalised||c.cell_number)===phone&&originalIds.has(Number(c.id))
+  ).map(c=>Number(c.id)));
+  return verifiedIds.size>=2?item.id:null;
+}
 function summarize(cases) {
   const kinds=Object.fromEntries(Object.keys(TYPES).map(k=>[k,{total:0,pending:0,stale:0,done:0}]));
   let pending=0,stale=0,done=0;
@@ -175,4 +193,4 @@ function summarize(cases) {
   }
   return {kinds,total:cases.length,pending,stale,done};
 }
-module.exports={loadCases,TYPES,canManage,canSee,summarize,normPhone,hash,uniqueClients,findUniqueCase};
+module.exports={loadCases,TYPES,canManage,canSee,summarize,normPhone,hash,uniqueClients,findUniqueCase,linkedDuplicatePhoneCaseId};
