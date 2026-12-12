@@ -50,7 +50,7 @@
   <section class="panel" id="resolve-account">
     <div class="tag">ACTION REQUIRED · OWNER OR MANAGER</div>
     <h2>Resolve this conflict here</h2>
-    <p><strong>Do not leave this page to make the decision.</strong> Compare the CRM record with the imported Vodacom record, then select the correct action. This does not merge the two customer accounts or delete any lines.</p>
+    <p><strong>Review the original evidence before any decision.</strong> A simple account choice is available only when the current records satisfy the resolver's safeguards. This does not merge customer accounts or delete any lines.</p>
     <% if(recordedDecision){ %>
       <div class="notice"><strong>Previous decision:</strong>
         <%= recordedDecision.resolution_mode==='needs_info'?'Could not confirm yet':
@@ -66,8 +66,13 @@
       <p>Open the relevant original records below, or use
         <a href="<%= basePath %>/grouped-upgrade-accounts/master-review">the conflict queue</a>
         to take the appropriate duplicate/customer action.</p>
-      <% if(evidence.issues?.includes('multiple_active_crm_rows_same_phone')&&service.phone){ %>
-        <a class="back" href="<%= basePath %>/temporary-cleanup/review/same_account_phone/<%= '27'+service.phone.slice(1) %>">Review repeated CRM records</a>
+      <% if(evidence.issues?.includes('multiple_active_crm_rows_same_phone')){ %>
+        <% if(typeof repeatedReviewCaseId!=='undefined'&&repeatedReviewCaseId){ %>
+          <a class="back" href="<%= basePath %>/data-review/case/<%= repeatedReviewCaseId %>">Review repeated CRM records</a>
+          <p class="note">Compare the current customer and contract records before recording a separate review decision. This does not clear the master-service conflict or release a transfer.</p>
+        <% }else{ %>
+          <p class="note">No exact current repeated-record case could be verified for this account. Inspect the original records below; the conflict remains open.</p>
+        <% } %>
       <% } %>
     <% }else if(resolution){ %>
       <p class="steps">Step 1 — Compare the two existing account records</p>
