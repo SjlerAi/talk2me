@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr422-database-resolution-20261212-01",
-  "release_branch": "release/tk2m-pr422-database-resolution-20261212",
-  "release_sha": "c70d1705ca34036c2862741153cbac983aba1a0e",
+  "request_id": "tk2m-pr423-resolution-inventory-20261212-01",
+  "release_branch": "release/tk2m-pr423-resolution-inventory-20261212",
+  "release_sha": "b73b0b989b555966bd739c2df4029902d4bad147",
   "expected_previous_sha": "c70d1705ca34036c2862741153cbac983aba1a0e",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
