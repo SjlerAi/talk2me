@@ -30,19 +30,62 @@ function classifyReference(row){
  if(ACCOUNT_REFS.has(column))return {target:'account',basis:'named reference — verify meaning'};
  return null;
 }
+// A production-sized information_schema is substantially larger than the
+// synthetic fixture. Discover metadata with separate schema-scoped reads,
+// without correlated information_schema scans or an unbounded retry.
+const MAX_METADATA_ROWS=8192,MAX_TABLES=512;
+const priorityTables=new Set(['clients','customer_accounts','client_assignments','mobile_base_current','mobile_events','staff_tasks','inquiries','customer_followups','customer_callbacks','fixed_accounts','crm_master_services']);
+class MetadataUnavailable extends Error {
+ constructor(stage,reason){super('Preservation metadata unavailable');this.stage=stage;this.reason=reason;}
+}
+function safeMetadataReason(error){
+ if(['ER_STATEMENT_TIMEOUT','ER_QUERY_TIMEOUT','ER_QUERY_INTERRUPTED','PROTOCOL_SEQUENCE_TIMEOUT'].includes(error?.code)||[1317,1969,3024].includes(error?.errno))return 'the bounded metadata query did not finish';
+ if(['ER_TABLEACCESS_DENIED_ERROR','ER_COLUMNACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_SPECIFIC_ACCESS_DENIED_ERROR'].includes(error?.code))return 'the database account cannot inspect the required metadata';
+ if(['ER_PARSE_ERROR','ER_NOT_SUPPORTED_YET'].includes(error?.code))return 'the metadata query was not supported by this database';
+ return 'the metadata query could not be completed';
+}
+function preservationProblem(error){
+ return error instanceof MetadataUnavailable?
+  'Relationship inventory unavailable at '+error.stage+': '+error.reason+'. No preservation or execution approval can be inferred.':
+  'Relationship inventory unavailable. No preservation or execution approval can be inferred.';
+}
+async function discoverMetadata(conn,scope,{clock,start}){
+ const query=async(stage,sql,args=[],limit=MAX_METADATA_ROWS)=>{
+  if(clock()-start>=MAX_MS)throw new MetadataUnavailable(stage,'the inspection time limit was reached');
+  let rows;
+  try{[rows]=await conn.query('SET STATEMENT max_statement_time=1.5 FOR '+sql,args);}
+  catch(error){throw new MetadataUnavailable(stage,safeMetadataReason(error));}
+  if(!Array.isArray(rows))throw new MetadataUnavailable(stage,'the database returned an unexpected metadata result');
+  if(rows.length>limit)throw new MetadataUnavailable(stage,'the bounded metadata inventory was exceeded');
+  return rows;
+ };
+ const schemas=await query('database identity','SELECT DATABASE() schema_name',[],1);
+ const schema=schemas[0]?.schema_name;
+ if(typeof schema!=='string'||!schema||schema.length>64)throw new MetadataUnavailable('database identity','the current database could not be verified');
+ const tables=await query('base tables',"SELECT TABLE_NAME table_name,ENGINE engine FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME LIMIT ?",[schema,MAX_TABLES+1],MAX_TABLES);
+ const tableMap=new Map(tables.map(t=>[t.table_name,t.engine]));
+ const fkRows=await query('declared references',"SELECT TABLE_NAME table_name,COLUMN_NAME column_name,REFERENCED_TABLE_NAME fk_target FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND REFERENCED_TABLE_SCHEMA=? AND REFERENCED_TABLE_NAME IN ('clients','customer_accounts') AND REFERENCED_COLUMN_NAME='id' ORDER BY TABLE_NAME,COLUMN_NAME,REFERENCED_TABLE_NAME LIMIT ?",[schema,schema,MAX_METADATA_ROWS+1]);
+ const key=(t,c)=>JSON.stringify([t,c]),foreign=new Map();
+ for(const r of fkRows){
+  if(!tableMap.has(r.table_name))continue;
+  const k=key(r.table_name,r.column_name);
+  if(foreign.has(k)&&foreign.get(k)!==r.fk_target)throw new MetadataUnavailable('declared references','a column has conflicting declared targets');
+  foreign.set(k,r.fk_target);
+ }
+ const fkTables=[...new Set(fkRows.filter(r=>tableMap.has(r.table_name)).map(r=>r.table_name))];
+ const names=[...CLIENT_REFS,...ACCOUNT_REFS];
+ const columns=await query('reference columns',"SELECT TABLE_NAME table_name,COLUMN_NAME column_name,DATA_TYPE data_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND (COLUMN_NAME IN (?) OR (TABLE_NAME IN ('clients','customer_accounts') AND COLUMN_NAME='id')"+(fkTables.length?' OR TABLE_NAME IN (?)':'')+") ORDER BY TABLE_NAME,COLUMN_NAME LIMIT ?",[schema,names,...(fkTables.length?[fkTables]:[]),MAX_METADATA_ROWS+1]);
+ const raw=columns.filter(r=>tableMap.has(r.table_name)).map(r=>({...r,engine:tableMap.get(r.table_name),fk_target:foreign.get(key(r.table_name,r.column_name))||null})).filter(r=>classifyReference(r));
+ const found=new Set(raw.map(r=>key(r.table_name,r.column_name)));
+ if(!found.has(key('clients','id'))||(scope.accounts.length&&!found.has(key('customer_accounts','id')))||[...foreign.keys()].some(k=>!found.has(k)))throw new MetadataUnavailable('reference columns','required primary or declared reference metadata is missing');
+ const relevantTables=[...new Set(raw.map(r=>r.table_name))];
+ const indexes=await query('reference indexes',"SELECT TABLE_NAME table_name,COLUMN_NAME column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME IN (?) AND SEQ_IN_INDEX=1 ORDER BY TABLE_NAME,COLUMN_NAME,INDEX_NAME LIMIT ?",[schema,relevantTables,MAX_METADATA_ROWS+1]);
+ const indexed=new Set(indexes.map(r=>key(r.table_name,r.column_name)));
+ return raw.map(r=>({...r,indexed:indexed.has(key(r.table_name,r.column_name))?1:0})).sort((a,b)=>Number(priorityTables.has(b.table_name))-Number(priorityTables.has(a.table_name))||a.table_name.localeCompare(b.table_name)||a.column_name.localeCompare(b.column_name));
+}
 async function inspectPreservation(conn,item,{clock=Date.now}={}){
  const scope=scopeFor(item),start=clock();
- const names=[...CLIENT_REFS,...ACCOUNT_REFS];
- // Discover declared references even when the column has an unconventional
- // name. Only base tables; derived views and JSON/phone joins need separate
- // investigation and are expressly not represented as covered.
- const [raw]=await conn.query(
-  "SET STATEMENT max_statement_time=2 FOR SELECT c.TABLE_NAME table_name,c.COLUMN_NAME column_name,c.DATA_TYPE data_type,t.ENGINE engine,"+
-  "(SELECT MIN(k.REFERENCED_TABLE_NAME) FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.REFERENCED_TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IN ('clients','customer_accounts') AND k.REFERENCED_COLUMN_NAME='id') fk_target,"+
-  "EXISTS(SELECT 1 FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA=c.TABLE_SCHEMA AND s.TABLE_NAME=c.TABLE_NAME AND s.COLUMN_NAME=c.COLUMN_NAME AND s.SEQ_IN_INDEX=1) indexed "+
-  "FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME "+
-  "WHERE c.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE' AND (c.COLUMN_NAME IN (?) OR (c.TABLE_NAME IN ('clients','customer_accounts') AND c.COLUMN_NAME='id') OR EXISTS(SELECT 1 FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.REFERENCED_TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IN ('clients','customer_accounts') AND k.REFERENCED_COLUMN_NAME='id')) "+
-  "ORDER BY (c.TABLE_NAME IN ('clients','customer_accounts','client_assignments','mobile_base_current','mobile_events','staff_tasks','inquiries','customer_followups','customer_callbacks','fixed_accounts','crm_master_services')) DESC,c.TABLE_NAME,c.COLUMN_NAME LIMIT ?",[names,MAX_REFS+1]);
+ const raw=await discoverMetadata(conn,scope,{clock,start});
  const references=[];
  for(const row of raw.slice(0,MAX_REFS)){
   const classified=classifyReference(row);
@@ -73,4 +116,4 @@ async function inspectPreservation(conn,item,{clock=Date.now}={}){
   outstanding:references.filter(r=>r.status!=='counted').length,executionAllowed:false,
   limitation:'Direct indexed identifiers only; phone, account-number, JSON, historical, indirect and semantic relationships still require verification. Reference counts can overlap and are not an execution approval.'};
 }
-module.exports={scopeFor,classifyReference,inspectPreservation,MAX_MEMBERS,MAX_REFS};
+module.exports={scopeFor,classifyReference,inspectPreservation,preservationProblem,MAX_MEMBERS,MAX_REFS};
