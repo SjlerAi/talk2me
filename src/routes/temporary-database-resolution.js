@@ -8,7 +8,7 @@ const OWNER_IDS=new Set([1,9]);
 const OPEN=new Set(['pending','stale','hold','needs_update']);
 const STATES=new Set([...OPEN,'verified','keep_separate','all','open']);
 const id=v=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):null;
-const positive=v=>Number.isSafeInteger(Number(v))&&Number(v)>=0?Number(v):null;
+const positive=v=>v!=null&&String(v).trim()!==''&&Number.isSafeInteger(Number(v))&&Number(v)>=0?Number(v):null;
 const str=v=>String(v??'').trim();
 function authorised(user,row,now){
  return Number(now)<CLOSE_AT&&OWNER_IDS.has(id(user?.id))&&user?.role==='owner'&&
