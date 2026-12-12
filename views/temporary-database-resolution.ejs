@@ -9,6 +9,27 @@
 <main>
 <p class="muted">Live snapshot: <%= generatedAt %> SAST · Access closes <%= expires %>. The ordinary CRM menus are unchanged.</p>
 <div class="warn"><strong>Safety rule:</strong> a matching phone or name is not proof of a duplicate. Review decisions do not merge, archive or change contracts. Use the existing protected correction screens; where they cannot safely apply a correction, keep the case open. There is no new bulk merge, general restoration or unverified supplier import action.</div>
+<% if(typeof evidence!=='undefined'&&evidence){ const report=evidence.report; %>
+<div class="actions"><a class="button secondary" href="<%= path %>">Back to resolution queue</a><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/case/<%= evidence.item.id %>">Compare original records ↗</a></div>
+<h2>Contract and relationship preservation evidence</h2>
+<div class="card"><h3><%= evidence.item.label %></h3><p><%= evidence.item.kindLabel %> · Current case, not a confirmed duplicate.</p><div class="warn"><strong>Read-only investigation.</strong> No combination, transfer, archive or restoration can be executed from this view. Counts may overlap; missing evidence is never proof that a record can be removed.</div></div>
+<% if(evidence.problem){ %><div class="warn" role="alert"><%= evidence.problem %></div><% }else{ %>
+<div class="grid">
+<div class="card"><h3>Distinct CRM records</h3><div class="metric"><%= report.scope.clients.length %></div><p>Customer record IDs: <%= report.scope.clients.join(', ') %></p></div>
+<div class="card"><h3>Linked account identities</h3><div class="metric"><%= report.scope.accounts.length %></div><p><%= report.scope.unlinked %> record(s) lack a recorded numeric account link.</p></div>
+<div class="card"><h3>Distinct contract signatures</h3><div class="metric"><%= report.scope.contractSignatures %></div><p><%= report.scope.contractSignatures>1?'Different contract evidence exists. Preserve every separate line.':'Matching displayed fields do not establish duplicate identity.' %></p></div>
+<div class="card"><h3>Direct reference columns checked</h3><div class="metric"><%= report.checked %></div><p><%= report.outstanding %> not measured.<%= report.truncated?' Inventory exceeded the bounded scan.':'' %></p></div>
+</div>
+<div class="warn"><strong>Execution remains blocked.</strong> <%= report.limitation %></div>
+<% const measured=report.references.filter(r=>r.status==='counted'&&r.counts.length);const empty=report.references.filter(r=>r.status==='counted'&&!r.counts.length);const pending=report.references.filter(r=>r.status!=='counted'); %>
+<section class="queue"><h2>Linked records found</h2><% if(!measured.length){ %><p>No matching rows returned from the measured direct references; other sources still require investigation.</p><% } %>
+<% for(const r of measured){ %><article class="row"><div class="rowHead"><h3><%= r.table %> · <%= r.column %></h3><span class="tag"><%= r.target %> reference</span></div><p class="muted"><%= r.basis %></p><p><%= r.counts.map(c=>'#'+c.id+': '+c.count+' row(s)').join(' · ') %></p></article><% } %></section>
+<section class="queue" style="margin-top:12px"><h2>Evidence still requiring inspection</h2><% if(!pending.length){ %><p>No unchecked reference columns within this bounded direct scan. Indirect and historical relationships are not covered.</p><% } %>
+<% for(const r of pending){ %><article class="row"><h3><%= r.table %> · <%= r.column %></h3><p><%= r.status %> · <%= r.basis %></p></article><% } %></section>
+<details class="card" style="margin-top:12px"><summary>Measured references with no matching rows (<%= empty.length %>)</summary><% for(const r of empty){ %><p><%= r.table %> · <%= r.column %> — no matching rows (<%= r.basis %>)</p><% } %></details>
+<% } %>
+<footer>Temporary owner-only evidence view. No database records have been changed by this inspection.</footer>
+<% }else{ %>
 <% if(!data.decisionsAvailable){ %><div class="warn" role="alert">Decision storage could not be verified. Review status is provisional; do not rely on these counts as completion evidence.</div><% } %>
 <% if(data.collisions){ %><div class="warn" role="alert"><%= data.collisions %> repeated case identifiers require source investigation. Those cases remain open; their direct decision links are blocked here.</div><% } %>
 <div class="grid">
@@ -37,9 +58,10 @@
 <div class="pager"><span><strong><%= data.filtered %></strong> matching cases · Page <%= data.page %> / <%= data.pages %></span><a class="button secondary" href="<%= path %>">Refresh live counts</a></div>
 <% if(!data.rows.length){ %><p>No cases match these filters. Other queues may still require work.</p><% } %>
 <% for(const c of data.rows){ %><article class="row"><div class="rowHead"><div><span class="muted"><%= c.kindLabel %></span><h3><%= c.label %></h3></div><div class="tags"><span class="tag"><%= c.collision?'Identifier conflict — blocked':({pending:'Unreviewed',stale:'Evidence changed',verified:'Facts reviewed',keep_separate:'Keep separate',needs_update:'Needs correction',hold:'On hold'})[c.state]||'Review required' %></span></div></div><p><%= c.description %></p><p class="muted"><%= new Set((c.members||[]).map(m=>m.id)).size %> related CRM records</p>
-<% if(c.collision){ %><p>Investigate the underlying case identity before recording a decision.</p><% }else{ %><div class="actions"><a class="button" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/case/<%= c.id %>">Compare evidence and record decision ↗</a><% if(['duplicate_phone','identity','migration'].includes(c.kind)){ %><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/case/<%= c.id %>/merge">Plan combination (no merge) ↗</a><% }else{ %><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/backoffice/monthly-import-management">Review original import ↗</a><% } %></div><% } %></article><% } %>
+<% if(c.collision){ %><p>Investigate the underlying case identity before recording a decision.</p><% }else{ %><div class="actions"><a class="button" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/case/<%= c.id %>">Compare evidence and record decision ↗</a><% if(['duplicate_phone','identity','migration'].includes(c.kind)){ %><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/case/<%= c.id %>/merge">Plan combination (no merge) ↗</a><% if(['duplicate_phone','identity'].includes(c.kind)){ %><a class="button secondary" href="<%= path %>/evidence/<%= c.id %>">Inspect preservation evidence</a><% } %><% }else{ %><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/backoffice/monthly-import-management">Review original import ↗</a><% } %></div><% } %></article><% } %>
 <div class="pager"><% const pageLink=n=>path+'?'+new URLSearchParams({kind:data.kind,state:data.state,q:data.q,page:String(n)}).toString(); %><% if(data.page>1){ %><a class="button secondary" href="<%= pageLink(data.page-1) %>">Previous</a><% } %><span>Page <%= data.page %> of <%= data.pages %></span><% if(data.page<data.pages){ %><a class="button secondary" href="<%= pageLink(data.page+1) %>">Next</a><% } %></div>
 </section>
 <div class="actions"><a class="button secondary" target="_blank" rel="noopener noreferrer" href="<%= basePath %>/data-review/history">Existing decision history ↗</a></div>
 <footer>Temporary owner tool. Linked actions open in separate tabs so this queue stays available. After any decision or correction, refresh the live inventory. No duplicate menu, new credentials or independent customer-data store.</footer>
+<% } %>
 </main></body></html>
