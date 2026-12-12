@@ -6,11 +6,17 @@ const express=require('express');
 const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/routes/temporary-database-resolution');
 const {scopeFor,inspectPreservation}=require('../src/services/tk2m-resolution-preservation');
 const {listArchiveEvidence}=require('../src/services/tk2m-archive-provenance');
+const transfer=require('../src/services/temporary-johnny-reassignment');
+const {reportGroup,listGroups}=require('../src/services/tk2m-individual-blocker-evidence');
 const now=Date.parse('2026-12-12T14:00:00+02:00');
 const owner={id:1,role:'owner',is_active:1,deleted_at:null};
 const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
 function cases(){const a=Array.from({length:27},(_,i)=>c(i+1));a.push(c(28,'hold'),c(29,'needs_update'),c(30,'verified'),c(31,'keep_separate'),c(32,'stale'),c(32,'verified'));a.decisionsAvailable=true;return a;}
-const johnny={CLOSE_AT:Date.parse('2026-12-18T00:00:00+02:00'),load:async()=>({}),groups:()=>[{lines:[{},{}],eligible:false},{lines:[{}],eligible:true}]};
+function transferData(){
+ const row=(id,account_id,account_number,master_customer_key,customer_type='individual',assigned_staff_id=4)=>({id,client_name:'Synthetic '+id,account_id,account_number,master_account_number:account_number,master_customer_key,master_link_state:'linked',customer_type,assigned_staff_id,cell_number:'27800000000',upgrade_date:'2027-03-01'});
+ return {staff:[{id:4,full_name:'Johnny',is_active:1},{id:1,full_name:'Synthetic owner',is_active:1}],lines:[row(11,21,'QA-A','QA-group'),row(12,22,'QA-B','QA-group'),row(13,22,'QA-B','QA-group','business',1),row(14,23,'QA-C','QA-single')],accounts:[{id:21,account_number:'QA-A',assigned_staff_id:4},{id:22,account_number:'QA-B',assigned_staff_id:1},{id:23,account_number:'QA-C',assigned_staff_id:4}],assignments:[{id:41,client_id:11,account_number:'QA-A',assigned_staff_id:4},{id:42,client_id:12,account_number:'QA-B',assigned_staff_id:4},{id:43,client_id:13,account_number:'QA-B',assigned_staff_id:1}],claims:[{id:51,client_id:12}],fixed:[{id:61,account_id:22}],open:[{id:71,client_id:11}]};
+}
+const johnny={CLOSE_AT:transfer.CLOSE_AT,SOURCE:transfer.SOURCE,load:async()=>transferData(),groups:transfer.groups};
 function fixtures(){let reads=0,ownerReads=0;const db={query:async(sql,args)=>{
  assert.match(sql,/^SELECT /);reads++;
  if(sql.includes('FROM staff_users WHERE id=')){ownerReads++;return [[{...owner,id:args[0]}]];}
@@ -44,7 +50,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -67,7 +73,8 @@ async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=f
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
  })};
- app.use(createRouter({...f,db:database,loadCases,requireAuth:(req,res,next)=>req.session.user?next():res.redirect('/login'),now:clock}));
+ const transferSource={...johnny,load:async conn=>{if(conn!==database){assert.equal(typeof conn.rollback,'function');if(transferFailure)throw Error('synthetic private transfer failure');}return transferData();}};
+ app.use(createRouter({...f,johnny:transferSource,db:database,loadCases,requireAuth:(req,res,next)=>req.session.user?next():res.redirect('/login'),now:clock}));
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
  const url='http://127.0.0.1:'+server.address().port+PATH;
  return {url,counts:f.counts,statements};
@@ -139,6 +146,47 @@ test('archive provenance route is read-only, owner-only and renders evidence wit
  assert.equal((await fetch(expired.url+'/archive-evidence',{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
 });
+test('blocked group evidence exactly preserves canonical transfer guards and does not expose source phone numbers',()=>{
+ const data=transferData(),groups=transfer.groups(data),list=listGroups(groups,1);
+ assert.equal(groups.length,2);assert.equal(list.total,1);assert.equal(list.lines,2);
+ const g=reportGroup(groups,11,data.staff,transfer.SOURCE);
+ assert.equal(g.eligible,false);assert.equal(g.executionAllowed,false);
+ assert.deepEqual(g.reasons,groups.find(x=>x.id===11).reasons);
+ assert.ok(g.reasons.includes('Conflicting account links'));
+ assert.ok(g.reasons.includes('Mixed or unclassified account'));
+ assert.ok(g.reasons.includes('Other staff ownership on linked lines'));
+ assert.ok(g.reasons.includes('Linked fixed service'));
+ assert.ok(g.reasons.includes('Open upgrade worklist'));
+ assert.equal(g.rows.length,3);assert.equal(g.rows.filter(r=>r.sourceIndividual).length,2);
+ assert.deepEqual(g.accountIds,[21,22]);assert.deepEqual(g.accountNumbers,['QA-A','QA-B']);
+ assert.equal(g.assignments.length,3);assert.equal(g.claims.length,1);assert.equal(g.fixed.length,1);assert.equal(g.work.length,1);
+ assert.doesNotMatch(JSON.stringify(g),/27800000000|2027-03-01/);
+ assert.equal(reportGroup(groups,999,data.staff,transfer.SOURCE),null);
+ assert.equal(reportGroup([...groups,groups[0]],11,data.staff,transfer.SOURCE),null);
+ const huge={...groups[0],rows:Array.from({length:201},()=>({id:11}))};
+ assert.deepEqual(reportGroup([huge],huge.id,data.staff,transfer.SOURCE),{limited:true});
+});
+test('individual allocation evidence uses canonical read-only snapshot and refuses unauthorized or unknown groups',async t=>{
+ const {url,statements}=await serve(t);
+ const get=(role,suffix='/individual-evidence',id=1)=>fetch(url+suffix,{redirect:'manual',headers:role?{'x-test-role':role,'x-test-id':String(id)}:{}});
+ assert.equal((await get(null)).status,302);assert.equal((await get('staff')).status,403);assert.equal((await get('manager')).status,403);assert.equal((await get('owner','/individual-evidence',2)).status,403);assert.equal(statements.length,0);
+ let r=await get('owner');assert.equal(r.status,200);let html=await r.text();
+ assert.match(html,/Blocked account groups/);assert.match(html,/Inspect blocked group/);assert.match(html,/individual-evidence\/11/);assert.doesNotMatch(html,/individual-evidence\/14/);
+ assert.deepEqual(statements.slice(-4),['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ','START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY','ROLLBACK','RELEASE']);
+ r=await get('owner','/individual-evidence/11',9);assert.equal(r.status,200);html=await r.text();
+ assert.match(r.headers.get('cache-control'),/no-store/);
+ assert.match(html,/Transfer remains blocked/);assert.match(html,/Connected customer records/);assert.match(html,/customers\/11\/360/);assert.match(html,/customers\/12\/details/);assert.match(html,/Other staff ownership on linked lines/);
+ assert.doesNotMatch(html,/27800000000|2027-03-01/);
+ assert.deepEqual(statements.slice(-4),['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ','START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY','ROLLBACK','RELEASE']);
+ assert.equal((await get('owner','/individual-evidence/999')).status,404);
+ assert.equal((await get('owner','/individual-evidence/not-a-group')).status,404);
+ const before=statements.length;
+ for(const suffix of ['/individual-evidence','/individual-evidence/11'])assert.equal((await fetch(url+suffix,{method:'POST',headers:{'x-test-role':'owner'}})).status,405);
+ assert.equal(statements.length,before);
+ const failure=await serve(t,{transferFailure:true});r=await fetch(failure.url+'/individual-evidence/11',{headers:{'x-test-role':'owner'}});assert.equal(r.status,503);html=await r.text();assert.match(html,/Allocation evidence unavailable/);assert.doesNotMatch(html,/synthetic private transfer failure/);
+ assert.deepEqual(failure.statements.slice(-2),['ROLLBACK','RELEASE']);
+ const expired=await serve(t,{clock:()=>CLOSE_AT});assert.equal((await fetch(expired.url+'/individual-evidence',{headers:{'x-test-role':'owner'}})).status,410);assert.equal(expired.statements.length,0);
+});
 test('expired and inactive sessions never load case data',async t=>{
  const old=await serve(t,{clock:()=>CLOSE_AT});
  let r=await fetch(old.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,410);assert.equal(old.counts().reads,0);
@@ -188,6 +236,18 @@ test('responsive actual template in Chromium when browser test is requested',{sk
    assert.ok(await page.getByText('Execution remains blocked.',{exact:false}).count()>0);
    await assertReadableResolution(page,width,colorScheme,8);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'evidence horizontal overflow '+width+' '+colorScheme);
+   await page.goto(url,{waitUntil:'load'});
+   await page.getByRole('link',{name:'Investigate blocked groups'}).click();
+   await page.waitForURL(/\/individual-evidence$/);
+   await assertReadableResolution(page,width,colorScheme,4);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'individual group list horizontal overflow '+width);
+   await page.getByRole('link',{name:'Inspect blocked group'}).click();
+   await page.waitForURL(/\/individual-evidence\/11$/);
+   assert.equal(await page.getByRole('heading',{name:'Connected customer records'}).count(),1);
+   assert.equal(await page.getByRole('link',{name:'Open Customer 360'}).count(),3);
+   assert.ok(await page.getByText('Transfer remains blocked.',{exact:true}).count()>0);
+   await assertReadableResolution(page,width,colorScheme,10);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'individual evidence horizontal overflow '+width+' '+colorScheme);
   }finally{await page.close();}
  }
 });
