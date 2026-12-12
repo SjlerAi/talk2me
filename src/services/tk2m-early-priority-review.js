@@ -1,8 +1,9 @@
 'use strict';
-// A daily, explicitly requested early reminder is separate from the 16:30 slot.
-// Namespaced attention markers are per-recipient request and dismissal receipts;
-// neither marker marks an instruction, chat, upgrade or scheduled brief complete.
+// A legacy early request is another trigger for the same afternoon slot.
+// Explicit repeated sends use the Daily Reminder Control Centre. Neither
+// review acknowledgement completes the underlying business work.
 const {dayAt,staffSql}=require('./tk2m-staff-action-brief');
+const {slotAcknowledged}=require('./tk2m-owner-reminders');
 const REQUEST='early_brief_req',DONE='early_brief_done';
 const id=v=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):null;
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
@@ -27,18 +28,22 @@ async function requestEarlyReview(db,user,input,now=new Date()){
  const conn=await db.getConnection();
  try{
   await conn.beginTransaction();
-  const actor=await assertOwner(conn,user,true);
-  const [rows]=await conn.execute("SELECT id FROM staff_users WHERE role='owner' AND "+staffSql+" AND id IN ("+ids.map(()=>'?').join(',')+") FOR UPDATE",ids);
-  if(rows.length!==ids.length)throw fail(409,'An eligible Owner recipient is unavailable.');
+  const actor=id(user?.id);
+  if(!actor||String(user?.role||'').toLowerCase()!=='owner')throw fail(403,'Owner access required.');
+  const locked=[...new Set([...ids,actor])].sort((a,b)=>a-b);
+  const [rows]=await conn.execute("SELECT id FROM staff_users WHERE role='owner' AND "+staffSql+" AND id IN ("+locked.map(()=>'?').join(',')+") ORDER BY id FOR UPDATE",locked);
+  if(!rows.some(r=>Number(r.id)===actor))throw fail(403,'Active Owner access required.');
+  if(rows.length!==locked.length)throw fail(409,'An eligible Owner recipient is unavailable.');
   let created=0;
   for(const recipient of ids){
+   if(await slotAcknowledged(conn,recipient,'afternoon',now))continue;
    const [r]=await conn.execute("INSERT IGNORE INTO staff_attention_acknowledgments (staff_id,source_kind,source_id,source_key,ack_method) VALUES (?,?,?,?,'requested')",[recipient,REQUEST,dayId(now),'owner-early-review:'+actor]);created+=r.affectedRows;
   }
   await conn.commit();return {ok:true,requested:ids.length,created};
  }catch(e){await conn.rollback();throw e;}finally{conn.release();}
 }
 async function pendingEarlyReview(db,staffId,now=new Date()){
- if(!id(staffId)||!beforeAfternoon(now))return false;
+ if(!id(staffId)||!beforeAfternoon(now)||await slotAcknowledged(db,staffId,'afternoon',now))return false;
  const [[r]]=await db.execute("SELECT COUNT(*) n FROM staff_attention_acknowledgments a JOIN staff_users s ON s.id=a.staff_id AND s.is_active=1 AND s.deleted_at IS NULL AND s.role='owner' WHERE a.staff_id=? AND a.source_kind=? AND a.source_id=? AND NOT EXISTS (SELECT 1 FROM staff_attention_acknowledgments d WHERE d.staff_id=a.staff_id AND d.source_kind=? AND d.source_id=a.source_id)",[staffId,REQUEST,dayId(now),DONE]);
  return Number(r.n)===1;
 }
