@@ -87,7 +87,10 @@ async function inspectPreservation(conn,item,{clock=Date.now}={}){
  const scope=scopeFor(item),start=clock();
  const raw=await discoverMetadata(conn,scope,{clock,start});
  const references=[];
- for(const row of raw.slice(0,MAX_REFS)){
+ // Preserve the existing indexed-evidence priority and budget before adding
+ // optional complete scans. Retain the same bounded metadata selection.
+ const selected=raw.slice(0,MAX_REFS).sort((a,b)=>Number(b.indexed)-Number(a.indexed));
+ for(const row of selected){
   const classified=classifyReference(row);
   if(!classified)continue;
   const ref={table:row.table_name,column:row.column_name,...classified,status:'not checked',counts:[]};

@@ -50,7 +50,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false,sourceLinkFailure=false}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false,sourceLinkFailure=false,boundedResult={total_rows:501}}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -74,7 +74,7 @@ async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=f
     if(metadataFailure)throw Object.assign(Error('synthetic private SQL diagnostic must not appear'),{code:'ER_STATEMENT_TIMEOUT',errno:1969});
     return [[{table_name:'clients',column_name:'id'}]];
    }
-   if(sql.includes(') bounded_reference')){assert.match(sql,/LIMIT 501\) bounded_reference$/);return [[{total_rows:501}]];}
+   if(sql.includes(') bounded_reference')){assert.match(sql,/LIMIT 501\) bounded_reference$/);if(boundedResult instanceof Error)throw boundedResult;return [[boundedResult]];}
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
@@ -121,6 +121,21 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  const expired=await serve(t,{clock:()=>CLOSE_AT});
  assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
+});
+test('bounded evidence labels complete counts and fails closed on invalid or interrupted scans',async t=>{
+ const valid=await serve(t,{boundedResult:{total_rows:2,c0:1,c1:1}});
+ let r=await fetch(valid.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+ assert.equal(r.status,200);let html=await r.text();
+ assert.match(html,/bounded complete scan/);assert.match(html,/Execution remains blocked/);
+ for(const result of [{total_rows:501,c0:1,c1:1},{total_rows:2,c0:null,c1:1},{total_rows:2,c0:2,c1:2},Error('private synthetic database error')]){
+  const rejected=await serve(t,{boundedResult:result});
+  r=await fetch(rejected.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+  assert.equal(r.status,200);html=await r.text();
+  assert.doesNotMatch(html,/bounded complete scan|private synthetic database error/);
+  assert.match(html,/unindexed — exceeds bounded scan limit|unavailable — manual inspection/);
+  assert.match(html,/Execution remains blocked/);
+  assert.deepEqual(rejected.statements.slice(-2),['ROLLBACK','RELEASE']);
+ }
 });
 test('metadata discovery failure names safe stage and refuses any count or execution approval',async t=>{
  const {url,statements}=await serve(t,{metadataFailure:true});
