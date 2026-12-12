@@ -43,7 +43,7 @@ async function listArchiveEvidence(conn,{page=1,state='all'}={}){
  const truncated=rows.length>1000,counts=Object.fromEntries(Object.keys(STATES).map(k=>[k,0]));
  const cases=rows.slice(0,1000).map(row=>{
   const decision=classifyArchive(row);counts[decision.state]++;
-  return {id:row.id,label:row.client_name||'Unnamed record',lifecycle:row.lifecycle_status||'unknown',auditId:row.audit_id||null,auditAction:row.audit_action||'No client audit found',...decision};
+  return {id:row.id,customerLabel:row.client_name||'Unnamed record',lifecycle:row.lifecycle_status||'unknown',auditId:row.audit_id||null,auditAction:row.audit_action||'No client audit found',...decision};
  });
  const filter=typeof state==='string'&&Object.hasOwn(STATES,state)?state:'all';
  const filtered=cases.filter(c=>filter==='all'||c.state===filter);
