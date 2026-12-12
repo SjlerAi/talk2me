@@ -5,7 +5,7 @@ const path=require('node:path');
 const ejs=require('ejs');
 const root=path.resolve(__dirname,'..');
 const read=x=>fs.readFileSync(path.join(root,x),'utf8');
-const {loadCases,TYPES,canManage,summarize,hash,findUniqueCase}=require('../src/services/tk2m-review-cases');
+const {loadCases,TYPES,canManage,summarize,hash,findUniqueCase,linkedDuplicatePhoneCaseId}=require('../src/services/tk2m-review-cases');
 const {safeLoginReturn,safeReviewReturn,safeCleanupReturn}=require('../src/services/cleanup-login-return');
 const server=read('server.js');
 const routes=read('src/routes/tk2m-data-review.js');
@@ -102,6 +102,43 @@ function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=
   [['migration',1],['duplicate_phone',1],['identity',1],['import_conflict',1],['import_possible',1]]);
  assert.equal(all.length,5);
  assert.equal(all.sourceComparisonAvailable,true);
+ // The master conflict detail must hand off to the current canonical review
+ // rather than its retired temporary cleanup link, even on the root domain.
+ const reviewCase=all.find(c=>c.kind==='duplicate_phone');
+ const service={service_key:'mobile:qa',phone:'0821234567',service_type:'mobile',display_name:'QA Service',link_state:'needs_conflict_review'};
+ const evidence={issues:['multiple_active_crm_rows_same_phone']};
+ const sources=[{source_type:'client',source_id:'1'},{source_type:'client',source_id:'2'}];
+ const linked=linkedDuplicatePhoneCaseId(service,evidence,sources,all);
+ assert.equal(linked,reviewCase.id);
+ assert.equal(linkedDuplicatePhoneCaseId({...service,phone:'+27821234567'},evidence,sources,all),linked);
+ assert.equal(linkedDuplicatePhoneCaseId({...service,phone:'invalid'},evidence,sources,all),null);
+ assert.equal(linkedDuplicatePhoneCaseId({...service,link_state:'crm_customer_linked'},evidence,sources,all),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,{issues:['different_account_relationships']},sources,all),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,[sources[0],sources[0]],all),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,[sources[0],{source_type:'mobile_base',source_id:2}],all),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,[sources[0],{source_type:'client',source_id:3}],all),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,sources,[]),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,sources,[{...reviewCase,collision:true}]),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,sources,[{...reviewCase,members:[reviewCase.members[0],{...reviewCase.members[1],is_active:0}]}]),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,sources,[{...reviewCase,members:[reviewCase.members[0],{...reviewCase.members[1],cell_number_normalised:'27831234567'}]}]),null);
+ assert.equal(linkedDuplicatePhoneCaseId(service,evidence,sources,await loadCases(unassigned,conn(fixture))),null);
+ const masterView=read('views/master-customer-service-detail.ejs');
+ const masterRoute=read('src/routes/grouped-upgrade-accounts.js');
+ assert.match(masterRoute,/linkedDuplicatePhoneCaseId\(service,evidence,sources,cases\)/);
+ assert.match(masterRoute,/delegation\.has\(req,res,'reviews\.decide',\{log:false\}\)/);
+ const masterModel={service,evidence,sources,customer:null,recordedDecision:null,
+  resolution:{blocked:'Specific duplicate review required'},error:'',flash:'',canResolve:true};
+ for(const basePath of ['','/talk2me']){
+  const page=ejs.render(masterView,{...masterModel,basePath,repeatedReviewCaseId:linked});
+  assert.ok(page.includes('href="'+basePath+'/data-review/case/'+linked+'"'));
+  assert.match(page,/Review repeated CRM records/);
+  assert.doesNotMatch(page,/temporary-cleanup\/review\/|name="mode"|Save selected decision/);
+  assert.match(page,/does not clear the master-service conflict or release a transfer/);
+  const absent=ejs.render(masterView,{...masterModel,basePath,repeatedReviewCaseId:null});
+  assert.match(absent,/No exact current repeated-record case could be verified/);
+  assert.doesNotMatch(absent,/\/data-review\/case\/|temporary-cleanup\/review\//);
+ }
+
  const noSnapshot=await loadCases(owner,conn(fixture,{missingSource:true}));
  assert.equal(noSnapshot.sourceComparisonAvailable,false);
  assert.equal(noSnapshot.length,4,'missing optional comparison must not hide core review cases');
