@@ -40,12 +40,15 @@ function dayWindow(now){
  return {day,start,end:start+86400,dayId:Number(day.replace(/-/g,''))};
 }
 async function slotAcknowledged(db,staff,kind,now){
- const {day,dayId}=dayWindow(now);
+ const {day,dayId,start,end}=dayWindow(now);
  const [[r]]=await db.execute(`SELECT EXISTS(SELECT 1 FROM staff_attention_acknowledgments
   WHERE staff_id=? AND source_id=? AND (source_kind=? OR (?='afternoon' AND source_kind='early_brief_done')))
-  OR EXISTS(SELECT 1 FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND context_kind=?
-   AND event_type='dismissed' AND detail LIKE 'Owner reminder #% %') acknowledged`,
- [staff,dayId,kind,kind,staff,day,kind]);
+  OR EXISTS(SELECT 1 FROM tk2m_priority_audit a JOIN staff_attention_acknowledgments q
+   ON q.staff_id=a.staff_id AND a.detail LIKE CONCAT('Owner reminder #',q.id,' %')
+   WHERE a.staff_id=? AND a.business_day=? AND a.context_kind=? AND a.event_type='dismissed'
+    AND q.source_kind=? AND q.ack_method='requested'
+    AND q.acknowledged_at>=FROM_UNIXTIME(?) AND q.acknowledged_at<FROM_UNIXTIME(?)) acknowledged`,
+ [staff,dayId,kind,kind,staff,day,kind,kinds[kind],start,end]);
  return Boolean(Number(r.acknowledged));
 }
 // Caller holds the recipient staff row lock. The receipt covers all sends
@@ -94,6 +97,11 @@ async function list(db,user,now=new Date()){
   EXISTS(SELECT 1 FROM staff_attention_acknowledgments c WHERE c.staff_id=r.staff_id
    AND c.source_kind=CASE r.source_kind WHEN 'owner_morn_req' THEN 'owner_morn_cov' ELSE 'owner_aft_cov' END
    AND c.source_id=r.id AND c.ack_method='covered') covered,
+  EXISTS(SELECT 1 FROM tk2m_priority_audit e JOIN staff_attention_acknowledgments q
+   ON q.staff_id=e.staff_id AND e.detail LIKE CONCAT('Owner reminder #',q.id,' %')
+   WHERE e.staff_id=r.staff_id AND e.event_type='dismissed' AND q.source_kind=r.source_kind
+    AND q.ack_method='requested' AND q.id>r.id
+    AND (UNIX_TIMESTAMP(q.acknowledged_at)+7200) DIV 86400=(UNIX_TIMESTAMP(r.acknowledged_at)+7200) DIV 86400) superseded,
   COALESCE(SUM(a.event_type='displayed'),0) displayed,
   COALESCE(SUM(a.event_type='dismissed'),0) dismissed,
   DATE_FORMAT(MAX(CASE WHEN a.event_type='displayed' THEN a.recorded_at END),'%Y-%m-%d %H:%i:%s') last_displayed,
@@ -108,7 +116,7 @@ async function list(db,user,now=new Date()){
   const senderId=int(String(r.source_key).split(':')[1]);
   return {id:Number(r.id),staffId:Number(r.staff_id),name:names.get(Number(r.staff_id))||'Inactive staff #'+r.staff_id,
    kind:kindFor(r.source_kind),sender:names.get(senderId)||'Owner #'+senderId,
-   requestedAt:r.requested_at,displayed:Number(r.displayed),dismissed:Number(r.dismissed),covered:Boolean(Number(r.covered)),expired:Number(r.requested_epoch)<dayWindow(now).start,lastDisplayed:r.last_displayed,lastDismissed:r.last_dismissed};
+   requestedAt:r.requested_at,displayed:Number(r.displayed),dismissed:Number(r.dismissed),covered:Boolean(Number(r.covered)),superseded:Boolean(Number(r.superseded)),expired:Number(r.requested_epoch)<dayWindow(now).start,lastDisplayed:r.last_displayed,lastDismissed:r.last_dismissed};
  })};
 }
 async function send(db,user,input,now=new Date()){
