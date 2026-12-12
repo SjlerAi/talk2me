@@ -44,6 +44,7 @@ test('unavailable sources do not silently become zero',async()=>{
 });
 async function serve(t,{clock=()=>now,source=cases,active=true}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
+ app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
  const loadCases=async()=>source();
  const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);}};
