@@ -37,7 +37,7 @@ async function inspectPreservation(conn,item,{clock=Date.now}={}){
  // name. Only base tables; derived views and JSON/phone joins need separate
  // investigation and are expressly not represented as covered.
  const [raw]=await conn.query(
-  "SELECT c.TABLE_NAME table_name,c.COLUMN_NAME column_name,c.DATA_TYPE data_type,t.ENGINE engine,"+
+  "SET STATEMENT max_statement_time=2 FOR SELECT c.TABLE_NAME table_name,c.COLUMN_NAME column_name,c.DATA_TYPE data_type,t.ENGINE engine,"+
   "(SELECT MIN(k.REFERENCED_TABLE_NAME) FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.REFERENCED_TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IN ('clients','customer_accounts') AND k.REFERENCED_COLUMN_NAME='id') fk_target,"+
   "EXISTS(SELECT 1 FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA=c.TABLE_SCHEMA AND s.TABLE_NAME=c.TABLE_NAME AND s.COLUMN_NAME=c.COLUMN_NAME AND s.SEQ_IN_INDEX=1) indexed "+
   "FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME "+
