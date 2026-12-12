@@ -73,7 +73,7 @@ jobs:
       - name: Validate customer communication import files
         run: node --check src/services/imported-email.js && node --check src/routes/contact-list-builder.js
       - name: Verify temporary database resolution owner boundary and queue
-        run: node --test scripts/qa-tk2m-temporary-database-resolution.js
+        run: node --test scripts/qa-tk2m-temporary-database-resolution.js scripts/qa-tk2m-archive-provenance.js
       - name: Verify TK2M inline review and multi-line contract preservation
         run: node scripts/validate-tk2m-selective-merge.js && node scripts/validate-tk2m-inline-pick.js && node scripts/validate-tk2m-staging-safety.js
       - name: Validate shell scripts

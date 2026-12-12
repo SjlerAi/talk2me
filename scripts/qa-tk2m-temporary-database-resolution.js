@@ -5,6 +5,7 @@ const path=require('node:path');
 const express=require('express');
 const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/routes/temporary-database-resolution');
 const {scopeFor,inspectPreservation}=require('../src/services/tk2m-resolution-preservation');
+const {listArchiveEvidence}=require('../src/services/tk2m-archive-provenance');
 const now=Date.parse('2026-12-12T14:00:00+02:00');
 const owner={id:1,role:'owner',is_active:1,deleted_at:null};
 const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
@@ -43,7 +44,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -52,7 +53,16 @@ async function serve(t,{clock=()=>now,source=cases,active=true}={}){
  const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);},getConnection:async()=>({
   query:async(sql,args)=>{statements.push(sql);
    if(sql==='SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'||sql==='START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')return [[]];
-   if(sql.includes('FROM information_schema.COLUMNS'))return [[{table_name:'clients',column_name:'id',data_type:'bigint',engine:'InnoDB',indexed:1},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint',engine:'InnoDB',indexed:0}]];
+   if(sql.startsWith('SET STATEMENT max_statement_time=3 FOR SELECT c.id,c.client_name'))return [[{id:7,client_name:'Synthetic archived record',account_id:4,account_number:'QA',cell_number_normalised:'27800000007',is_active:0,lifecycle_status:'inactive',line_status:'active',active_assignments:0,audit_id:1,audit_action:'client_archived',audit_before:JSON.stringify({id:7,is_active:1,lifecycle_status:'client',account_id:4,account_number:'QA',cell_number_normalised:'27800000007'}),audit_after:JSON.stringify({is_active:0,lifecycle_status:'inactive'})}]];
+   if(sql.endsWith('SELECT DATABASE() schema_name'))return [[{schema_name:'qa_metadata'}]];
+   if(sql.includes('FROM information_schema.TABLES')){assert.equal(args[0],'qa_metadata');return [[{table_name:'clients',engine:'InnoDB'},{table_name:'client_assignments',engine:'InnoDB'}]];}
+   if(sql.includes('FROM information_schema.KEY_COLUMN_USAGE')){assert.deepEqual(args.slice(0,2),['qa_metadata','qa_metadata']);return [[]];}
+   if(sql.includes('FROM information_schema.COLUMNS')){assert.equal(args[0],'qa_metadata');return [[{table_name:'clients',column_name:'id',data_type:'bigint'},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint'}]];}
+   if(sql.includes('FROM information_schema.STATISTICS')){
+    assert.equal(args[0],'qa_metadata');
+    if(metadataFailure)throw Object.assign(Error('synthetic private SQL diagnostic must not appear'),{code:'ER_STATEMENT_TIMEOUT',errno:1969});
+    return [[{table_name:'clients',column_name:'id'}]];
+   }
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
@@ -97,6 +107,36 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  assert.equal((await get('owner','/evidence/not-a-case')).status,404);
  const expired=await serve(t,{clock:()=>CLOSE_AT});
  assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
+ assert.equal(expired.statements.length,0);
+});
+test('metadata discovery failure names safe stage and refuses any count or execution approval',async t=>{
+ const {url,statements}=await serve(t,{metadataFailure:true});
+ const r=await fetch(url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+ assert.equal(r.status,409);
+ const html=await r.text();
+ assert.match(html,/Relationship inventory unavailable at reference indexes/);
+ assert.match(html,/bounded metadata query did not finish/);
+ assert.doesNotMatch(html,/synthetic private SQL diagnostic|ER_STATEMENT_TIMEOUT/);
+ assert.doesNotMatch(html,/Direct reference columns checked/);
+ assert.ok(!statements.some(sql=>sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT')));
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
+});
+test('archive provenance route is read-only, owner-only and renders evidence without audit JSON',async t=>{
+ const {url,statements}=await serve(t);
+ const endpoint=url+'/archive-evidence';
+ const get=role=>fetch(endpoint,{redirect:'manual',headers:role?{'x-test-role':role}:{}});
+ assert.equal((await get(null)).status,302);
+ assert.equal((await get('staff')).status,403);assert.equal((await get('manager')).status,403);
+ assert.equal(statements.length,0);
+ const r=await get('owner');assert.equal(r.status,200);const html=await r.text();
+ assert.match(html,/Archived record provenance/);assert.match(html,/Synthetic archived record/);assert.match(html,/Documented legacy archive/);
+ assert.doesNotMatch(html,/27800000007|audit_before|audit_after/);
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
+ const before=statements.length;
+ assert.equal((await fetch(endpoint,{method:'POST',headers:{'x-test-role':'owner'}})).status,405);
+ assert.equal(statements.length,before);
+ const expired=await serve(t,{clock:()=>CLOSE_AT});
+ assert.equal((await fetch(expired.url+'/archive-evidence',{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
 });
 test('expired and inactive sessions never load case data',async t=>{
@@ -191,6 +231,11 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   await db.query('INSERT INTO qa_declared_link VALUES(1,1),(2,1),(3,2),(4,3)');
   await db.query('INSERT INTO qa_unindexed_link VALUES(1,1)');
   await db.query("INSERT INTO qa_text_link VALUES(1,'1'),(2,'2'),(3,'3')");
+  // Match the hosted schema's table scale in the disposable fixture. These
+  // unrelated tables must not become customer relationship candidates.
+  for(let i=0;i<132;i++)await db.query('CREATE TABLE qa_schema_noise_'+i+'(id BIGINT PRIMARY KEY,sample_label VARCHAR(50),sample_count INT,sample_date DATE,sample_status INT,KEY(sample_count)) ENGINE=InnoDB');
+  const [[tableInventory]]=await db.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'");
+  assert.ok(Number(tableInventory.n)>=140,'production-sized isolated metadata fixture');
   const item={kind:'duplicate_phone',fingerprint:'a'.repeat(64),members:[{id:1,account_id:1,next_upgrade_date:'2027-01-01'},{id:2,account_id:1,next_upgrade_date:'2027-02-01'}]};
   assert.deepEqual(scopeFor(item),{clients:[1,2],accounts:[1],contractSignatures:2,unlinked:0,sourceHash:item.fingerprint});
   assert.throws(()=>scopeFor({...item,collision:true}));
@@ -202,6 +247,7 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
    const proof=await inspectPreservation(conn,item);
    const ref=(table,column)=>proof.references.find(x=>x.table===table&&x.column===column);
    assert.equal(proof.executionAllowed,false);assert.equal(proof.truncated,false);
+   assert.ok(proof.references.every(r=>!r.table.startsWith('qa_schema_noise_')));
    assert.deepEqual(ref('clients','id').counts,[{id:1,count:1},{id:2,count:1}]);
    assert.deepEqual(ref('client_assignments','client_id').counts,[{id:1,count:1},{id:2,count:1}]);
    assert.deepEqual(ref('qa_declared_link','subject').counts,[{id:1,count:2},{id:2,count:1}]);
@@ -214,5 +260,15 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   }finally{try{await conn.rollback();}finally{conn.release();}}
   const [[unchanged]]=await db.query('SELECT is_active FROM clients WHERE id=1');assert.equal(unchanged.is_active,1);
   console.log('TK2M_READ_ONLY_CASE_PRESERVATION_MARIADB_PASS');
+  await db.query('ALTER TABLE clients ADD COLUMN client_name VARCHAR(100),ADD COLUMN account_id BIGINT,ADD COLUMN account_number VARCHAR(40),ADD COLUMN cell_number_normalised VARCHAR(20),ADD COLUMN line_status VARCHAR(20),ADD COLUMN cancellation_date DATE');
+  await db.query("UPDATE clients SET client_name='Synthetic archived record',account_id=1,account_number='QA',cell_number_normalised='27800000004',line_status='active',lifecycle_status='inactive' WHERE id=4");
+  await db.query('UPDATE client_assignments SET is_active=0 WHERE client_id=4');
+  await db.query('CREATE TABLE audit_log(id BIGINT PRIMARY KEY,entity_type VARCHAR(30),entity_id BIGINT,action_type VARCHAR(50),before_json LONGTEXT,after_json LONGTEXT,KEY(entity_type,entity_id,id)) ENGINE=InnoDB');
+  await db.query("INSERT INTO audit_log VALUES(1,'clients',4,'client_archived',?,?)",[JSON.stringify({id:4,is_active:1,lifecycle_status:'client',account_id:1,account_number:'QA',cell_number_normalised:'27800000004'}),JSON.stringify({is_active:0,lifecycle_status:'inactive'})]);
+  const archive=await listArchiveEvidence(db);
+  assert.equal(archive.total,1);assert.equal(archive.counts.legacy,1);assert.equal(archive.rows[0].customerLabel,'Synthetic archived record');assert.equal(archive.rows[0].restoreAllowed,false);
+  assert.ok(!Object.hasOwn(archive.rows[0],'audit_before'));
+  const [[inactive]]=await db.query('SELECT is_active FROM clients WHERE id=4');assert.equal(inactive.is_active,0);
+  console.log('TK2M_READ_ONLY_ARCHIVE_PROVENANCE_MARIADB_PASS');
  }finally{if(db)await db.end();await admin.end();}
 });

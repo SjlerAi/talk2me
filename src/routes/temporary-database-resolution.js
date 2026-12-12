@@ -3,7 +3,8 @@
 // with the existing guarded canonical workflows. No UAT cleanup writers reused.
 const express=require('express');
 const {findUniqueCase}=require('../services/tk2m-review-cases');
-const {scopeFor,inspectPreservation}=require('../services/tk2m-resolution-preservation');
+const {scopeFor,inspectPreservation,preservationProblem}=require('../services/tk2m-resolution-preservation');
+const {listArchiveEvidence}=require('../services/tk2m-archive-provenance');
 const PATH='/temporary-cleanup/database-resolution';
 const CLOSE_AT=Date.parse('2027-01-15T00:00:00+02:00');
 const OWNER_IDS=new Set([1,9]);
@@ -102,7 +103,7 @@ function createRouter({db,requireAuth,loadCases,loadGroups,johnny,now=Date.now})
     if(!item||!['duplicate_phone','identity'].includes(item.kind))return res.status(404).type('text/plain').send('Current unambiguous customer case not found.');
     try{scopeFor(item);}catch(_){problem='This case needs manual identity and relationship investigation before a bounded preservation inventory can be shown.';}
     if(!problem){
-     try{evidence=await inspectPreservation(conn,item);}catch(_){problem='Relationship inventory unavailable. No preservation or execution approval can be inferred.';}
+     try{evidence=await inspectPreservation(conn,item);}catch(error){problem=preservationProblem(error);}
     }
    }finally{
     try{await conn.rollback();}finally{conn.release();}
@@ -113,6 +114,25 @@ function createRouter({db,requireAuth,loadCases,loadGroups,johnny,now=Date.now})
   }catch(e){next(e);}
  });
  router.all(PATH+'/evidence/:caseId',protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Preservation evidence is read-only.'));
+ // Legacy archive provenance is a review-only report. It does not replace
+ // the existing prospect restore policy or reactivate customer/contract rows.
+ router.get(PATH+'/archive-evidence',protectedHeaders,requireAuth,guard,async(req,res,next)=>{
+  try{
+   const conn=await db.getConnection();
+   let archive=null;
+   try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    archive=await listArchiveEvidence(conn,{page:req.query.page,state:req.query.state});
+   }catch(_){
+    archive=null;
+   }finally{try{await conn.rollback();}finally{conn.release();}}
+   if(now()>=CLOSE_AT)return res.status(410).type('text/plain').send('This temporary resolution centre has expired.');
+   const base=res.locals.basePath||'';
+   res.status(archive?200:503).render('temporary-database-resolution',{layout:false,basePath:base,path:base+PATH,title:'Database Resolution Centre — archive evidence',archiveEvidence:{report:archive},expires:'15 January 2027 (00:00 SAST)',generatedAt:new Date(now()).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'})});
+  }catch(e){next(e);}
+ });
+ router.all(PATH+'/archive-evidence',protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Archive evidence is read-only.'));
  // No state-changing route: existing workflow guards and history stay canonical.
  router.all(PATH,protectedHeaders,(req,res)=>res.status(405).type('text/plain').send('Use the linked protected CRM workflow to record a decision.'));
  return router;
