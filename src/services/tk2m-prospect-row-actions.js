@@ -35,7 +35,7 @@ function evidenceChecks(schema){
     ['id','mobile_events','client_id=:id OR msisdn_normalised IN (:phone,:localPhone)','Activation or upgrade history exists'],
     ['id','fixed_accounts',(schema.legacyFixedLink?'linked_client_id=:id OR ':'')+'contact_number_normalised IN (:phone,:localPhone)','Fixed account linked'],
     ['r.id','monthly_import_rows r JOIN monthly_import_batches b ON b.id=r.batch_id',"(r.matched_client_id=:id OR r.phone_normalised IN (:phone,:localPhone)) AND r.import_status='confirmed' AND b.import_type IN ('activation','upgrade','base_details')",'Supplier import evidence requires review'],
-    ['s.service_key','crm_master_services s LEFT JOIN crm_master_customers m ON m.run_id=s.run_id AND m.customer_key=s.master_customer_key',"s.run_id=:runId AND (s.crm_client_id=:id OR s.phone IN (:phone,:localPhone) OR EXISTS (SELECT 1 FROM crm_master_service_sources src WHERE src.run_id=s.run_id AND src.service_key=s.service_key AND src.source_type='client' AND src.source_id=CAST(:id AS CHAR))) AND (s.mobile_base_id IS NOT NULL OR s.fixed_service_id IS NOT NULL OR s.crm_account_id IS NOT NULL OR m.crm_account_id IS NOT NULL OR NULLIF(TRIM(m.account_number),'') IS NOT NULL OR s.link_state='needs_conflict_review')",'Master Register account/service or conflict evidence exists'],
+    ['s.service_key','crm_master_services s LEFT JOIN crm_master_customers m ON m.run_id=s.run_id AND m.customer_key=s.master_customer_key',"s.run_id=:runId AND (s.crm_client_id=:id OR s.phone IN (:phone,:localPhone) OR EXISTS (SELECT 1 FROM crm_master_service_sources src WHERE src.run_id=s.run_id AND src.service_key=s.service_key AND src.source_type='client' AND src.source_id=CAST(:id AS CHAR CHARACTER SET ascii))) AND (s.mobile_base_id IS NOT NULL OR s.fixed_service_id IS NOT NULL OR s.crm_account_id IS NOT NULL OR m.crm_account_id IS NOT NULL OR NULLIF(TRIM(m.account_number),'') IS NOT NULL OR s.link_state='needs_conflict_review')",'Master Register account/service or conflict evidence exists'],
     ['id','inquiries',"client_id=:id AND status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')",'Open inquiries must be resolved first'],
     ['id','staff_tasks',"related_client_id=:id AND status IN ('unread','seen','in_progress')",'Open tasks must be resolved first'],
     ['id','customer_followups',"client_id=:id AND status='open'",'Open follow-ups must be resolved first'],
@@ -75,7 +75,11 @@ async function archiveProtections(db,clients){
     const schema=await archiveSchema(db),checks=evidenceChecks(schema),params={runId:ready.id};
     const derived=pending.map((c,i)=>{
       params['id'+i]=c.id;params['phone'+i]=c.phone;params['localPhone'+i]=c.localPhone;
-      return 'SELECT :id'+i+' candidate_id, :phone'+i+' candidate_phone, :localPhone'+i+' candidate_local_phone';
+      // Normalized contact numbers and client IDs contain ASCII digits only.
+      // Use the common ASCII repertoire for derived values, letting each
+      // evidence column's own utf8mb4 collation govern the comparison.
+      // Comparing two implicit utf8mb4 collations can make all rows fail.
+      return 'SELECT :id'+i+' candidate_id, CAST(:phone'+i+' AS CHAR CHARACTER SET ascii) candidate_phone, CAST(:localPhone'+i+' AS CHAR CHARACTER SET ascii) candidate_local_phone';
     }).join(' UNION ALL ');
     const cases=checks.map(([field,table,where],i)=>{
       const correlated=where.replace(/:id\b/g,'candidate.candidate_id').replace(/:phone\b/g,'candidate.candidate_phone').replace(/:localPhone\b/g,'candidate.candidate_local_phone');

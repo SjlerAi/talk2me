@@ -450,7 +450,9 @@ function nextMeta(p){
  const x={...p.oldMeta,commit:sha,sourceBranch:branch,sourceSnapshot:git('show','-s','--format=%cI',sha),releaseTime:now,activatedAt:now,
   deploymentMethod:process.env.TK2M_INVOKE_ROUTE==='manual'?'owner-authorized-cpanel-guarded-v41':'github-automatic-guarded-v41',ownerAcceptance:false,productionCutover:true,stagingOnly:false};
  if('branch'in x)x.branch=branch;
- delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;
+ // A previous release's CI run is not evidence for the new SHA. The
+ // controller's independent exact-SHA CI evidence is recorded separately.
+ delete x.workerBootCommit;delete x.workerBootTime;delete x.workflowRunId;delete x.validationWorkflowRunId;
  return x;
 }
 function migrate(candidate,p,preflightOnly=false){

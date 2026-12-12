@@ -68,7 +68,10 @@ assert.equal(new URL(canonical('/approvals?tab=history&panel=1').url).searchPara
 assert.equal(canonical('/backoffice/clients').id, canonical(origin+'/backoffice/clients?panel=1').id);
 assert.equal(canonical('/backoffice/clients').title,'Customers');
 assert.equal(canonical('/data-review').title,'Data Review');
-assert.notEqual(canonical('/backoffice/clients?view=unassigned').id,canonical('/backoffice/clients').id);
+assert.equal(canonical('/backoffice/clients?view=unassigned').id,canonical('/backoffice/clients').id,'Customer list views share one OS window');
+assert.equal(canonical('/backoffice/clients?view=archived&scope=mine&q=QA%20Only&page=2&panel=1').id,'route:/backoffice/clients');
+const customerFilters=new URL(canonical('/backoffice/clients?view=archived&scope=mine&q=QA%20Only&page=2&panel=1').url).searchParams;
+assert.deepEqual(Object.fromEntries(customerFilters),{view:'archived',scope:'mine',q:'QA Only',page:'2'});
 assert.equal(canonical('/customers/123/360').id,'customer:123');
 assert.equal(canonical('/customers/123/360?panel=1').id,'customer:123');
 assert.equal(canonical('/customers/123/360?details_saved=1').id,'customer:123');
