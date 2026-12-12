@@ -3,7 +3,7 @@
 // with the existing guarded canonical workflows. No UAT cleanup writers reused.
 const express=require('express');
 const {findUniqueCase}=require('../services/tk2m-review-cases');
-const {scopeFor,inspectPreservation}=require('../services/tk2m-resolution-preservation');
+const {scopeFor,inspectPreservation,preservationProblem}=require('../services/tk2m-resolution-preservation');
 const {listArchiveEvidence}=require('../services/tk2m-archive-provenance');
 const PATH='/temporary-cleanup/database-resolution';
 const CLOSE_AT=Date.parse('2027-01-15T00:00:00+02:00');
@@ -103,7 +103,7 @@ function createRouter({db,requireAuth,loadCases,loadGroups,johnny,now=Date.now})
     if(!item||!['duplicate_phone','identity'].includes(item.kind))return res.status(404).type('text/plain').send('Current unambiguous customer case not found.');
     try{scopeFor(item);}catch(_){problem='This case needs manual identity and relationship investigation before a bounded preservation inventory can be shown.';}
     if(!problem){
-     try{evidence=await inspectPreservation(conn,item);}catch(_){problem='Relationship inventory unavailable. No preservation or execution approval can be inferred.';}
+     try{evidence=await inspectPreservation(conn,item);}catch(error){problem=preservationProblem(error);}
     }
    }finally{
     try{await conn.rollback();}finally{conn.release();}
