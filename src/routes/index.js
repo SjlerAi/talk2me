@@ -1128,6 +1128,9 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
     const staffId = Number(req.query.staff_id||0) || null;
     const params = { from, to, staffId };
     const staffFilter = staffId ? ' AND c.created_by_staff_id=:staffId ' : '';
+    // Canonical TK2M archive keeps lifecycle and historical links intact.
+    // The active walk-in report must not count or offer edits on archived rows.
+    const activeFilter = res.locals.isLive === true ? ' AND c.is_active=1 ' : '';
 
     const [rows] = await db.execute(`SELECT c.id,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.lead_source,c.created_at,
       su.full_name created_by_name,
@@ -1141,7 +1144,7 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
       LEFT JOIN inquiry_categories ic ON ic.id=i.category_id
       LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number IS NOT NULL AND a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC LIMIT 1)
       LEFT JOIN staff_users assigned ON assigned.id=a.assigned_staff_id
-      WHERE c.lifecycle_status='prospect'
+      WHERE c.lifecycle_status='prospect'${activeFilter}
         AND (c.lead_source IN ('Quick inquiry capture','Shop inquiry') OR c.created_from_inquiry_id IS NOT NULL)
         AND DATE(c.created_at) BETWEEN :from AND :to
         ${staffFilter}
@@ -1153,7 +1156,7 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
       SUM(c.lead_status='qualified') qualified_count,
       SUM(c.lead_status='converted') converted_count
       FROM clients c LEFT JOIN staff_users su ON su.id=c.created_by_staff_id
-      WHERE c.lifecycle_status='prospect'
+      WHERE c.lifecycle_status='prospect'${activeFilter}
         AND (c.lead_source IN ('Quick inquiry capture','Shop inquiry') OR c.created_from_inquiry_id IS NOT NULL)
         AND DATE(c.created_at) BETWEEN :from AND :to
         ${staffFilter}
@@ -1162,7 +1165,7 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
     const [[totals]] = await db.execute(`SELECT COUNT(*) total,
       SUM(lead_status='new') new_count,SUM(lead_status='contacted') contacted_count,
       SUM(lead_status='qualified') qualified_count,SUM(lead_status='converted') converted_count
-      FROM clients c WHERE c.lifecycle_status='prospect'
+      FROM clients c WHERE c.lifecycle_status='prospect'${activeFilter}
         AND (c.lead_source IN ('Quick inquiry capture','Shop inquiry') OR c.created_from_inquiry_id IS NOT NULL)
         AND DATE(c.created_at) BETWEEN :from AND :to ${staffFilter}`, params);
     const [staff] = await db.query(`SELECT id,full_name FROM staff_users WHERE is_active=1 ORDER BY full_name`);
@@ -1230,6 +1233,9 @@ router.post('/backoffice/clients/:id/prospect-action',requireAuth,requireRole('o
 });
 router.post('/backoffice/clients/:id/delete', requireAuth, requireRole('owner'), async (req,res,next) => {
   try {
+    // TK2M has one guarded archive/restore workflow. Never permit the old
+    // endpoint to deactivate an arbitrary client or its assignments.
+    if(res.locals.isLive === true)return res.status(409).render('error',{title:'Use protected prospect archive',message:'Open Customers > Prospects and use Archive prospect. Linked accounts, contracts and unresolved work must be reviewed first. Archived history is retained. General inactive customer changes require separate protected review.'});
     const id = Number(req.params.id);
     if (!id) return res.status(400).render('error',{title:'Invalid client',message:'The client record could not be identified.'});
     const reason=String(req.body.delete_reason||'').trim(),password=String(req.body.owner_password||'');
