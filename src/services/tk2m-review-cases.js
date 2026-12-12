@@ -105,6 +105,7 @@ async function loadCases(user,conn=db,{reviewAll=false}={}) {
         warning:text(m.warning_text).slice(0,900),proposedClientId:Number(m.proposed_client_id||0),
         proposedAccountId:Number(m.proposed_account_id||0),
         version:[m.row_fingerprint,m.source_row_number,m.classification,m.review_status,m.match_domain,
+          m.match_id,m.row_id,m.batch_id,
           m.match_reason,m.proposed_client_id,m.proposed_account_id,text(m.updated_at),m.warning_text]}));
   }
   // The optional UENT-vs-TK2M snapshot is installed only after a controlled
@@ -168,7 +169,7 @@ function summarize(cases) {
   let pending=0,stale=0,done=0;
   for(const c of cases){
     const group=kinds[c.kind];group.total++;
-    if(c.state==='pending'){pending++;group.pending++;}
+    if(c.state==='pending'||c.collision){pending++;group.pending++;}
     else if(c.state==='stale'){stale++;group.stale++;}
     else {done++;group.done++;}
   }
