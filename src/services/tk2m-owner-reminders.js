@@ -62,7 +62,7 @@ async function acknowledgeSlot(conn,staff,kind,now){
 }
 async function acknowledgeLegacyBrief(db,staff,kind,now){
  return tx(db,async c=>{
-  const [[person]]=await c.execute('SELECT id FROM staff_users WHERE id=? AND '+staffSql+' FOR UPDATE',[staff]);
+  const [[person]]=await c.execute("SELECT id FROM staff_users WHERE id=? AND is_active=1 AND deleted_at IS NULL AND role IN ('owner','manager','admin','staff') FOR UPDATE",[staff]);
   if(!person)throw fail(403,'Your account access has changed.');
   if(await slotAcknowledged(c,staff,kind,now))return {status:200,replayed:true};
   await acknowledgeSlot(c,staff,kind,now);
@@ -77,9 +77,9 @@ const outstandingSql=`r.staff_id=? AND r.source_kind IN (?,?) AND r.ack_method='
   WHERE c.staff_id=r.staff_id AND c.source_kind=CASE r.source_kind WHEN 'owner_morn_req' THEN 'owner_morn_cov' ELSE 'owner_aft_cov' END
     AND c.source_id=r.id AND c.ack_method='covered')
  AND NOT EXISTS (SELECT 1 FROM tk2m_priority_audit a JOIN staff_attention_acknowledgments q
-  ON q.staff_id=r.staff_id AND q.source_kind=r.source_kind AND q.id>=r.id AND q.ack_method='requested'
-    AND a.detail LIKE CONCAT('Owner reminder #',q.id,' %')
-  WHERE a.staff_id=r.staff_id AND a.business_day=? AND a.event_type='dismissed')`;
+  ON q.staff_id=a.staff_id AND a.detail LIKE CONCAT('Owner reminder #',q.id,' %')
+  WHERE a.staff_id=r.staff_id AND q.source_kind=r.source_kind AND q.id>=r.id AND q.ack_method='requested'
+   AND a.business_day=? AND a.event_type='dismissed')`;
 function outstandingParams(staff,now){const {day,start,end}=dayWindow(now);return [staff,...sourceKinds,start,end,day];}
 async function outstandingRequest(db,staff,id,now){
  const [[r]]=await db.execute('SELECT r.id,r.source_kind FROM staff_attention_acknowledgments r WHERE '+outstandingSql+' AND r.id=?',[...outstandingParams(staff,now),id]);
@@ -140,7 +140,7 @@ async function send(db,user,input,now=new Date()){
  });
 }
 async function pending(db,user,query,now=new Date()){
- const staff=await actor(db,user);client(query?.clientId);clientSince(query?.clientSince,now);
+ const staff=await actor(db,user);client(query?.clientId);clientSince(query?.clientSince);
  // Latest outstanding request per kind represents a single current-day
  // review. Browser identity is evidence only, never a delivery cursor.
  const [[r]]=await db.execute('SELECT r.id,r.source_kind FROM staff_attention_acknowledgments r WHERE '+outstandingSql+
