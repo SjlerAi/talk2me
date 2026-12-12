@@ -524,6 +524,51 @@ async function run(){
    const listNav=list.frameLocator('iframe').locator('[data-tk2m-customer-navigation]');
    await listNav.locator('[aria-current="page"]').waitFor();
    assert.equal(await listNav.locator('[data-tk2m-customer-target="register"]').count(),actor===owner?1:0);
+   // Actual OS and layout link navigation; synthetic list controls only.
+   const listFrame=list.frameLocator('iframe');
+   const listWindowCount=()=>actor.p.locator('[data-window-id^="route:/backoffice/clients"]').count();
+   const addListLink=async target=>listFrame.locator('body').evaluate((body,href)=>{
+    body.querySelector('#qa-customer-view-link')?.remove();
+    const a=body.ownerDocument.createElement('a');a.id='qa-customer-view-link';a.href=href;a.textContent='Synthetic customer view';body.append(a);
+   },target);
+   const listView=()=>actor.p.evaluate(()=>new URL(document.querySelector('[data-window-id="route:/backoffice/clients"] iframe').contentWindow.location.href).searchParams.get('view'));
+   const waitList=target=>actor.p.waitForFunction(expected=>{
+    const frame=document.querySelector('[data-window-id="route:/backoffice/clients"] iframe');
+    if(!frame)return false;const u=new URL(frame.contentWindow.location.href);
+    return Object.entries(expected).every(([k,v])=>u.searchParams.get(k)===v);
+   },target);
+   await addListLink('/backoffice/clients?view=prospects&scope=mine&q=QA%20Only&page=2');
+   await listFrame.locator('#qa-customer-view-link').click();
+   await waitList({view:'prospects',scope:'mine',q:'QA Only',page:'2'});
+   await listNav.locator('[aria-current="page"]').waitFor();
+   assert.equal(await listWindowCount(),1,'Customers filters must reuse the canonical list window');
+   if(actor!==staff){
+    await listFrame.locator('body').evaluate(body=>{
+     const form=body.ownerDocument.createElement('div');
+     form.innerHTML='<form data-assignment-form><select id="qa-assignment" data-original-value="1"><option value="1">Original</option><option value="2">Unsaved</option></select></form><details open class="prospect-archive-form"><summary>Archive QA</summary><textarea id="qa-archive-reason" name="reason"></textarea></details>';body.append(form);
+    });
+    await addListLink('/backoffice/clients?view=archived&scope=mine');
+    await listFrame.locator('#qa-assignment').selectOption('2');
+    let prompt='';actor.p.once('dialog',async d=>{prompt=d.message();await d.dismiss();});
+    await listFrame.locator('#qa-customer-view-link').click();
+    assert.match(prompt,/discard unsubmitted assignment or archive changes/);
+    assert.equal(await listView(),'prospects');assert.equal(await listFrame.locator('#qa-assignment').inputValue(),'2');assert.equal(await listWindowCount(),1);
+    await listFrame.locator('#qa-assignment').selectOption('1');
+    await listFrame.locator('#qa-archive-reason').fill('Synthetic unsaved archive reason');
+    prompt='';actor.p.once('dialog',async d=>{prompt=d.message();await d.dismiss();});
+    await listFrame.locator('#qa-customer-view-link').click();
+    assert.match(prompt,/discard unsubmitted assignment or archive changes/);
+    assert.equal(await listView(),'prospects');assert.equal(await listFrame.locator('#qa-archive-reason').inputValue(),'Synthetic unsaved archive reason');
+    prompt='';actor.p.once('dialog',async d=>{prompt=d.message();await d.accept();});
+    await listFrame.locator('#qa-customer-view-link').click();
+    assert.match(prompt,/discard unsubmitted assignment or archive changes/);
+   }else{
+    await addListLink('/backoffice/clients?view=archived&scope=mine');
+    await listFrame.locator('#qa-customer-view-link').click();
+   }
+   await waitList({view:'archived',scope:'mine'});await listNav.locator('[aria-current="page"]').waitFor();
+   assert.equal(await listWindowCount(),1,'Archived and Prospects share one Customers window');
+   assert.equal(await listFrame.locator('#qa-archive-reason').count(),0,'Accepted navigation discards synthetic draft only');
    await listNav.locator('[data-tk2m-customer-target="assignments"]').click();
    const assignments=actor.p.locator('[data-window-id="route:/clients/assignment-centre"]');
    const assignmentNav=assignments.frameLocator('iframe').locator('[data-tk2m-customer-navigation]');
