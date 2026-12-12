@@ -16,11 +16,18 @@ const number=id=>'27800'+String(id).padStart(6,'0');
 const local=id=>'0'+number(id).slice(2);
 const change=(db,id,action='archive',user=manager)=>changeProspect({db,user,clientId:id,action,reason:'Synthetic closed enquiry'});
 async function rawRows(db){const [rows]=await db.query('SELECT * FROM clients ORDER BY id');return rows;}
-async function exactReasons(db){return archiveProtections(db,await rawRows(db));}
+async function exactReasons(db){
+  // Observe only disposable-test SQL error categories, never SQL or values.
+  const observed={};
+  for(const method of ['query','execute'])observed[method]=async(...args)=>{
+    try{return await db[method](...args)}catch(error){console.log('ARCHIVE_QA_SQL_ERROR '+method+' '+String(error.code||'UNKNOWN'));throw error;}
+  };
+  return archiveProtections(observed,await rawRows(db));
+}
 async function contents(db,name){const [rows]=await db.query('SELECT * FROM '+name+' ORDER BY 1');return JSON.stringify(rows);}
 async function run(){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!==QA_PASSWORD||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('Disposable CI database only');
-  const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:QA_PASSWORD,namedPlaceholders:true,multipleStatements:true};
+  const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:QA_PASSWORD,namedPlaceholders:true,multipleStatements:true,charset:'utf8mb4'};
   const admin=await mysql.createConnection(config);
   try{await admin.query('CREATE DATABASE '+DB+' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');}finally{await admin.end();}
   const db=mysql.createPool({...config,database:DB,connectionLimit:5});
@@ -95,6 +102,13 @@ async function run(){
       await assert.rejects(change(db,id),e=>e.code==='CONFLICT'&&e.message.startsWith(reason));
     }
     for(const id of [1,2,17,18,20,21,22])assert.equal(reasons.get(id),'','Eligible synthetic prospect '+id+' blocked');
+    // Historical supplier/master tables may have different utf8mb4 collations.
+    // The actual production pool uses charset:'utf8mb4', not a pinned table collation.
+    await raw('ALTER TABLE crm_master_services MODIFY phone VARCHAR(30) COLLATE utf8mb4_general_ci NULL');
+    await raw('ALTER TABLE crm_master_service_sources MODIFY source_id VARCHAR(80) COLLATE utf8mb4_bin NOT NULL');
+    reasons=await exactReasons(db);
+    for(const [id,reason] of expected)assert.ok(reasons.get(id)?.startsWith(reason),'Mixed-collation page eligibility '+id+': '+reasons.get(id));
+    for(const id of [1,2,17,18,20,21,22])assert.equal(reasons.get(id),'','Mixed-collation eligible synthetic prospect '+id+' blocked');
     const nonClientBefore=new Map();for(const name of tables.filter(t=>t!=='clients'))nonClientBefore.set(name,await contents(db,name));
     await assert.rejects(change(db,1,'archive',staff),e=>e.code==='DENIED');
     const before=(await rawRows(db)).find(x=>x.id===1);
