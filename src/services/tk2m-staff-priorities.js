@@ -12,7 +12,7 @@ const sourceLabel={task:'Instruction',upgrade:'Upgrade worklist',reminder:'Calen
 const terminal=new Set(['completed','cancelled']);
 const views=new Set(['morning','afternoon','my_day','early_afternoon']);
 const earlyReview=require('./tk2m-early-priority-review');
-const {isManualEvent}=require('./tk2m-owner-reminders');
+const {isManualEvent,slotAcknowledged,acknowledgeSlot}=require('./tk2m-owner-reminders');
 const earlyDetail='Early 16:30 review: ';
 const isEarlyEvent=e=>e.context_kind==='afternoon'&&String(e.detail||'').startsWith(earlyDetail);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -222,7 +222,9 @@ async function observe(db,user,input,now=new Date()){
   if(context==='morning'&&saMinutes(now)>=990||context==='afternoon'&&saMinutes(now)<990)throw fail(409,'Review time changed. Refresh.');
   return tx(db,async conn=>{
    const actor=await activeActor(conn,user,{lock:true});
-   if(early&&(actor.role!=='owner'||!await earlyReview.pendingEarlyReview(conn,actor.id,now)))throw fail(409,'No requested early review is pending.');
+   if(early&&actor.role!=='owner')throw fail(403,'Owner access required.');
+   if(context!=='my_day'&&await slotAcknowledged(conn,actor.id,storedContext,now))return {ok:true,closed:true,replayed:true,alreadyAcknowledged:true};
+   if(early&&!await earlyReview.pendingEarlyReview(conn,actor.id,now))throw fail(409,'No requested early review is pending.');
    const [[n]]=await conn.execute("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND event_type='displayed'",[actor.id,day]);
    if(Number(n.n)>=100)throw fail(429,'Daily review observation limit reached.');
    const viewId=crypto.randomUUID();
@@ -234,10 +236,10 @@ async function observe(db,user,input,now=new Date()){
  return tx(db,async conn=>{
   const actor=await activeActor(conn,user,{lock:true}),viewId=input.viewId;
   if(early&&actor.role!=='owner')throw fail(403,'Owner access required.');
-  const [[start]]=await conn.execute("SELECT context_kind,detail,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND business_day=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,day,viewId]);
+  const [[start]]=await conn.execute("SELECT DATE_FORMAT(business_day,'%Y-%m-%d') day,context_kind,detail,LEAST(86400000,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,recorded_at,NOW(3)) DIV 1000)) elapsed FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type='displayed' FOR UPDATE",[actor.id,viewId]);
   if(!start||start.context_kind!==storedContext||isEarlyEvent(start)!==early)throw fail(409,'Review session expired.');
   const [[closed]]=await conn.execute("SELECT id FROM tk2m_priority_audit WHERE staff_id=? AND view_id=? AND event_type='dismissed' LIMIT 1",[actor.id,viewId]);
-  if(closed)return {ok:true,closed:true,replayed:true,acknowledged:event==='dismissed'&&context!=='my_day'};
+  if(closed||start.day!==day||(context!=='my_day'&&await slotAcknowledged(conn,actor.id,storedContext,now)))return {ok:true,closed:true,replayed:true,acknowledged:event==='dismissed'&&context!=='my_day'};
   let priorityId=0;
   if(event==='item_opened'){
    priorityId=int(input.priorityId);if(!priorityId)throw fail(400,'Invalid priority.');
@@ -255,7 +257,7 @@ async function observe(db,user,input,now=new Date()){
   if(!prior)await appendAudit(conn,{staffId:actor.id,day,context:storedContext,viewId,event,priorityId,elapsed,detail});
   const acknowledged=event==='dismissed'&&context!=='my_day';
   if(acknowledged&&early)await earlyReview.dismissEarlyReview(conn,actor.id,now);
-  if(acknowledged&&!early)await conn.execute("INSERT IGNORE INTO staff_attention_acknowledgments (staff_id,source_kind,source_id,source_key,ack_method) VALUES (?,?,?,'communications-brief','reviewed')",[actor.id,context,Number(day.replace(/-/g,''))]);
+  if(acknowledged)await acknowledgeSlot(conn,actor.id,storedContext,now);
   return {ok:true,acknowledged,replayed:Boolean(prior)};
  });
 }
