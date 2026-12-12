@@ -60,10 +60,10 @@
 <div class="warn"><strong>Execution remains blocked.</strong> <%= report.limitation %></div>
 <% const measured=report.references.filter(r=>r.status==='counted'&&r.counts.length);const empty=report.references.filter(r=>r.status==='counted'&&!r.counts.length);const pending=report.references.filter(r=>r.status!=='counted'); %>
 <section class="queue"><h2>Linked records found</h2><% if(!measured.length){ %><p>No matching rows returned from the measured direct references; other sources still require investigation.</p><% } %>
-<% for(const r of measured){ %><article class="row"><div class="rowHead"><h3><%= r.table %> · <%= r.column %></h3><span class="tag"><%= r.target %> reference</span></div><p class="muted"><%= r.basis %></p><p><%= r.counts.map(c=>'#'+c.id+': '+c.count+' row(s)').join(' · ') %></p></article><% } %></section>
+<% for(const r of measured){ %><article class="row"><div class="rowHead"><h3><%= r.table %> · <%= r.column %></h3><span class="tag"><%= r.target %> reference</span></div><p class="muted"><%= r.basis %><%= r.method?" · "+r.method:"" %></p><p><%= r.counts.map(c=>'#'+c.id+': '+c.count+' row(s)').join(' · ') %></p></article><% } %></section>
 <section class="queue" style="margin-top:12px"><h2>Evidence still requiring inspection</h2><% if(!pending.length){ %><p>No unchecked reference columns within this bounded direct scan. Indirect and historical relationships are not covered.</p><% } %>
 <% for(const r of pending){ %><article class="row"><h3><%= r.table %> · <%= r.column %></h3><p><%= r.status %> · <%= r.basis %></p></article><% } %></section>
-<details class="card" style="margin-top:12px"><summary>Measured references with no matching rows (<%= empty.length %>)</summary><% for(const r of empty){ %><p><%= r.table %> · <%= r.column %> — no matching rows (<%= r.basis %>)</p><% } %></details>
+<details class="card" style="margin-top:12px"><summary>Measured references with no matching rows (<%= empty.length %>)</summary><% for(const r of empty){ %><p><%= r.table %> · <%= r.column %> — no matching rows (<%= r.basis %><%= r.method?" · "+r.method:"" %>)</p><% } %></details>
 <% } %>
 <footer>Temporary owner-only evidence view. No database records have been changed by this inspection.</footer>
 <% }else{ %>

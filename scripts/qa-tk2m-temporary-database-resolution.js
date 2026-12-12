@@ -50,7 +50,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false,sourceLinkFailure=false}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false,sourceLinkFailure=false,boundedResult={total_rows:501}}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -74,6 +74,7 @@ async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=f
     if(metadataFailure)throw Object.assign(Error('synthetic private SQL diagnostic must not appear'),{code:'ER_STATEMENT_TIMEOUT',errno:1969});
     return [[{table_name:'clients',column_name:'id'}]];
    }
+   if(sql.includes(') bounded_reference')){assert.match(sql,/LIMIT 501\) bounded_reference$/);if(boundedResult instanceof Error)throw boundedResult;return [[boundedResult]];}
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
@@ -120,6 +121,22 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  const expired=await serve(t,{clock:()=>CLOSE_AT});
  assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
+});
+test('bounded evidence labels complete counts and fails closed on invalid or interrupted scans',async t=>{
+ const source=()=>{const a=cases();a[0].members.push({id:100,client_name:'Synthetic second member'});return a;};
+ const valid=await serve(t,{source,boundedResult:{total_rows:2,c0:1,c1:1}});
+ let r=await fetch(valid.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+ assert.equal(r.status,200);let html=await r.text();
+ assert.match(html,/bounded complete scan/);assert.match(html,/Execution remains blocked/);
+ for(const result of [{total_rows:501,c0:1,c1:1},{total_rows:2,c0:null,c1:1},{total_rows:2,c0:2,c1:2},Error('private synthetic database error')]){
+  const rejected=await serve(t,{source,boundedResult:result});
+  r=await fetch(rejected.url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+  assert.equal(r.status,200);html=await r.text();
+  assert.doesNotMatch(html,/bounded complete scan|private synthetic database error/);
+  assert.match(html,/unindexed — exceeds bounded scan limit|unavailable — manual inspection/);
+  assert.match(html,/Execution remains blocked/);
+  assert.deepEqual(rejected.statements.slice(-2),['ROLLBACK','RELEASE']);
+ }
 });
 test('metadata discovery failure names safe stage and refuses any count or execution approval',async t=>{
  const {url,statements}=await serve(t,{metadataFailure:true});
@@ -349,7 +366,15 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   await db.query('CREATE TABLE qa_unindexed_link(id BIGINT PRIMARY KEY,related_client_id BIGINT) ENGINE=InnoDB');
   await db.query('CREATE TABLE qa_text_link(id BIGINT PRIMARY KEY,source_client_id VARCHAR(20),KEY(source_client_id)) ENGINE=InnoDB');
   await db.query('INSERT INTO qa_declared_link VALUES(1,1),(2,1),(3,2),(4,3)');
-  await db.query('INSERT INTO qa_unindexed_link VALUES(1,1)');
+  await db.query('INSERT INTO qa_unindexed_link VALUES(1,1),(2,1),(3,2),(4,3),(5,NULL)');
+  await db.query('CREATE TABLE qa_unindexed_text(id BIGINT PRIMARY KEY,source_client_id VARCHAR(20)) ENGINE=InnoDB');
+  await db.query("INSERT INTO qa_unindexed_text VALUES(1,'1'),(2,'2'),(3,'01'),(4,NULL)");
+  await db.query('CREATE TABLE qa_unindexed_empty(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_unindexed_boundary(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_unindexed_oversize(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  const boundaryRows=Array.from({length:500},(_,i)=>[i+1,i===499?2:1]);
+  await db.query('INSERT INTO qa_unindexed_boundary VALUES ?',[boundaryRows]);
+  await db.query('INSERT INTO qa_unindexed_oversize VALUES ?',[[...boundaryRows,[501,2]]]);
   await db.query("INSERT INTO qa_text_link VALUES(1,'1'),(2,'2'),(3,'3')");
   // Match the hosted schema's table scale in the disposable fixture. These
   // unrelated tables must not become customer relationship candidates.
@@ -373,7 +398,17 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
    assert.deepEqual(ref('qa_declared_link','subject').counts,[{id:1,count:2},{id:2,count:1}]);
    assert.equal(ref('qa_declared_link','subject').basis,'declared reference');
    assert.deepEqual(ref('qa_text_link','source_client_id').counts,[{id:1,count:1},{id:2,count:1}]);
-   assert.equal(ref('qa_unindexed_link','related_client_id').status,'unindexed — manual inspection');
+   assert.equal(ref('qa_unindexed_link','related_client_id').status,'counted');
+   assert.equal(ref('qa_unindexed_link','related_client_id').method,'bounded complete scan');
+   assert.deepEqual(ref('qa_unindexed_link','related_client_id').counts,[{id:1,count:2},{id:2,count:1}]);
+   assert.deepEqual(ref('qa_unindexed_text','source_client_id').counts,[{id:1,count:1},{id:2,count:1}]);
+   assert.equal(ref('qa_unindexed_empty','client_id').status,'counted');
+   assert.deepEqual(ref('qa_unindexed_empty','client_id').counts,[]);
+   assert.equal(ref('qa_unindexed_boundary','client_id').status,'counted');
+   assert.deepEqual(ref('qa_unindexed_boundary','client_id').counts,[{id:1,count:499},{id:2,count:1}]);
+   assert.equal(ref('qa_unindexed_oversize','client_id').status,'unindexed — exceeds bounded scan limit');
+   assert.deepEqual(ref('qa_unindexed_oversize','client_id').counts,[]);
+   assert.equal(ref('qa_unindexed_oversize','client_id').method,undefined);
    assert.ok(proof.outstanding>0);
    assert.match(proof.limitation,/not an execution approval/);
    await assert.rejects(conn.query('UPDATE clients SET is_active=0 WHERE id=1'));
