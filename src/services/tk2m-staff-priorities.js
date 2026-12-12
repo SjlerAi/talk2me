@@ -157,15 +157,17 @@ async function getMine(db,user,now=new Date()){
 }
 async function submitPlan(db,user,input,now=new Date()){
  const choices=validateChoices(input?.choices),day=dayAt(now),tomorrow=shift(day,1);
- if(input?.plannedFor!==tomorrow)throw fail(409,'The planning date changed. Refresh and try again.');
+ const plannedFor=input?.plannedFor;
+ // Allow first-time morning planning, without replacing a saved plan.
+ if(plannedFor!==tomorrow&&(plannedFor!==day||saMinutes(now)>=990))throw fail(409,'The planning date changed. Refresh and try again.');
  return tx(db,async conn=>{
   const actor=await activeActor(conn,user,{lock:true});
   const rows=await priorityRows(conn,[actor.id]);
-  const existing=rows.filter(p=>p.plannedFor===tomorrow);
+  const existing=rows.filter(p=>p.plannedFor===plannedFor);
   if(existing.length){
    const exact=existing.length===3&&existing.sort((a,b)=>a.rank-b.rank).every((p,i)=>p.kind===choices[i].kind&&(p.kind==='manual'?normal(p.title)===normal(choices[i].title):p.sourceId===choices[i].sourceId));
    if(exact)return {ok:true,replayed:true,summary:summarise(rows,actor.id,now)};
-   throw fail(409,'Three priorities for tomorrow have already been saved. They remain in your planning history.');
+   throw fail(409,'Priorities for '+(plannedFor===day?'today':'tomorrow')+' have already been saved. They remain in your planning history.');
   }
   const available=new Map((await candidates(conn,actor.id,now)).map(c=>[workKey(c.kind,c.id),c]));
   const manual=new Set(rows.filter(p=>p.kind==='manual'&&!terminal.has(p.status)).map(p=>normal(p.title)));
@@ -175,8 +177,8 @@ async function submitPlan(db,user,input,now=new Date()){
    if(choice.kind!=='manual'&&!selected)throw fail(409,'A selected work item is no longer available or is already planned. Refresh your list.');
    if(choice.kind==='manual'&&manual.has(normal(choice.title)))throw fail(409,'This personal priority is already outstanding. Choose a different priority.');
    const title=choice.kind==='manual'?choice.title:selected.title;
-   const [r]=await conn.execute("INSERT INTO tk2m_staff_priorities (staff_id,planned_for,priority_rank,source_kind,source_id,title) VALUES (?,?,?,?,?,?)",[actor.id,tomorrow,i+1,choice.kind,choice.sourceId,title]);
-   await appendAudit(conn,{staffId:actor.id,day,context:saMinutes(now)>=990?'afternoon':'my_day',viewId,event:'submitted',priorityId:Number(r.insertId),detail:'Planned for '+tomorrow+'; rank '+(i+1)});
+   const [r]=await conn.execute("INSERT INTO tk2m_staff_priorities (staff_id,planned_for,priority_rank,source_kind,source_id,title) VALUES (?,?,?,?,?,?)",[actor.id,plannedFor,i+1,choice.kind,choice.sourceId,title]);
+   await appendAudit(conn,{staffId:actor.id,day,context:plannedFor===day?'morning':saMinutes(now)>=990?'afternoon':'my_day',viewId,event:'submitted',priorityId:Number(r.insertId),detail:'Planned for '+plannedFor+'; rank '+(i+1)});
   }
   return {ok:true,replayed:false,summary:(await loadPriorityBriefs(conn,[actor.id],now)).get(actor.id)};
  });
