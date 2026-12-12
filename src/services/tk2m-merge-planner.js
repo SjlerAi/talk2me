@@ -49,7 +49,7 @@ function signature(candidates,lines,caseHash){
  return hash(JSON.stringify([caseHash,rows,links]));
 }
 async function candidatesForCase(item,user,conn=db){
- if(!CASE_TYPES.has(item?.kind))return null;
+ if(item?.collision||!CASE_TYPES.has(item?.kind))return null;
  const seedIds=[...new Set(item.members.map(c=>validId(c.id)).filter(Boolean))];
  if(!seedIds.length)return null;
  const phones=[...new Set(item.members.map(x=>normPhone(x.cell_number_normalised||x.cell_number)).filter(Boolean))];

@@ -3,7 +3,7 @@ const express=require('express');
 const crypto=require('node:crypto');
 const db=require('../config/db');
 const {requireAuth}=require('../middleware/auth');
-const {loadCases}=require('../services/tk2m-review-cases');
+const {loadCases,findUniqueCase}=require('../services/tk2m-review-cases');
 const {
  candidatesForCase,makePlan,previewSeal,compareSeal,existingPlans,statusOf,canManage,
  formatted,validId,hash
@@ -44,7 +44,7 @@ async function locate(req){
  const caseId=String(req.params.id||'');
  if(!caseHex.test(caseId))return null;
  const all=await loadCases(req.session.user);
- const item=all.find(c=>c.id===caseId);
+ const item=findUniqueCase(all,caseId);
  if(!item)return null;
  const data=await candidatesForCase(item,req.session.user);
  if(!data)return null;

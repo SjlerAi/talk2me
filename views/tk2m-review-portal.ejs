@@ -318,10 +318,17 @@
         <% if(!listing.length){ %><div class="review-empty">No cases match this filter. Try another category or view the decision history.</div><% } %>
         <div class="review-case-list">
           <% listing.forEach(c=>{ %>
+          <% if(c.collision){ %>
+          <div class="review-case-row">
+            <div><span class="type-pill"><%= c.kindLabel %></span><strong>Case identifier conflict — blocked</strong><small>Multiple source cases share this identifier. Existing decisions and customer records are unchanged. Resolve the underlying source identity before recording a decision.</small></div>
+            <span class="state-pill state-hold">On hold</span>
+          </div>
+          <% }else{ %>
           <a class="review-case-row" href="<%= basePath %>/data-review/case/<%= c.id %>">
             <div><span class="type-pill"><%= c.kindLabel %></span><strong><%= c.label %></strong><small><%= c.description %></small></div>
             <span class="state-pill state-<%= c.state %>"><%= c.state==='stale'?'Changed':c.state.replace('_',' ') %></span>
           </a>
+          <% } %>
           <% }) %>
         </div>
         <div class="review-pagination">

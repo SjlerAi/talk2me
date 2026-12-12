@@ -42,6 +42,33 @@ async function run(){
   const dbPath=require.resolve('../src/config/db');require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:db};
   const cases=require('../src/services/tk2m-review-cases'),svc=require('../src/services/tk2m-merge-planner'),auth=require('../src/middleware/auth');
   const all=await cases.loadCases(users.owner);assert.equal(all.length,1);
+  // Reproduce real JOIN multiplicity against disposable MariaDB. A single
+  // customer with multiple assignments must not create a repeated-phone case.
+  await db.query("INSERT INTO clients(id,client_name,cell_number,cell_number_normalised,is_active) VALUES(103,'Synthetic distinct record','0800000003','27800000003',1)");
+  await db.query('INSERT INTO client_assignments VALUES(3,103,3,1),(4,103,4,1),(5,101,4,1),(6,101,3,1)');
+  const overlapping=await cases.loadCases(users.owner);
+  assert.equal(overlapping.length,1);
+  assert.deepEqual(overlapping[0].members.map(r=>r.id),[101,102]);
+  assert.deepEqual(overlapping[0].staffIds,[3,4]);
+  assert.notEqual(overlapping[0].fingerprint,all[0].fingerprint);
+  assert.equal((await cases.loadCases(users.staff)).length,0);
+  assert.equal((await cases.loadCases(users.other)).length,0);
+  await db.query('DELETE FROM client_assignments WHERE id IN (3,4,5,6)');
+  await db.query('DELETE FROM clients WHERE id=103');
+  const restored=await cases.loadCases(users.owner);
+  assert.equal(restored[0].fingerprint,all[0].fingerprint);
+  // Two distinct pending supplier rows may have the same old case ID.
+  await db.query("INSERT INTO monthly_import_rows VALUES(1,REPEAT('a',64),7,1,'Synthetic A',NULL,NULL,'QA-A',''),(2,REPEAT('a',64),7,2,'Synthetic B',NULL,NULL,'QA-B','')");
+  await db.query("INSERT INTO monthly_import_matches VALUES(1,1,'conflict','pending','mobile','Synthetic test',101,201,'2026-12-10'),(2,2,'conflict','pending','mobile','Synthetic test',102,201,'2026-12-10')");
+  const collisions=(await cases.loadCases(users.owner)).filter(x=>x.kind==='import_conflict');
+  assert.equal(collisions.length,2);
+  assert.equal(collisions[0].id,collisions[1].id);
+  assert.ok(collisions.every(x=>x.collision&&x.state==='hold'&&!x.review));
+  assert.equal(cases.findUniqueCase(collisions,collisions[0].id),null);
+  assert.notEqual(collisions[0].fingerprint,collisions[1].fingerprint);
+  await db.query('DELETE FROM monthly_import_matches WHERE id IN (1,2)');
+  await db.query('DELETE FROM monthly_import_rows WHERE id IN (1,2)');
+  console.log('TK2M_REVIEW_DISTINCT_RECORDS_AND_IMPORT_COLLISIONS_MARIADB_PASS');
   const item=all[0],urlPath='/data-review/case/'+item.id+'/merge';
   const data=await svc.candidatesForCase(item,users.staff);assert.equal(data.lines.length,10);
   const app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
