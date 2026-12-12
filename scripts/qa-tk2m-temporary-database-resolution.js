@@ -7,13 +7,13 @@ const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/ro
 const {scopeFor,inspectPreservation}=require('../src/services/tk2m-resolution-preservation');
 const {listArchiveEvidence}=require('../src/services/tk2m-archive-provenance');
 const transfer=require('../src/services/temporary-johnny-reassignment');
-const {reportGroup,listGroups}=require('../src/services/tk2m-individual-blocker-evidence');
+const {reportGroup,listGroups,linkSignals,attachMasterSourceLinks}=require('../src/services/tk2m-individual-blocker-evidence');
 const now=Date.parse('2026-12-12T14:00:00+02:00');
 const owner={id:1,role:'owner',is_active:1,deleted_at:null};
 const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
 function cases(){const a=Array.from({length:27},(_,i)=>c(i+1));a.push(c(28,'hold'),c(29,'needs_update'),c(30,'verified'),c(31,'keep_separate'),c(32,'stale'),c(32,'verified'));a.decisionsAvailable=true;return a;}
 function transferData(){
- const row=(id,account_id,account_number,master_customer_key,customer_type='individual',assigned_staff_id=4)=>({id,client_name:'Synthetic '+id,account_id,account_number,master_account_number:account_number,master_customer_key,master_link_state:'linked',customer_type,assigned_staff_id,cell_number:'27800000000',upgrade_date:'2027-03-01'});
+ const row=(id,account_id,account_number,master_customer_key,customer_type='individual',assigned_staff_id=4)=>({id,client_name:'Synthetic '+id,account_id,account_number,master_account_number:account_number,master_customer_key,master_link_state:[11,12].includes(id)?'needs_conflict_review':'linked',customer_type,assigned_staff_id,cell_number:'27800000000',upgrade_date:'2027-03-01'});
  return {staff:[{id:4,full_name:'Johnny',is_active:1},{id:1,full_name:'Synthetic owner',is_active:1}],lines:[row(11,21,'QA-A','QA-group'),row(12,22,'QA-B','QA-group'),row(13,22,'QA-B','QA-group','business',1),row(14,23,'QA-C','QA-single')],accounts:[{id:21,account_number:'QA-A',assigned_staff_id:4},{id:22,account_number:'QA-B',assigned_staff_id:1},{id:23,account_number:'QA-C',assigned_staff_id:4}],assignments:[{id:41,client_id:11,account_number:'QA-A',assigned_staff_id:4},{id:42,client_id:12,account_number:'QA-B',assigned_staff_id:4},{id:43,client_id:13,account_number:'QA-B',assigned_staff_id:1}],claims:[{id:51,client_id:12}],fixed:[{id:61,account_id:22}],open:[{id:71,client_id:11}]};
 }
 const johnny={CLOSE_AT:transfer.CLOSE_AT,SOURCE:transfer.SOURCE,load:async()=>transferData(),groups:transfer.groups};
@@ -50,7 +50,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false,transferFailure=false,sourceLinkFailure=false}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -60,6 +60,11 @@ async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=f
   query:async(sql,args)=>{statements.push(sql);
    if(sql==='SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'||sql==='START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')return [[]];
    if(sql.startsWith('SET STATEMENT max_statement_time=3 FOR SELECT c.id,c.client_name'))return [[{id:7,client_name:'Synthetic archived record',account_id:4,account_number:'QA',cell_number_normalised:'27800000007',is_active:0,lifecycle_status:'inactive',line_status:'active',active_assignments:0,audit_id:1,audit_action:'client_archived',audit_before:JSON.stringify({id:7,is_active:1,lifecycle_status:'client',account_id:4,account_number:'QA',cell_number_normalised:'27800000007'}),audit_after:JSON.stringify({is_active:0,lifecycle_status:'inactive'})}]];
+   if(sql.startsWith('SET STATEMENT max_statement_time=2 FOR SELECT v.id client_id,v.master_service_key')){
+    assert.deepEqual(args,[[11,12],201]);
+    if(sourceLinkFailure)throw Error('synthetic private mapping failure');
+    return [[{client_id:11,service_key:'qa:service/11',link_state:'needs_conflict_review',master_key:'QA-group',service_state:'needs_conflict_review'},{client_id:12,service_key:'qa:ambiguous-a',link_state:'needs_conflict_review',master_key:'QA-group',service_state:'needs_conflict_review'},{client_id:12,service_key:'qa:ambiguous-b',link_state:'needs_conflict_review',master_key:'QA-group',service_state:'needs_conflict_review'}]];
+   }
    if(sql.endsWith('SELECT DATABASE() schema_name'))return [[{schema_name:'qa_metadata'}]];
    if(sql.includes('FROM information_schema.TABLES')){assert.equal(args[0],'qa_metadata');return [[{table_name:'clients',engine:'InnoDB'},{table_name:'client_assignments',engine:'InnoDB'}]];}
    if(sql.includes('FROM information_schema.KEY_COLUMN_USAGE')){assert.deepEqual(args.slice(0,2),['qa_metadata','qa_metadata']);return [[]];}
@@ -159,6 +164,7 @@ test('blocked group evidence exactly preserves canonical transfer guards and doe
  assert.ok(g.reasons.includes('Open upgrade worklist'));
  assert.equal(g.rows.length,3);assert.equal(g.rows.filter(r=>r.sourceIndividual).length,2);
  assert.deepEqual(g.accountIds,[21,22]);assert.deepEqual(g.accountNumbers,['QA-A','QA-B']);
+ assert.equal(g.signals.category,'both');assert.equal(g.signals.flagged,2);assert.equal(list.breakdown.both.groups,1);assert.equal(list.breakdown.both.lines,2);
  assert.equal(g.assignments.length,3);assert.equal(g.claims.length,1);assert.equal(g.fixed.length,1);assert.equal(g.work.length,1);
  assert.doesNotMatch(JSON.stringify(g),/27800000000|2027-03-01/);
  assert.equal(reportGroup(groups,999,data.staff,transfer.SOURCE),null);
@@ -166,23 +172,71 @@ test('blocked group evidence exactly preserves canonical transfer guards and doe
  const huge={...groups[0],rows:Array.from({length:201},()=>({id:11}))};
  assert.deepEqual(reportGroup([huge],huge.id,data.staff,transfer.SOURCE),{limited:true});
 });
+test('blocker categories describe canonical signals without overriding eligibility',()=>{
+ const mk=(id,number,key,state)=>({id,account_id:21,account_number:number,master_account_number:number,master_customer_key:key,master_link_state:state,customer_type:'individual',assigned_staff_id:4});
+ const row=mk(1,'QA-A','QA-master','needs_conflict_review');
+ const sourceOnly={id:1,rows:[row],accounts:[{id:21,account_number:'QA-A'}],lines:[{}],reasons:['Conflicting account links'],eligible:false};
+ const distinct={...sourceOnly,id:2,rows:[{...row,master_account_number:'QA-B',master_link_state:'linked'}]};
+ const both={...sourceOnly,id:3,rows:[{...row,master_account_number:'QA-B'}]};
+ const unclear={...sourceOnly,id:4,rows:[{...row,master_link_state:'linked'}]};
+ const other={...sourceOnly,id:5,reasons:['Linked fixed service']};
+ const eligible={...sourceOnly,id:6,eligible:true,reasons:[]};
+ assert.deepEqual([sourceOnly,distinct,both,unclear,other].map(g=>linkSignals(g).category),['source_only','identity_only','both','unclear','other']);
+ const all=[sourceOnly,distinct,both,unclear,other,eligible];
+ const list=listGroups(all,1);
+ assert.equal(list.total,5);assert.equal(list.lines,5);
+ assert.equal(Object.values(list.breakdown).reduce((n,b)=>n+b.groups,0),5);
+ assert.deepEqual(listGroups(all,1,'source_only').rows.map(r=>r.id),[1]);
+ assert.equal(listGroups(all,1,['source_only']).category,'all');
+ assert.equal(listGroups(all,1,'not-a-category').category,'all');
+ assert.equal(listGroups([other],9,'source_only').filteredTotal,0);
+ assert.equal(listGroups([other],9,'source_only').page,1);
+ assert.equal(listGroups(Array.from({length:26},(_,i)=>({...sourceOnly,id:i+1})),2,'source_only').rows.length,1);
+ assert.equal(sourceOnly.eligible,false);
+});
+test('master-service navigation only accepts one exact current source association',async()=>{
+ const data=transferData(),groups=transfer.groups(data);
+ const make=()=>reportGroup(groups,11,data.staff,transfer.SOURCE);
+ const row=(client_id,service_key,changes={})=>({client_id,service_key,link_state:'needs_conflict_review',master_key:'QA-group',service_state:'needs_conflict_review',...changes});
+ const query=async(sql,args)=>{assert.match(sql,/^SET STATEMENT max_statement_time=2 FOR SELECT /);assert.match(sql,/JOIN crm_master_active a ON a.singleton=1/);assert.match(sql,/src.source_type='client' AND src.source_id=v.id/);assert.deepEqual(args,[[11,12],201]);return [[row(11,'qa:service/11'),row(12,'qa:wrong',{service_state:'linked'})]];};
+ let g=await attachMasterSourceLinks({query},make());
+ assert.equal(g.rows[0].masterSourcePath,'/master-register/service/qa%3Aservice%2F11#resolve-account');
+ assert.equal(g.rows[0].masterSourceStatus,'verified_current_link');
+ assert.equal(g.rows[1].masterSourceStatus,'unavailable');assert.ok(!g.rows[1].masterSourcePath);
+ assert.equal(g.executionAllowed,false);assert.equal(g.eligible,false);
+ for(const rows of [[row(11,'qa:a'),row(11,'qa:a')],[row(11,'qa:a',{master_key:'other'})],[row(11,'qa:a',{link_state:'linked'})],[row(11,' '+ 'qa:a')],[row(11,'a'.repeat(101))],Array.from({length:201},()=>row(11,'qa:a'))]){
+  g=await attachMasterSourceLinks({query:async()=>[rows]},make());
+  assert.equal(g.rows[0].masterSourceStatus,'unavailable');assert.ok(!g.rows[0].masterSourcePath);
+ }
+ g=await attachMasterSourceLinks({query:async()=>{throw Error('private SQL failure');}},make());
+ assert.equal(g.rows[0].masterSourceStatus,'unavailable');assert.ok(!g.rows[0].masterSourcePath);
+ assert.equal(await attachMasterSourceLinks({query:async()=>{throw Error('must not query');}},null),null);
+});
 test('individual allocation evidence uses canonical read-only snapshot and refuses unauthorized or unknown groups',async t=>{
  const {url,statements}=await serve(t);
  const get=(role,suffix='/individual-evidence',id=1)=>fetch(url+suffix,{redirect:'manual',headers:role?{'x-test-role':role,'x-test-id':String(id)}:{}});
  assert.equal((await get(null)).status,302);assert.equal((await get('staff')).status,403);assert.equal((await get('manager')).status,403);assert.equal((await get('owner','/individual-evidence',2)).status,403);assert.equal(statements.length,0);
  let r=await get('owner');assert.equal(r.status,200);let html=await r.text();
- assert.match(html,/Blocked account groups/);assert.match(html,/Inspect blocked group/);assert.match(html,/individual-evidence\/11/);assert.doesNotMatch(html,/individual-evidence\/14/);
+ assert.match(html,/Blocked account groups/);assert.match(html,/Why the groups are blocked/);assert.match(html,/Different references and master relationship flag/);assert.match(html,/Inspect blocked group/);assert.match(html,/individual-evidence\/11/);assert.doesNotMatch(html,/individual-evidence\/14/);
  assert.deepEqual(statements.slice(-4),['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ','START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY','ROLLBACK','RELEASE']);
+ r=await get('owner','/individual-evidence?category=source_only');assert.equal(r.status,200);html=await r.text();assert.match(html,/No blocked groups match this evidence category/);assert.doesNotMatch(html,/Inspect blocked group/);
  r=await get('owner','/individual-evidence/11',9);assert.equal(r.status,200);html=await r.text();
  assert.match(r.headers.get('cache-control'),/no-store/);
  assert.match(html,/Transfer remains blocked/);assert.match(html,/Connected customer records/);assert.match(html,/customers\/11\/360/);assert.match(html,/customers\/12\/details/);assert.match(html,/Other staff ownership on linked lines/);
  assert.doesNotMatch(html,/27800000000|2027-03-01/);
- assert.deepEqual(statements.slice(-4),['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ','START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY','ROLLBACK','RELEASE']);
+ assert.match(html,/master-register\/service\/qa%3Aservice%2F11#resolve-account/);
+ assert.match(html,/grouped-upgrade-accounts\/master-review/);
+ assert.doesNotMatch(html,/qa:ambiguous|qa%3Aambiguous/);
+ assert.deepEqual(statements.slice(-5,-3),['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ','START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY']);
+ assert.match(statements.at(-3),/^SET STATEMENT max_statement_time=2 FOR SELECT /);
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
  assert.equal((await get('owner','/individual-evidence/999')).status,404);
  assert.equal((await get('owner','/individual-evidence/not-a-group')).status,404);
  const before=statements.length;
  for(const suffix of ['/individual-evidence','/individual-evidence/11'])assert.equal((await fetch(url+suffix,{method:'POST',headers:{'x-test-role':'owner'}})).status,405);
  assert.equal(statements.length,before);
+ const linkFailure=await serve(t,{sourceLinkFailure:true});
+ r=await fetch(linkFailure.url+'/individual-evidence/11',{headers:{'x-test-role':'owner'}});assert.equal(r.status,200);html=await r.text();assert.match(html,/No unique current source association could be verified/);assert.doesNotMatch(html,/synthetic private mapping failure|Inspect exact Master Service conflict/);
  const failure=await serve(t,{transferFailure:true});r=await fetch(failure.url+'/individual-evidence/11',{headers:{'x-test-role':'owner'}});assert.equal(r.status,503);html=await r.text();assert.match(html,/Allocation evidence unavailable/);assert.doesNotMatch(html,/synthetic private transfer failure/);
  assert.deepEqual(failure.statements.slice(-2),['ROLLBACK','RELEASE']);
  const expired=await serve(t,{clock:()=>CLOSE_AT});assert.equal((await fetch(expired.url+'/individual-evidence',{headers:{'x-test-role':'owner'}})).status,410);assert.equal(expired.statements.length,0);
@@ -241,10 +295,14 @@ test('responsive actual template in Chromium when browser test is requested',{sk
    await page.waitForURL(/\/individual-evidence$/);
    await assertReadableResolution(page,width,colorScheme,4);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'individual group list horizontal overflow '+width);
+   await page.getByRole('link',{name:/Different references and master relationship flag/}).click();
+   await page.waitForURL(/category=both/);
    await page.getByRole('link',{name:'Inspect blocked group'}).click();
    await page.waitForURL(/\/individual-evidence\/11$/);
    assert.equal(await page.getByRole('heading',{name:'Connected customer records'}).count(),1);
    assert.equal(await page.getByRole('link',{name:'Open Customer 360'}).count(),3);
+   assert.equal(await page.getByRole('link',{name:'Inspect exact Master Service conflict'}).getAttribute('href'),'/master-register/service/qa%3Aservice%2F11#resolve-account');
+   assert.equal(await page.getByRole('link',{name:'Open existing master conflict queue'}).count(),1);
    assert.ok(await page.getByText('Transfer remains blocked.',{exact:true}).count()>0);
    await assertReadableResolution(page,width,colorScheme,10);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'individual evidence horizontal overflow '+width+' '+colorScheme);
@@ -330,5 +388,27 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   assert.ok(!Object.hasOwn(archive.rows[0],'audit_before'));
   const [[inactive]]=await db.query('SELECT is_active FROM clients WHERE id=4');assert.equal(inactive.is_active,0);
   console.log('TK2M_READ_ONLY_ARCHIVE_PROVENANCE_MARIADB_PASS');
+  await db.query('ALTER TABLE clients ADD COLUMN master_service_key VARCHAR(100),ADD COLUMN master_link_state VARCHAR(40),ADD COLUMN master_customer_key VARCHAR(100)');
+  await db.query("UPDATE clients SET master_service_key='qa:source-one',master_link_state='needs_conflict_review',master_customer_key='qa-master' WHERE id=1");
+  await db.query("UPDATE clients SET master_service_key='qa:source-two',master_link_state='needs_conflict_review',master_customer_key='qa-master' WHERE id=2");
+  await db.query('CREATE OR REPLACE VIEW crm_v_master_clients AS SELECT id,is_active,lifecycle_status,master_service_key,master_link_state,master_customer_key FROM clients');
+  await db.query('CREATE TABLE crm_master_active(singleton INT PRIMARY KEY,run_id BIGINT)');
+  await db.query('CREATE TABLE crm_master_services(run_id BIGINT,service_key VARCHAR(100),link_state VARCHAR(40),PRIMARY KEY(run_id,service_key))');
+  await db.query('CREATE TABLE crm_master_service_sources(run_id BIGINT,service_key VARCHAR(100),source_type VARCHAR(30),source_id BIGINT,PRIMARY KEY(run_id,service_key,source_type,source_id))');
+  await db.query('INSERT INTO crm_master_active VALUES(1,2)');
+  await db.query("INSERT INTO crm_master_services VALUES(1,'qa:source-two','needs_conflict_review'),(2,'qa:source-one','needs_conflict_review'),(2,'qa:source-two','needs_conflict_review')");
+  await db.query("INSERT INTO crm_master_service_sources VALUES(1,'qa:source-two','client',2),(2,'qa:source-one','client',1),(2,'qa:source-two','client',3)");
+  const linkConn=await db.getConnection();
+  try{
+   await linkConn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+   await linkConn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+   const report={executionAllowed:false,rows:[{id:1,linkState:'needs_conflict_review',masterKey:'qa-master'},{id:2,linkState:'needs_conflict_review',masterKey:'qa-master'}]};
+   await attachMasterSourceLinks(linkConn,report);
+   assert.equal(report.rows[0].masterSourcePath,'/master-register/service/qa%3Asource-one#resolve-account');
+   assert.equal(report.rows[1].masterSourceStatus,'unavailable');assert.ok(!report.rows[1].masterSourcePath);
+   assert.equal(report.executionAllowed,false);
+   await assert.rejects(linkConn.query('UPDATE crm_master_active SET run_id=1 WHERE singleton=1'));
+  }finally{try{await linkConn.rollback();}finally{linkConn.release();}}
+  console.log('TK2M_READ_ONLY_EXACT_MASTER_SOURCE_LINK_MARIADB_PASS');
  }finally{if(db)await db.end();await admin.end();}
 });
