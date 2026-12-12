@@ -5,7 +5,7 @@ const express=require('express');
 const {findUniqueCase}=require('../services/tk2m-review-cases');
 const {scopeFor,inspectPreservation,preservationProblem}=require('../services/tk2m-resolution-preservation');
 const {listArchiveEvidence}=require('../services/tk2m-archive-provenance');
-const {listGroups,reportGroup}=require('../services/tk2m-individual-blocker-evidence');
+const {listGroups,reportGroup,attachMasterSourceLinks}=require('../services/tk2m-individual-blocker-evidence');
 const PATH='/temporary-cleanup/database-resolution';
 const CLOSE_AT=Date.parse('2027-01-15T00:00:00+02:00');
 const OWNER_IDS=new Set([1,9]);
@@ -147,7 +147,7 @@ function createRouter({db,requireAuth,loadCases,loadGroups,johnny,now=Date.now})
     await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     const data=await johnny.load(conn);
     const groups=johnny.groups(data);
-    result=requested===undefined?{listing:listGroups(groups,req.query.page)}:{detail:reportGroup(groups,requested,data.staff,johnny.SOURCE)};
+    result=requested===undefined?{listing:listGroups(groups,req.query.page,req.query.category)}:{detail:await attachMasterSourceLinks(conn,reportGroup(groups,requested,data.staff,johnny.SOURCE))};
    }catch(_){result=null;}
    finally{try{await conn.rollback();}finally{conn.release();}}
    if(now()>=CLOSE_AT)return res.status(410).type('text/plain').send('This temporary resolution centre has expired.');
