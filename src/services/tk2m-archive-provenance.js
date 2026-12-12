@@ -3,6 +3,7 @@
 // not an instruction or authorisation to restore a customer or a contract.
 const clean=v=>String(v??'').trim();
 const positive=v=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):null;
+const flag=(v,n)=>(typeof v==='number'||typeof v==='string')&&String(v)===String(n);
 const parse=v=>{try{const o=typeof v==='string'?JSON.parse(v):v;return o&&typeof o==='object'&&!Array.isArray(o)?o:null;}catch(_){return null;}};
 const STATES=Object.freeze({
  prospect:'Existing prospect restoration route',
@@ -12,19 +13,19 @@ const STATES=Object.freeze({
 });
 function classifyArchive(row){
  const result=(state,reason)=>({state,label:STATES[state],reason,restoreAllowed:false});
- if(!row||!positive(row.id)||Number(row.is_active)!==0)return result('protected','The current physical record is not a confirmed inactive CRM record.');
+ if(!row||!positive(row.id)||!flag(row.is_active,0))return result('protected','The current physical record is not a confirmed inactive CRM record.');
  const life=clean(row.lifecycle_status).toLowerCase(),status=clean(row.line_status).toLowerCase();
  if(row.cancellation_date||['cancelled','canceled','terminated','suspended'].includes(status)||['cancelled','canceled','merged','superseded','terminated'].includes(life))
   return result('protected','Cancellation, supersession or service-status evidence requires separate verification.');
  const action=clean(row.audit_action);
  const before=parse(row.audit_before),after=parse(row.audit_after);
- if(action==='prospect_archived'&&life==='prospect'&&before&&after&&Number(before.is_active)===1&&Number(after.is_active)===0&&before.lifecycle_status==='prospect'&&after.lifecycle_status==='prospect')
+ if(action==='prospect_archived'&&life==='prospect'&&before&&after&&flag(before.is_active,1)&&flag(after.is_active,0)&&before.lifecycle_status==='prospect'&&after.lifecycle_status==='prospect')
   return result('prospect','An audited prospect archive was found. Use the existing protected prospect workflow, not this report.');
- if(action!=='client_archived'||!before||!after||positive(before.id)!==positive(row.id)||Number(before.is_active)!==1||Number(after.is_active)!==0||after.lifecycle_status!=='inactive'||life!=='inactive')
+ if(action!=='client_archived'||!before||!after||positive(before.id)!==positive(row.id)||!flag(before.is_active,1)||!flag(after.is_active,0)||after.lifecycle_status!=='inactive'||life!=='inactive')
   return result('unknown','The latest client audit does not prove the exact legacy archive transition. Inspect history before any restoration.');
  if(!['client','prospect'].includes(clean(before.lifecycle_status).toLowerCase()))
   return result('protected','The prior lifecycle was not a verified ordinary client or prospect state.');
- if(Number(row.active_assignments)>0)
+ if(row.active_assignments==null||!Number.isSafeInteger(Number(row.active_assignments))||Number(row.active_assignments)!==0)
   return result('protected','Active assignment evidence conflicts with the legacy archive. Reconcile ownership first.');
  if(clean(before.account_number)!==clean(row.account_number)||Number(before.account_id||0)!==Number(row.account_id||0)||clean(before.cell_number_normalised)!==clean(row.cell_number_normalised))
   return result('unknown','Identity or account evidence differs from the archived snapshot.');
@@ -44,7 +45,7 @@ async function listArchiveEvidence(conn,{page=1,state='all'}={}){
   const decision=classifyArchive(row);counts[decision.state]++;
   return {id:row.id,label:row.client_name||'Unnamed record',lifecycle:row.lifecycle_status||'unknown',auditId:row.audit_id||null,auditAction:row.audit_action||'No client audit found',...decision};
  });
- const filter=Object.hasOwn(STATES,state)?state:'all';
+ const filter=typeof state==='string'&&Object.hasOwn(STATES,state)?state:'all';
  const filtered=cases.filter(c=>filter==='all'||c.state===filter);
  const pages=Math.max(1,Math.ceil(filtered.length/25));
  const current=Math.max(1,Math.min(pages,Math.floor(Number(page)||1)));
