@@ -284,7 +284,10 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-merge-planner-mariadb.js --browser
-      - name: Verify temporary database resolution responsive owner workspace
+      - name: Verify temporary database resolution responsive owner workspace and real inventory SQL
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node --test scripts/qa-tk2m-temporary-database-resolution.js
       - name: Verify single OS source-detail and Office Intelligence responsive presentation
         run: node scripts/qa-tk2m-single-os-visual.js
