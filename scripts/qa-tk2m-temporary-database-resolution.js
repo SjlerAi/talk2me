@@ -74,6 +74,7 @@ async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=f
     if(metadataFailure)throw Object.assign(Error('synthetic private SQL diagnostic must not appear'),{code:'ER_STATEMENT_TIMEOUT',errno:1969});
     return [[{table_name:'clients',column_name:'id'}]];
    }
+   if(sql.includes(') bounded_reference')){assert.match(sql,/LIMIT 501\) bounded_reference$/);return [[{total_rows:501}]];}
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
@@ -349,7 +350,15 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   await db.query('CREATE TABLE qa_unindexed_link(id BIGINT PRIMARY KEY,related_client_id BIGINT) ENGINE=InnoDB');
   await db.query('CREATE TABLE qa_text_link(id BIGINT PRIMARY KEY,source_client_id VARCHAR(20),KEY(source_client_id)) ENGINE=InnoDB');
   await db.query('INSERT INTO qa_declared_link VALUES(1,1),(2,1),(3,2),(4,3)');
-  await db.query('INSERT INTO qa_unindexed_link VALUES(1,1)');
+  await db.query('INSERT INTO qa_unindexed_link VALUES(1,1),(2,1),(3,2),(4,3),(5,NULL)');
+  await db.query('CREATE TABLE qa_unindexed_text(id BIGINT PRIMARY KEY,source_client_id VARCHAR(20)) ENGINE=InnoDB');
+  await db.query("INSERT INTO qa_unindexed_text VALUES(1,'1'),(2,'2'),(3,'01'),(4,NULL)");
+  await db.query('CREATE TABLE qa_unindexed_empty(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_unindexed_boundary(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_unindexed_oversize(id BIGINT PRIMARY KEY,client_id BIGINT) ENGINE=InnoDB');
+  const boundaryRows=Array.from({length:500},(_,i)=>[i+1,i===499?2:1]);
+  await db.query('INSERT INTO qa_unindexed_boundary VALUES ?',[boundaryRows]);
+  await db.query('INSERT INTO qa_unindexed_oversize VALUES ?',[[...boundaryRows,[501,2]]]);
   await db.query("INSERT INTO qa_text_link VALUES(1,'1'),(2,'2'),(3,'3')");
   // Match the hosted schema's table scale in the disposable fixture. These
   // unrelated tables must not become customer relationship candidates.
@@ -373,7 +382,17 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
    assert.deepEqual(ref('qa_declared_link','subject').counts,[{id:1,count:2},{id:2,count:1}]);
    assert.equal(ref('qa_declared_link','subject').basis,'declared reference');
    assert.deepEqual(ref('qa_text_link','source_client_id').counts,[{id:1,count:1},{id:2,count:1}]);
-   assert.equal(ref('qa_unindexed_link','related_client_id').status,'unindexed — manual inspection');
+   assert.equal(ref('qa_unindexed_link','related_client_id').status,'counted');
+   assert.equal(ref('qa_unindexed_link','related_client_id').method,'bounded complete scan');
+   assert.deepEqual(ref('qa_unindexed_link','related_client_id').counts,[{id:1,count:2},{id:2,count:1}]);
+   assert.deepEqual(ref('qa_unindexed_text','source_client_id').counts,[{id:1,count:1},{id:2,count:1}]);
+   assert.equal(ref('qa_unindexed_empty','client_id').status,'counted');
+   assert.deepEqual(ref('qa_unindexed_empty','client_id').counts,[]);
+   assert.equal(ref('qa_unindexed_boundary','client_id').status,'counted');
+   assert.deepEqual(ref('qa_unindexed_boundary','client_id').counts,[{id:1,count:499},{id:2,count:1}]);
+   assert.equal(ref('qa_unindexed_oversize','client_id').status,'unindexed — exceeds bounded scan limit');
+   assert.deepEqual(ref('qa_unindexed_oversize','client_id').counts,[]);
+   assert.equal(ref('qa_unindexed_oversize','client_id').method,undefined);
    assert.ok(proof.outstanding>0);
    assert.match(proof.limitation,/not an execution approval/);
    await assert.rejects(conn.query('UPDATE clients SET is_active=0 WHERE id=1'));

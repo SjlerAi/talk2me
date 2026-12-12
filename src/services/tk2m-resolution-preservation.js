@@ -6,7 +6,7 @@
 // in a freshly loaded canonical review case. No user-supplied SQL or identifiers.
 const CLIENT_REFS=new Set(['client_id','crm_client_id','customer_id','related_client_id','linked_client_id','source_client_id','target_client_id','primary_client_id','duplicate_client_id','merged_client_id','matched_client_id','proposed_client_id','original_client_id','surviving_client_id','replacement_client_id','old_client_id','new_client_id']);
 const ACCOUNT_REFS=new Set(['account_id','crm_account_id','customer_account_id','linked_account_id','source_account_id','target_account_id','matched_account_id','proposed_account_id','original_account_id','old_account_id','new_account_id']);
-const MAX_MEMBERS=40,MAX_REFS=128,MAX_MS=4500;
+const MAX_MEMBERS=40,MAX_REFS=128,MAX_MS=4500,MAX_UNINDEXED_ROWS=500;
 const integer=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>0?n:null;};
 const unique=values=>[...new Set(values.map(integer).filter(Boolean))].sort((a,b)=>a-b);
 const string=v=>v==null?'':v instanceof Date?v.toISOString().slice(0,10):String(v);
@@ -95,12 +95,33 @@ async function inspectPreservation(conn,item,{clock=Date.now}={}){
   const ids=ref.target==='client'?scope.clients:scope.accounts;
   if(!ids.length){ref.status='no linked account identity';continue;}
   if(row.engine!=='InnoDB'){ref.status='non-transactional source';continue;}
-  if(!Number(row.indexed)){ref.status='unindexed — manual inspection';continue;}
   if(!numTypes.has(row.data_type)&&!textTypes.has(row.data_type)){ref.status='unsupported reference type';continue;}
   if(clock()-start>=MAX_MS){ref.status='time limit — manual inspection';continue;}
   try{
    const table=name(row.table_name),column=name(row.column_name);
    const keys=textTypes.has(row.data_type)?ids.map(String):ids;
+   // LIMIT is inside the derived table, so the aggregate never examines more
+   // than 501 source rows. A full sentinel row means the sample is incomplete:
+   // discard every count, including apparent zeroes. The route already uses a
+   // consistent read-only snapshot; neither this path nor the indexed one writes.
+   if(!Number(row.indexed)){
+    const selectors=keys.map((_,i)=>'COALESCE(SUM(CASE WHEN reference_value = ? THEN 1 ELSE 0 END),0) c'+i);
+    const [rows]=await conn.query('SET STATEMENT max_statement_time=0.75 FOR SELECT COUNT(*) total_rows,'+selectors.join(',')+' FROM (SELECT '+column+' reference_value FROM '+table+' LIMIT '+(MAX_UNINDEXED_ROWS+1)+') bounded_reference',keys);
+    if(!Array.isArray(rows)||rows.length!==1)throw Error('Unexpected bounded result');
+    const result=rows[0],countValue=value=>{
+     if(!['number','string'].includes(typeof value)||!/^\d+$/.test(String(value)))throw Error('Unexpected bounded count');
+     const n=Number(value);if(!Number.isSafeInteger(n))throw Error('Unexpected bounded count');return n;
+    };
+    const total=countValue(result.total_rows);
+    if(total>MAX_UNINDEXED_ROWS+1)throw Error('Unexpected bounded row total');
+    if(total>MAX_UNINDEXED_ROWS){ref.status='unindexed — exceeds bounded scan limit';continue;}
+    const counts=ids.map((id,i)=>({id,count:countValue(result['c'+i])}));
+    if(counts.some(c=>c.count>total)||counts.reduce((sum,c)=>sum+c.count,0)>total)throw Error('Unexpected bounded relationship count');
+    ref.counts=counts.filter(c=>c.count>0);
+    ref.method='bounded complete scan';
+    ref.status='counted';
+    continue;
+   }
    const [counts]=await conn.query('SET STATEMENT max_statement_time=0.75 FOR SELECT '+column+' reference_id,COUNT(*) n FROM '+table+' WHERE '+column+' IN (?) GROUP BY '+column,[keys]);
    const seen=new Set();
    for(const count of counts){
@@ -114,6 +135,6 @@ async function inspectPreservation(conn,item,{clock=Date.now}={}){
  }
  return {scope,references,truncated:raw.length>MAX_REFS,checked:references.filter(r=>r.status==='counted').length,
   outstanding:references.filter(r=>r.status!=='counted').length,executionAllowed:false,
-  limitation:'Direct indexed identifiers only; phone, account-number, JSON, historical, indirect and semantic relationships still require verification. Reference counts can overlap and are not an execution approval.'};
+  limitation:'Direct indexed identifiers and complete small-table scans (at most 500 rows per source) only; oversized, unavailable or incomplete scans never report partial counts. Phone, account-number, JSON, historical, indirect and semantic relationships still require verification. Reference counts can overlap and are not an execution approval.'};
 }
 module.exports={scopeFor,classifyReference,inspectPreservation,preservationProblem,MAX_MEMBERS,MAX_REFS};
