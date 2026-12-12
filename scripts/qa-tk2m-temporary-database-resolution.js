@@ -44,7 +44,7 @@ test('unavailable sources do not silently become zero',async()=>{
  const missing=await inventory({query:async()=>[[{}]]},async()=>{throw Error('missing')},{load:async()=>{throw Error('missing')}},now);
  assert.deepEqual(missing,{ownership:null,archived:null,unavailable:null,johnny:null});
 });
-async function serve(t,{clock=()=>now,source=cases,active=true}={}){
+async function serve(t,{clock=()=>now,source=cases,active=true,metadataFailure=false}={}){
  const f=fixtures(),app=express();app.set('view engine','ejs');app.set('views',path.join(__dirname,'../views'));
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
@@ -54,7 +54,15 @@ async function serve(t,{clock=()=>now,source=cases,active=true}={}){
   query:async(sql,args)=>{statements.push(sql);
    if(sql==='SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'||sql==='START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')return [[]];
    if(sql.startsWith('SET STATEMENT max_statement_time=3 FOR SELECT c.id,c.client_name'))return [[{id:7,client_name:'Synthetic archived record',account_id:4,account_number:'QA',cell_number_normalised:'27800000007',is_active:0,lifecycle_status:'inactive',line_status:'active',active_assignments:0,audit_id:1,audit_action:'client_archived',audit_before:JSON.stringify({id:7,is_active:1,lifecycle_status:'client',account_id:4,account_number:'QA',cell_number_normalised:'27800000007'}),audit_after:JSON.stringify({is_active:0,lifecycle_status:'inactive'})}]];
-   if(sql.includes('FROM information_schema.COLUMNS'))return [[{table_name:'clients',column_name:'id',data_type:'bigint',engine:'InnoDB',indexed:1},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint',engine:'InnoDB',indexed:0}]];
+   if(sql.endsWith('SELECT DATABASE() schema_name'))return [[{schema_name:'qa_metadata'}]];
+   if(sql.includes('FROM information_schema.TABLES')){assert.equal(args[0],'qa_metadata');return [[{table_name:'clients',engine:'InnoDB'},{table_name:'client_assignments',engine:'InnoDB'}]];}
+   if(sql.includes('FROM information_schema.KEY_COLUMN_USAGE')){assert.deepEqual(args.slice(0,2),['qa_metadata','qa_metadata']);return [[]];}
+   if(sql.includes('FROM information_schema.COLUMNS')){assert.equal(args[0],'qa_metadata');return [[{table_name:'clients',column_name:'id',data_type:'bigint'},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint'}]];}
+   if(sql.includes('FROM information_schema.STATISTICS')){
+    assert.equal(args[0],'qa_metadata');
+    if(metadataFailure)throw Object.assign(Error('synthetic private SQL diagnostic must not appear'),{code:'ER_STATEMENT_TIMEOUT',errno:1969});
+    return [[{table_name:'clients',column_name:'id'}]];
+   }
    if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
    throw Error('Unexpected preservation query');
   },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
@@ -100,6 +108,18 @@ test('owner preservation evidence admits only canonical non-colliding cases and 
  const expired=await serve(t,{clock:()=>CLOSE_AT});
  assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
  assert.equal(expired.statements.length,0);
+});
+test('metadata discovery failure names safe stage and refuses any count or execution approval',async t=>{
+ const {url,statements}=await serve(t,{metadataFailure:true});
+ const r=await fetch(url+'/evidence/'+c(1).id,{headers:{'x-test-role':'owner'}});
+ assert.equal(r.status,409);
+ const html=await r.text();
+ assert.match(html,/Relationship inventory unavailable at reference indexes/);
+ assert.match(html,/bounded metadata query did not finish/);
+ assert.doesNotMatch(html,/synthetic private SQL diagnostic|ER_STATEMENT_TIMEOUT/);
+ assert.doesNotMatch(html,/Direct reference columns checked/);
+ assert.ok(!statements.some(sql=>sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT')));
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
 });
 test('archive provenance route is read-only, owner-only and renders evidence without audit JSON',async t=>{
  const {url,statements}=await serve(t);
@@ -211,6 +231,11 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   await db.query('INSERT INTO qa_declared_link VALUES(1,1),(2,1),(3,2),(4,3)');
   await db.query('INSERT INTO qa_unindexed_link VALUES(1,1)');
   await db.query("INSERT INTO qa_text_link VALUES(1,'1'),(2,'2'),(3,'3')");
+  // Match the hosted schema's table scale in the disposable fixture. These
+  // unrelated tables must not become customer relationship candidates.
+  for(let i=0;i<132;i++)await db.query('CREATE TABLE qa_schema_noise_'+i+'(id BIGINT PRIMARY KEY,sample_label VARCHAR(50),sample_count INT,sample_date DATE,sample_status INT,KEY(sample_count)) ENGINE=InnoDB');
+  const [[tableInventory]]=await db.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'");
+  assert.ok(Number(tableInventory.n)>=140,'production-sized isolated metadata fixture');
   const item={kind:'duplicate_phone',fingerprint:'a'.repeat(64),members:[{id:1,account_id:1,next_upgrade_date:'2027-01-01'},{id:2,account_id:1,next_upgrade_date:'2027-02-01'}]};
   assert.deepEqual(scopeFor(item),{clients:[1,2],accounts:[1],contractSignatures:2,unlinked:0,sourceHash:item.fingerprint});
   assert.throws(()=>scopeFor({...item,collision:true}));
@@ -222,6 +247,7 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
    const proof=await inspectPreservation(conn,item);
    const ref=(table,column)=>proof.references.find(x=>x.table===table&&x.column===column);
    assert.equal(proof.executionAllowed,false);assert.equal(proof.truncated,false);
+   assert.ok(proof.references.every(r=>!r.table.startsWith('qa_schema_noise_')));
    assert.deepEqual(ref('clients','id').counts,[{id:1,count:1},{id:2,count:1}]);
    assert.deepEqual(ref('client_assignments','client_id').counts,[{id:1,count:1},{id:2,count:1}]);
    assert.deepEqual(ref('qa_declared_link','subject').counts,[{id:1,count:2},{id:2,count:1}]);
