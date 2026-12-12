@@ -83,7 +83,7 @@ function exercise(options,body){
  if(options.integrationAdopt){git('branch',reportedOldBranch,next);git('branch','release/tk2m-adopt-'+old,options.wrongPin?next:old);}
  exec('git',['clone','--no-local','--branch',oldBranch,src,app]);
  fs.chmodSync(app,0o700);
- write(app+'/.talk2me-release.json',JSON.stringify({commit:old,sourceBranch:reportedOldBranch,productionCutover:true,stagingOnly:false,ownerAcceptance:false,deploymentMethod:'one-time-owner-authorized-cpanel'}));
+ write(app+'/.talk2me-release.json',JSON.stringify({commit:old,sourceBranch:reportedOldBranch,productionCutover:true,stagingOnly:false,ownerAcceptance:false,deploymentMethod:'one-time-owner-authorized-cpanel',workflowRunId:'111111',validationWorkflowRunId:'222222'}));
  write(app+'/tmp/restart.txt','fixture restart marker\n',0o664);
  const dotenv=[
  "Object.assign(process.env,{CRM_LIVE_MODE:'true',CRM_STAGE_MODE:'false',DB_NAME:'talk_crm_stage',DB_USER:'talk_crmstg',APP_URL:'https://crm.tk2m.co.za'});"
@@ -234,6 +234,7 @@ try{
   assert.match(f.no('dry-run',{busy:true}),/deployment busy/);
   assert.match(f.ok('dry-run'),/DRY_RUN_PASS/);assert.equal(f.head(),f.old);assert.equal(f.status(),'TK2M_DRIVER_V2_NEW');assert.equal(fs.readdirSync(f.backups).length,0);
   f.ok('run');assert.equal(f.head(),f.next);assert.equal(f.meta().commit,f.next);assert.equal(f.receipt(),f.priorReceipt);assert.equal(f.status(),'TK2M_DRIVER_V2_ACTIVATED');
+  assert.equal(Object.hasOwn(f.meta(),'workflowRunId'),false);assert.equal(Object.hasOwn(f.meta(),'validationWorkflowRunId'),false);
   assert.equal(f.journal().backup.sha256.length,64);assert.equal(f.journal().sourceBackupSha256.length,64);
   assert.equal(f.journal().recovery.sha256,f.journal().backup.sha256);assert.equal(f.journal().recovery.cleaned,true);
   assert.deepEqual(f.modes(),[0o600,0o775]);assert.match(f.no('finalize'),/worker proof/);
@@ -242,6 +243,7 @@ try{
  scenario('dependency staging and exact rollback', {dependencies:true},f=>{
   f.ok('dry-run');f.ok('run');assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'new');
   assert.deepEqual(f.modes(),[0o600,0o775]);f.ok('rollback');assert.equal(f.head(),f.old);assert.equal(f.meta().commit,f.old);assert.equal(f.receipt(),f.priorReceipt);
+  assert.equal(f.meta().workflowRunId,'111111');assert.equal(f.meta().validationWorkflowRunId,'222222');
   assert.equal(fs.readFileSync(f.app+'/node_modules/dependency-marker','utf8'),'old');assert.deepEqual(f.modes(),[0o600,0o775]);assert.equal(f.status(),'TK2M_DRIVER_V2_ROLLED_BACK');f.no('run');
  });
  scenario('single exact additive migration and retained schema receipt on code rollback',{migration:true},f=>{
@@ -305,6 +307,7 @@ try{
   const r=f.runPoller();assert.equal(r.status,0,r.output);assert.match(r.output,/TK2M_PRODUCTION_DEPLOY_PROVEN/);
   assert.equal(f.status(),'TK2M_DRIVER_V2_COMMITTED');assert.equal(f.head(),f.next);assert.equal(f.getState().worker,f.next);
   assert.equal(f.getState().migrationCalls,1);assert.equal(f.receipt(),f.request+' '+f.next+' '+newBranch);
+  assert.equal(Object.hasOwn(f.meta(),'validationWorkflowRunId'),false);assert.equal(Object.hasOwn(f.meta(),'workflowRunId'),false);
   const again=f.runPoller();assert.equal(again.status,0,again.output);assert.equal(f.getState().migrationCalls,1);
  });
  scenario('manual approval waits for explicit terminal invocation under same lock',{manual:true},f=>{

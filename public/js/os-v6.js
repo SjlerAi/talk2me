@@ -244,6 +244,21 @@
             }
           } catch (_) {}
         }
+        // Customers filters are one business window, but row-level drafts
+        // must not be silently discarded when that window changes its view.
+        if (urlChanged && existingFrame && options.canonicalRoute && options.id === `route:${basePath}/backoffice/clients`) {
+          try {
+            const doc = existingFrame.contentDocument;
+            const assignmentDirty = [...(doc?.querySelectorAll('[data-assignment-form] select[data-original-value]') || [])]
+              .some(select => select.value !== select.dataset.originalValue);
+            const archiveDirty = [...(doc?.querySelectorAll('.prospect-archive-form textarea[name="reason"]') || [])]
+              .some(input => input.value !== input.defaultValue);
+            if ((assignmentDirty || archiveDirty) &&
+                !window.confirm('Change the Customers view and discard unsubmitted assignment or archive changes?')) {
+              this.restore(options.id); this.focus(options.id); return existing;
+            }
+          } catch (_) {}
+        }
         if (resolvedUrl && urlChanged) {
           existing.options = { ...existing.options, ...options };
           existing.node.setAttribute('aria-label', options.title);
@@ -637,7 +652,7 @@
     const [title, icon] = routes[relative];
     // Assignment and approval views are tabs within the same business function.
     // Preserve the actual query for navigation, but never duplicate their window.
-    const singleWindow = ['/approvals','/clients/assignment-centre','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/my-responsibilities','/backoffice/daily-reminders','/backoffice/reports/new-contacts','/office-intelligence'].includes(relative);
+    const singleWindow = ['/approvals','/backoffice/clients','/clients/assignment-centre','/backoffice/staff-usage/daily','/backoffice/staff-usage','/backoffice/staff','/my-responsibilities','/backoffice/daily-reminders','/backoffice/reports/new-contacts','/office-intelligence'].includes(relative);
     const key = singleWindow ? path : path + destination.search + destination.hash;
     return { id: `route:${key}`, appKey: 'route', title, icon, subtitle: 'Talk2Me application',
       url: destination.href, width: 1100, height: 690, canonicalRoute: true };
