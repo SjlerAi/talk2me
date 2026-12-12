@@ -5,7 +5,7 @@ const path=require('node:path');
 const ejs=require('ejs');
 const root=path.resolve(__dirname,'..');
 const read=x=>fs.readFileSync(path.join(root,x),'utf8');
-const {loadCases,TYPES,canManage,summarize,hash}=require('../src/services/tk2m-review-cases');
+const {loadCases,TYPES,canManage,summarize,hash,findUniqueCase}=require('../src/services/tk2m-review-cases');
 const {safeLoginReturn,safeReviewReturn,safeCleanupReturn}=require('../src/services/cleanup-login-return');
 const server=read('server.js');
 const routes=read('src/routes/tk2m-data-review.js');
@@ -69,11 +69,11 @@ const imports=[
 ];
 const deltas=[{entity_type:'client',entity_id:2,field_key:'is_active',source_value:'active',stage_value:'inactive',
  source_hash:'d'.repeat(64),checked_at:'2026-10-27 10:00:00'}];
-function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=false}={}){
+function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=false,importRows=imports,triageRows=triage,decisionRows=[]}={}){
  return {query:async sql=>{
   if(sql.includes('FROM clients c LEFT JOIN client_assignments'))return [rows];
-  if(sql.includes('FROM temporary_duplicate_triage'))return [triage];
-  if(sql.includes('FROM monthly_import_matches m INNER JOIN'))return [imports];
+  if(sql.includes('FROM temporary_duplicate_triage'))return [triageRows];
+  if(sql.includes('FROM monthly_import_matches m INNER JOIN'))return [importRows];
   if(sql.includes('FROM tk2m_review_source_deltas')){
    if(missingSource||wrongSourceError){
     const table=wrongSourceError?'unrelated_table':'tk2m_review_source_deltas';
@@ -87,7 +87,7 @@ function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=
     const msg="Table 'talk_crm_stage.tk2m_review_decisions' doesn't exist";
     throw Object.assign(new Error(msg),{code:'ER_NO_SUCH_TABLE',sqlMessage:msg});
    }
-   return [[]];
+   return [decisionRows];
   }
   throw Error('Unexpected test SQL: '+sql.slice(0,100));
  }};
@@ -130,6 +130,47 @@ function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=
  const crossStaff=[...fixture];crossStaff[1]={...crossStaff[1],assigned_staff_id:6};
  assert.equal((await loadCases(staff,conn(crossStaff))).filter(x=>x.kind==='duplicate_phone').length,0);
  assert.equal((await loadCases(staff,conn(crossStaff))).filter(x=>x.kind==='identity').length,0);
+ // Assignment JOIN rows are not separate contracts. The owner sees each
+ // physical client exactly once; every assigned staff ID still affects scope.
+ const repeatedAssignment={...fixture[0],assignment_id:9,assigned_staff_id:6,assigned_staff_name:'QA Staff 6'};
+ const overlapping=[{...fixture[0],assignment_id:1},...fixture.slice(1),repeatedAssignment];
+ const dedup=await loadCases(owner,conn(overlapping));
+ const phoneCase=dedup.find(x=>x.kind==='duplicate_phone');
+ assert.deepEqual(phoneCase.members.map(m=>m.id),[1,2]);
+ assert.deepEqual(phoneCase.staffIds,[5,6]);
+ assert.match(phoneCase.members[0].assigned_staff_name,/QA Staff 5.*QA Staff 6/);
+ assert.notEqual(phoneCase.fingerprint,all.find(x=>x.kind==='duplicate_phone').fingerprint);
+ assert.equal((await loadCases(owner,conn([...overlapping].reverse()))).find(x=>x.kind==='duplicate_phone').fingerprint,phoneCase.fingerprint);
+ for(const role of [staff,unassigned]){
+   assert.equal((await loadCases(role,conn(overlapping))).filter(x=>['duplicate_phone','identity','import_conflict','import_possible'].includes(x.kind)).length,0);
+ }
+ const single=client(4,5,'27841234567',12);
+ const joined=[...fixture,single,{...single,assignment_id:17}];
+ assert.equal((await loadCases(owner,conn(joined))).filter(x=>x.kind==='duplicate_phone').length,1,'one client with two assignments is not a duplicate customer');
+ const repeatedTriage=await loadCases(owner,conn(fixture,{triageRows:[{...triage[0],client_ids_json:'[1,1,2]'}]}));
+ assert.deepEqual(repeatedTriage.find(x=>x.kind==='identity').members.map(m=>m.id),[1,2]);
+ // Identical import fingerprints can exist in two batches. Neither may
+ // receive the other batch's decision, even if a staff member sees only one.
+ const original=all.find(x=>x.kind==='import_conflict');
+ const collisionRow={...imports[0],match_id:52,row_id:42,batch_id:3,proposed_client_id:3};
+ const decision={case_id:original.id,source_hash:original.fingerprint,status:'verified',revision:1};
+ const collisionOptions={importRows:[...imports,collisionRow],decisionRows:[decision]};
+ const collided=await loadCases(owner,conn(fixture,collisionOptions));
+ const sameId=collided.filter(x=>x.id===original.id);
+ assert.equal(sameId.length,2);
+ assert.ok(sameId.every(x=>x.collision&&x.state==='hold'&&!x.review));
+ assert.equal(findUniqueCase(collided,original.id),null);
+ assert.equal(summarize(sameId).done,0,'identifier collisions are not recorded decisions');
+ const staffVisible=await loadCases(staff,conn(fixture,collisionOptions));
+ assert.equal(staffVisible.filter(x=>x.id===original.id).length,1);
+ assert.equal(findUniqueCase(staffVisible,original.id),null,'global collisions block even a single visible result');
+ const newBatch=await loadCases(owner,conn(fixture,{importRows:[{...imports[0],match_id:53,row_id:43,batch_id:4}],decisionRows:[decision]}));
+ const replacement=newBatch.find(x=>x.id===original.id);
+ assert.equal(replacement.state,'stale','replacement batch may not inherit old verified decision');
+ assert.notEqual(replacement.fingerprint,original.fingerprint);
+ assert.equal(findUniqueCase(all,original.id),original);
+ assert.match(routes,/findUniqueCase\(all,id\)/);
+ assert.match(read('src/routes/tk2m-merge-plans.js'),/findUniqueCase\(all,caseId\)/);
  const sample=all[1];assert.equal(sample.id.length,64);assert.equal(sample.fingerprint.length,64);
  assert.equal(hash('abc'),hash('abc'));
  const shared={title:'Review Case',currentUser:owner,basePath:'',assetVersion:'qa',canManage:true,
@@ -145,6 +186,9 @@ function conn(rows,{missingSource=false,wrongSourceError=false,missingDecisions=
  assert.ok(page.includes('No customer records'));
  const queue=ejs.render(view,{...shared,selected:null,history:null,listing:all});
  assert.ok(queue.includes('Review queue')&&queue.includes('Historical source reconciliation'));
+ const blockedQueue=ejs.render(view,{...shared,selected:null,history:null,listing:sameId});
+ assert.match(blockedQueue,/Case identifier conflict/);
+ assert.ok(!blockedQueue.includes('/data-review/case/'+original.id));
  const staffPage=ejs.render(view,{...shared,currentUser:staff,canManage:false,selected:{...sample,lines:[]}});
  assert.ok(!staffPage.includes('value="verified"')&&!staffPage.includes('value="keep_separate"'));
  console.log('TK2M_REVIEW_CENTRE_REGRESSION=PASS',{
