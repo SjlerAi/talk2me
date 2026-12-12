@@ -16,7 +16,7 @@
 <% if(evidence.problem){ %><div class="warn" role="alert"><%= evidence.problem %></div><% }else{ %>
 <div class="grid">
 <div class="card"><h3>Distinct CRM records</h3><div class="metric"><%= report.scope.clients.length %></div><p>Customer record IDs: <%= report.scope.clients.join(', ') %></p></div>
-<div class="card"><h3>Linked account identities</h3><div class="metric"><%= report.scope.accounts.length %></div><p><%= report.scope.unlinked %> record(s) lack a verified numeric account link.</p></div>
+<div class="card"><h3>Linked account identities</h3><div class="metric"><%= report.scope.accounts.length %></div><p><%= report.scope.unlinked %> record(s) lack a recorded numeric account link.</p></div>
 <div class="card"><h3>Distinct contract signatures</h3><div class="metric"><%= report.scope.contractSignatures %></div><p><%= report.scope.contractSignatures>1?'Different contract evidence exists. Preserve every separate line.':'Matching displayed fields do not establish duplicate identity.' %></p></div>
 <div class="card"><h3>Direct reference columns checked</h3><div class="metric"><%= report.checked %></div><p><%= report.outstanding %> not measured.<%= report.truncated?' Inventory exceeded the bounded scan.':'' %></p></div>
 </div>
