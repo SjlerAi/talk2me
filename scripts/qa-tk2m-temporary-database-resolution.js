@@ -4,6 +4,7 @@ const test=require('node:test');
 const path=require('node:path');
 const express=require('express');
 const {PATH,CLOSE_AT,authorised,queue,inventory,createRouter}=require('../src/routes/temporary-database-resolution');
+const {scopeFor,inspectPreservation}=require('../src/services/tk2m-resolution-preservation');
 const now=Date.parse('2026-12-12T14:00:00+02:00');
 const owner={id:1,role:'owner',is_active:1,deleted_at:null};
 const c=(n,state='pending',kind='duplicate_phone')=>({id:n.toString(16).padStart(64,'0'),kind,kindLabel:'Synthetic review',state,label:'Synthetic '+n,description:'Synthetic evidence',members:[{id:n,client_name:'Synthetic '+n}]});
@@ -47,11 +48,19 @@ async function serve(t,{clock=()=>now,source=cases,active=true}={}){
  app.use('/public',express.static(path.join(__dirname,'../public')));
  app.use((req,res,next)=>{const role=req.get('x-test-role'),id=Number(req.get('x-test-id')||1);req.session={user:role?{id,role}:null};res.locals.basePath='';next();});
  const loadCases=async()=>source();
- const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);}};
+ const statements=[];
+ const database={query:async(sql,args)=>{if(sql.includes('FROM staff_users WHERE id=')&&!active)return [[{...owner,is_active:0}]];return f.db.query(sql,args);},getConnection:async()=>({
+  query:async(sql,args)=>{statements.push(sql);
+   if(sql==='SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'||sql==='START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')return [[]];
+   if(sql.includes('FROM information_schema.COLUMNS'))return [[{table_name:'clients',column_name:'id',data_type:'bigint',engine:'InnoDB',indexed:1},{table_name:'client_assignments',column_name:'client_id',data_type:'bigint',engine:'InnoDB',indexed:0}]];
+   if(sql.startsWith('SET STATEMENT max_statement_time=0.75 FOR SELECT'))return [[{reference_id:args[0][0],n:1}]];
+   throw Error('Unexpected preservation query');
+  },rollback:async()=>{statements.push('ROLLBACK');},release:()=>{statements.push('RELEASE');}
+ })};
  app.use(createRouter({...f,db:database,loadCases,requireAuth:(req,res,next)=>req.session.user?next():res.redirect('/login'),now:clock}));
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
  const url='http://127.0.0.1:'+server.address().port+PATH;
- return {url,counts:f.counts};
+ return {url,counts:f.counts,statements};
 }
 test('actual HTTP route protects data, rejects writes, escapes fields and renders correct links',async t=>{
  const {url,counts}=await serve(t,{source:()=>{const a=cases();a[0].label='<script>synthetic</script>';return a;}});
@@ -66,6 +75,30 @@ test('actual HTTP route protects data, rejects writes, escapes fields and render
  r=await fetch(url,{method:'POST',headers:{'x-test-role':'owner','x-test-id':'1'},redirect:'manual'});assert.equal(r.status,405);assert.equal(counts().reads,before);
  r=await fetch(url,{method:'DELETE',redirect:'manual'});assert.equal(r.status,405);assert.equal(counts().reads,before);
 });
+test('owner preservation evidence admits only canonical non-colliding cases and uses read-only transaction',async t=>{
+ const {url,statements}=await serve(t);
+ const suffix='/evidence/'+c(1).id;
+ const get=(role,part=suffix,id=1)=>fetch(url+part,{redirect:'manual',headers:role?{'x-test-role':role,'x-test-id':String(id)}:{}});
+ assert.equal((await get(null)).status,302);
+ assert.equal((await get('staff')).status,403);
+ assert.equal((await get('manager')).status,403);
+ assert.equal((await get('owner',suffix,2)).status,403);
+ assert.equal(statements.length,0);
+ const r=await get('owner');assert.equal(r.status,200);
+ assert.match(r.headers.get('cache-control'),/no-store/);
+ const html=await r.text();assert.match(html,/Contract and relationship preservation evidence/);assert.match(html,/Execution remains blocked/);assert.match(html,/unindexed/);assert.match(html,/clients · id/);
+ assert.ok(statements.includes('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY'));
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
+ const before=statements.length;
+ assert.equal((await fetch(url+suffix,{method:'POST',headers:{'x-test-role':'owner'}})).status,405);
+ assert.equal(statements.length,before);
+ assert.equal((await get('owner','/evidence/'+c(32).id)).status,404);
+ assert.deepEqual(statements.slice(-2),['ROLLBACK','RELEASE']);
+ assert.equal((await get('owner','/evidence/not-a-case')).status,404);
+ const expired=await serve(t,{clock:()=>CLOSE_AT});
+ assert.equal((await fetch(expired.url+suffix,{headers:{'x-test-role':'owner'}})).status,410);
+ assert.equal(expired.statements.length,0);
+});
 test('expired and inactive sessions never load case data',async t=>{
  const old=await serve(t,{clock:()=>CLOSE_AT});
  let r=await fetch(old.url,{headers:{'x-test-role':'owner'},redirect:'manual'});assert.equal(r.status,410);assert.equal(old.counts().reads,0);
@@ -73,7 +106,7 @@ test('expired and inactive sessions never load case data',async t=>{
 });
 // Measure the rendered page with the actual shared stylesheet, not only the
 // declared component palette. The former test could pass with dark-on-dark text.
-async function assertReadableResolution(page,width,colorScheme){
+async function assertReadableResolution(page,width,colorScheme,minSurfaces=11){
  const result=await page.evaluate(()=>{
   const css=el=>getComputedStyle(el);
   const rgb=value=>(value.match(/[\d.]+/g)||[]).map(Number);
@@ -90,7 +123,7 @@ async function assertReadableResolution(page,width,colorScheme){
  assert.equal(result.shared,true,'actual shared theme not loaded '+context);
  assert.equal(result.scheme,'light','approved light scheme '+context);
  assert.equal(result.workspace,'rgb(243, 248, 253)','approved light workspace '+context);
- assert.ok(result.surfaces.length>10&&result.surfaces.every(c=>c==='rgb(255, 255, 255)'),'all cards, rows and controls must remain white '+context);
+ assert.ok(result.surfaces.length>=minSurfaces&&result.surfaces.every(c=>c==='rgb(255, 255, 255)'),'all cards, rows and controls must remain white '+context);
  assert.ok(result.checked>20,'insufficient visible text contrast coverage '+context);
  assert.deepEqual(result.failures,[],'text contrast below 4.5:1 '+context);
 }
@@ -109,6 +142,12 @@ test('responsive actual template in Chromium when browser test is requested',{sk
    await page.getByRole('button',{name:'Filter cases'}).click();
    await page.waitForURL(/state=hold/);
    assert.equal(await page.getByRole('link',{name:'Compare evidence and record decision'}).count(),1);
+   await page.getByRole('link',{name:'Inspect preservation evidence'}).first().click();
+   await page.waitForURL(/\/evidence\//);
+   assert.equal(await page.getByRole('heading',{name:'Contract and relationship preservation evidence'}).count(),1);
+   assert.ok(await page.getByText('Execution remains blocked.',{exact:false}).count()>0);
+   await assertReadableResolution(page,width,colorScheme,8);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'evidence horizontal overflow '+width+' '+colorScheme);
   }finally{await page.close();}
  }
 });
@@ -145,5 +184,35 @@ test('actual isolated MariaDB inventory handles unavailable staff without a rese
   const result=await inventory(db,async()=>[],johnny,now);
   assert.deepEqual(result.unavailable,{lines:3,accounts:2,fixed:1,tasks:3,upgrades:2});
   assert.deepEqual(result.archived,{total:1});
+  await db.query('ALTER TABLE client_assignments ADD KEY(client_id)');
+  await db.query('CREATE TABLE qa_declared_link(id BIGINT PRIMARY KEY,subject BIGINT NOT NULL,FOREIGN KEY(subject) REFERENCES clients(id)) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_unindexed_link(id BIGINT PRIMARY KEY,related_client_id BIGINT) ENGINE=InnoDB');
+  await db.query('CREATE TABLE qa_text_link(id BIGINT PRIMARY KEY,source_client_id VARCHAR(20),KEY(source_client_id)) ENGINE=InnoDB');
+  await db.query('INSERT INTO qa_declared_link VALUES(1,1),(2,1),(3,2),(4,3)');
+  await db.query('INSERT INTO qa_unindexed_link VALUES(1,1)');
+  await db.query("INSERT INTO qa_text_link VALUES(1,'1'),(2,'2'),(3,'3')");
+  const item={kind:'duplicate_phone',fingerprint:'a'.repeat(64),members:[{id:1,account_id:1,next_upgrade_date:'2027-01-01'},{id:2,account_id:1,next_upgrade_date:'2027-02-01'}]};
+  assert.deepEqual(scopeFor(item),{clients:[1,2],accounts:[1],contractSignatures:2,unlinked:0,sourceHash:item.fingerprint});
+  assert.throws(()=>scopeFor({...item,collision:true}));
+  assert.throws(()=>scopeFor({...item,members:[item.members[0],item.members[0]]}));
+  const conn=await db.getConnection();
+  try{
+   await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+   await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+   const proof=await inspectPreservation(conn,item);
+   const ref=(table,column)=>proof.references.find(x=>x.table===table&&x.column===column);
+   assert.equal(proof.executionAllowed,false);assert.equal(proof.truncated,false);
+   assert.deepEqual(ref('clients','id').counts,[{id:1,count:1},{id:2,count:1}]);
+   assert.deepEqual(ref('client_assignments','client_id').counts,[{id:1,count:1},{id:2,count:1}]);
+   assert.deepEqual(ref('qa_declared_link','subject').counts,[{id:1,count:2},{id:2,count:1}]);
+   assert.equal(ref('qa_declared_link','subject').basis,'declared reference');
+   assert.deepEqual(ref('qa_text_link','source_client_id').counts,[{id:1,count:1},{id:2,count:1}]);
+   assert.equal(ref('qa_unindexed_link','related_client_id').status,'unindexed — manual inspection');
+   assert.ok(proof.outstanding>0);
+   assert.match(proof.limitation,/not an execution approval/);
+   await assert.rejects(conn.query('UPDATE clients SET is_active=0 WHERE id=1'));
+  }finally{try{await conn.rollback();}finally{conn.release();}}
+  const [[unchanged]]=await db.query('SELECT is_active FROM clients WHERE id=1');assert.equal(unchanged.is_active,1);
+  console.log('TK2M_READ_ONLY_CASE_PRESERVATION_MARIADB_PASS');
  }finally{if(db)await db.end();await admin.end();}
 });
