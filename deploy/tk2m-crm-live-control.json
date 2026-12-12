@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr406-canonical-editor-corrected-20261211-01",
-  "release_branch": "release/tk2m-pr406-canonical-editor-corrected-20261211",
-  "release_sha": "b40195997e8e513e980d6ef69381c7f10f8ad49f",
+  "request_id": "tk2m-pr407-protected-prospect-archive-20261212-01",
+  "release_branch": "release/tk2m-pr407-protected-prospect-archive-20261212",
+  "release_sha": "526dd0a1d45b8d48c0f51d37cc6c138c3ac31998",
   "expected_previous_sha": "b40195997e8e513e980d6ef69381c7f10f8ad49f",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
