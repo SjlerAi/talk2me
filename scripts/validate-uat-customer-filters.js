@@ -70,8 +70,11 @@ assert.equal(normal({sort:'DROP TABLE clients;'}).sort,'recent');
 
 // Test the actual UAT route without a database connection or any write action.
 const sqlCalls=[];
+let archivePageRows=[];
 const db={
   async query(sql) {
+    if(sql.includes('FROM crm_master_active a'))return [[{id:1}]];
+    if(sql.includes('information_schema.COLUMNS'))return [[{COLUMN_NAME:'contact_number_normalised'}]];
     if(!sql.includes('FROM staff_users'))throw Error('Unexpected query: '+sql);
     return [[{id:7,full_name:'Jonathan Olivier',email:'jonathan@talk-online.co.za',role:'staff'},
       {id:99,full_name:'Test Staff',email:'staff@example.org',role:'staff'}]];
@@ -84,7 +87,8 @@ const db={
       if(sql.includes(' WHERE c.is_active=1 AND '))return [[{total:0}]]; // Unassigned badge
       return [[{total:123}]]; // Filtered count
     }
-    if(sql.includes('FROM crm_v_master_clients c')&&sql.includes('ORDER BY'))return [[]];
+    if(sql.includes('FROM crm_v_master_clients c')&&sql.includes('ORDER BY'))return [archivePageRows.map(row=>({...row}))];
+    if(sql.includes('candidate.candidate_id'))return [[{candidate_id:41,evidence_code:0},{candidate_id:42,evidence_code:6}]];
     return [[{total:0}]];
   }
 };
@@ -163,6 +167,21 @@ async function routeCase(user,query) {
   assert.ok(result.rendered.locals.filters.error);
   assert.match(result.sqlCalls[0].sql,/1=0/);
 
+  // Actual route must use the original client facts, not a presentation
+  // status enriched by the Master view. One batched read supplies the reasons.
+  const rawProspect={lifecycle_status:'prospect',lead_status:'new',is_active:1,
+    archive_lifecycle_status:'prospect',archive_lead_status:'new',archive_is_active:1,
+    archive_account_number:null,account_id:null,archive_line_status:'unknown',
+    archive_cell_number:null,archive_cell_number_normalised:null,
+    line_status:'active',master_account_number:'display-only'};
+  archivePageRows=[{...rawProspect,id:41},{...rawProspect,id:42}];
+  const archivePage=await routeCase(owner,{view:'prospects'});
+  assert.equal(archivePage.rendered.locals.clients[0].archiveProtection,'');
+  assert.equal(archivePage.rendered.locals.clients[1].archiveProtection,'Open inquiries must be resolved first');
+  assert.equal(archivePage.sqlCalls.filter(x=>x.sql.includes('candidate.candidate_id')).length,1);
+  assert.equal(archivePage.rendered.locals.clients[0].archive_line_status,undefined);
+  archivePageRows=[];
+
   const ejs=require('ejs');
   const template=fs.readFileSync(path.join(__dirname,'../views/clients-admin.ejs'),'utf8');
   ejs.compile(template,{filename:path.join(__dirname,'../views/clients-admin.ejs')});
@@ -186,6 +205,8 @@ async function routeCase(user,query) {
   const render=(role,client,view='prospects')=>ejs.render(template,{...fixture,currentUser:{id:7,role},clients:[client],view},renderOptions);
   const manager=render('manager',row);assert.match(manager,/value="won_sale"/);assert.match(manager,/Archive prospect<\/summary>/);assert.match(manager,/name="reason" required/);
   const unassigned=render('manager',{...row,assigned_staff_id:null});assert.doesNotMatch(unassigned,/value="won_sale"/);assert.match(unassigned,/Assign staff before confirming sale/);
+  const displayEnriched=render('manager',{...row,line_status:'active',master_account_number:'Display-only',archiveProtection:''});assert.match(displayEnriched,/value="archive"/);
+  const unavailable=render('manager',{...row,archiveProtection:undefined});assert.doesNotMatch(unavailable,/value="archive"/);assert.match(unavailable,/Archive eligibility unavailable/);
   const protectedRow=render('manager',{...row,account_number:'QA123',archiveProtection:'Linked account — review first'});assert.doesNotMatch(protectedRow,/value="archive"/);assert.match(protectedRow,/Linked account — review first/);
   const staffRow=render('staff',row);assert.doesNotMatch(staffRow,/value="(?:archive|won_sale|restore)"/);
   const archived=render('manager',{...row,is_active:0,prospect_archive_action:'prospect_archived'},'archived');assert.match(archived,/value="restore"/);assert.doesNotMatch(archived,/data-assignment-form>/);assert.doesNotMatch(archived,/value="archive"/);

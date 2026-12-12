@@ -5,7 +5,7 @@ const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { normaliseFilters,buildWorkConditions } = require('../services/uat-customer-filters');
 const { parseAttention,buildAttentionConditions,reasonLabels } = require('../services/uat-customer-attention');
-const {protection}=require('../services/tk2m-prospect-row-actions');
+const {archiveProtections}=require('../services/tk2m-prospect-row-actions');
 
 const router = express.Router();
 const IS_UAT = String(process.env.UAT_MODE || '').trim().toLowerCase() === 'true';
@@ -126,6 +126,20 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
     const [clients]=await db.execute(`SELECT
       c.id,c.account_number,rawClient.account_id,c.client_name,c.cell_number,c.email,c.lifecycle_status,c.lead_status,c.created_at,c.is_active,c.package_name,rawClient.monthly_invoice_amount,rawClient.cancellation_date,
       c.master_customer_key,c.master_service_key,c.master_link_state,c.master_account_number,
+      rawClient.account_number AS archive_account_number,
+      rawClient.cell_number AS archive_cell_number,
+      rawClient.cell_number_normalised AS archive_cell_number_normalised,
+      rawClient.lifecycle_status AS archive_lifecycle_status,
+      rawClient.lead_status AS archive_lead_status,
+      rawClient.is_active AS archive_is_active,
+      rawClient.package_name AS archive_package_name,
+      rawClient.handset AS archive_handset,
+      rawClient.line_status AS archive_line_status,
+      rawClient.upgrade_date AS archive_upgrade_date,
+      rawClient.previous_upgrade_date AS archive_previous_upgrade_date,
+      rawClient.next_upgrade_date AS archive_next_upgrade_date,
+      rawClient.cancellation_date AS archive_cancellation_date,
+      rawClient.monthly_invoice_amount AS archive_monthly_invoice_amount,
       COALESCE(c.city_town,NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.raw_import_json, '$.city_town'))), ''),'') AS city_town,
       c.handset,c.upgrade_date,c.previous_upgrade_date,c.next_upgrade_date,c.line_status,c.birthday,
       (SELECT al.action_type FROM audit_log al WHERE al.entity_type='clients' AND al.entity_id=c.id AND al.action_type IN ('prospect_archived','prospect_restored') ORDER BY al.id DESC LIMIT 1) AS prospect_archive_action,
@@ -139,7 +153,32 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
       (SELECT i.action_taken FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_action
       ${attentionSql.projection?', '+attentionSql.projection:''}
       FROM crm_v_master_clients c JOIN clients rawClient ON rawClient.id=c.id ${work.join} ${sqlWhere} ORDER BY ${attention.focus==='needs_attention'&&filters.sort==='recent'?attentionSql.sort:work.sort} LIMIT :limit OFFSET :offset`,params);
-    for(const c of clients)if(c.lifecycle_status==='prospect')c.archiveProtection=protection(c);
+    if(['owner','manager'].includes(req.session.user.role)){
+      const facts=clients.map(c=>({id:c.id,account_id:c.account_id,
+        account_number:c.archive_account_number,
+        cell_number:c.archive_cell_number,
+        cell_number_normalised:c.archive_cell_number_normalised,
+        lifecycle_status:c.archive_lifecycle_status,
+        lead_status:c.archive_lead_status,
+        is_active:c.archive_is_active,
+        package_name:c.archive_package_name,
+        handset:c.archive_handset,
+        line_status:c.archive_line_status,
+        upgrade_date:c.archive_upgrade_date,
+        previous_upgrade_date:c.archive_previous_upgrade_date,
+        next_upgrade_date:c.archive_next_upgrade_date,
+        cancellation_date:c.archive_cancellation_date,
+        monthly_invoice_amount:c.archive_monthly_invoice_amount }));
+      const reasons=await archiveProtections(db,facts);
+      for(const c of clients){
+        if(c.lifecycle_status==='prospect'&&Number(c.is_active)===1){
+          c.archiveProtection=reasons.has(Number(c.id))?reasons.get(Number(c.id)):
+            'Archive eligibility unavailable — review required';
+        }
+      }
+    }
+    // Keep internal raw evidence fields out of the rendered client object.
+    for(const c of clients)for(const field of ["account_number","cell_number","cell_number_normalised","lifecycle_status","lead_status","is_active","package_name","handset","line_status","upgrade_date","previous_upgrade_date","next_upgrade_date","cancellation_date","monthly_invoice_amount"])delete c['archive_'+field];
     if(attention.focus!=='all')clients.forEach(client=>{client.attentionReasons=reasonLabels(client,attention);});
 
     // The tab badges describe the selected visibility scope; the separate match count

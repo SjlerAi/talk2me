@@ -255,6 +255,11 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-account-intelligence-correction-mariadb.js
+      - name: Prove actual TK2M prospect archive and restore on MariaDB
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: node scripts/qa-tk2m-prospect-archive-mariadb.js
       - name: Prove operational upgrade worklist transaction, roles, replay and backup restoration
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
