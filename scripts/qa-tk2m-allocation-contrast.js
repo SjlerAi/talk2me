@@ -113,6 +113,14 @@ async function main(){
     await measure(page,width,scheme,'reconciliation preview');
     assert.equal(await page.getByRole('button',{name:'Confirm automatic transfer of 5 lines'}).count(),1);
    }
+   const opReport={active:712,original:712,batchLines:3,summary:[{name:'Synthetic consultant',groups:1,lines:3}],buckets:{auto:{label:'Safe worklist',lines:3,groups:1},approval:{label:'Awaiting approval',lines:2,groups:1},conflict:{label:'Conflicting owners',lines:1,groups:1},discrepancy:{label:'Account discrepancy',lines:2,groups:1}},rows:[{id:11,name:'Synthetic customer',lines:2,kind:'approval',reason:'Verified linked-service owner',targetName:'Synthetic consultant',reasons:['Linked service'],evidence:[{source:'Main account',staff:'Gerda',reference:'Synthetic account'},{source:'Linked service',staff:'Synthetic consultant',reference:'Synthetic service'}]}],page:1,pages:1,kind:'all'};
+   for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:850});
+    await page.setContent(render({view:'operational',key:'b'.repeat(64),report:opReport,receipt:null}));
+    await page.locator('details').evaluateAll(nodes=>nodes.forEach(n=>n.open=true));
+    await measure(page,width,scheme,'operational reconciliation evidence');
+    assert.equal(await page.getByRole('button',{name:'Approve 2 line(s) to Synthetic consultant'}).count(),1);
+   }
    await ctx.close();
   }
  }finally{await browser.close();}

@@ -242,3 +242,63 @@ test('reconciliation preview is owner-only, aggregate only, confirmation is CSRF
  assert.equal((await post(session.packageAllocationCsrf,pending.key)).status,409);assert.equal(calls,1);
  const result=await (await fetch(url)).text();assert.match(result,/Reconciliation verified/);
 });
+
+const operational=require('../src/services/tk2m-cohort-operational-reconciliation');
+function operationalFixture(){
+ const d=reconciliationFixture();d.outside=[];d.externalLinks=[];d.accounts=d.accounts.filter(a=>a.id!==99);d.assignments=d.assignments.filter(a=>a.client_id!==99);d.workEvidence=[];return d;
+}
+const workEvidence=(client_id=11,target=4,extra={})=>({id:client_id+1000,client_id,worklist_id:4,status:'pending',revision:1,updated_at:'2026-12-13',recipient_staff_id:target,task_id:400,task_recipient:target,task_status:'unread',...extra});
+const addWork=(d,w)=>{d.workEvidence.push(w);d.open.push({id:w.id,client_id:w.client_id});};
+const claim=(target=4,extra={})=>({id:400,request_type:'claim_client',record_id:11,client_id:11,account_number:'QA-21',status:'pending_owner',requested_by:target,proposed_data_json:JSON.stringify({claimant_id:target,account_id:21,linked_client_ids:[11,12]}),updated_at:'2026-12-13',...extra});
+const fixed=(target=4,extra={})=>({id:500,account_id:21,account_number:'QA-21',account_number_normalised:'QA-21',linked_client_id:11,linked_mobile_account_number:'QA-21',account_status:'active',assigned_staff_id:target,...extra});
+test('operational rules safely propose complete worklist portfolio and separate approval-only recommendations',()=>{
+ const d=operationalFixture();addWork(d,workEvidence());const p=operational.plan(d,owner);
+ assert.equal(p.buckets.auto.lines,3);assert.equal(p.batchLines,3);assert.equal(p.batch[0].plan.target,4);assert.deepEqual(p.batch[0].plan.accounts.flatMap(a=>a.selectedIds),[11,12,13]);
+ assert.equal(p.buckets.free.lines,1);assert.equal(p.approvals.length,0);
+ assert.throws(()=>operational.plan(d,{id:4,role:'staff'}),/authorised owners/);
+ const before=p.fingerprint;d.workEvidence[0].revision=2;assert.notEqual(operational.plan(d,owner).fingerprint,before);
+ d.claims.push(claim());const approved=operational.plan(d,owner);assert.equal(approved.batchLines,0);assert.equal(approved.buckets.approval.lines,3);assert.equal(approved.approvals[0].plan.target,4);
+ d.fixed.push(fixed());assert.equal(operational.plan(d,owner).buckets.approval.lines,3);
+ const fixedOnly=operationalFixture();fixedOnly.fixed.push(fixed());assert.equal(operational.plan(fixedOnly,owner).buckets.approval.lines,3);
+ const claimOnly=operationalFixture();claimOnly.claims.push(claim());assert.equal(operational.plan(claimOnly,owner).buckets.approval.lines,3);
+ assert.doesNotMatch(JSON.stringify(approved.rows),/900101|QA-phone/);
+});
+test('operational reconciliation holds competing consultants, stale decisions, invalid linked scope and worklist errors',()=>{
+ for(const change of [
+  d=>addWork(d,workEvidence(12,5)),
+  d=>d.claims.push(claim(5)),
+  d=>d.fixed.push(fixed(5)),
+  d=>d.workEvidence[0].task_recipient=5,
+  d=>d.workEvidence[0].task_status='completed',
+  d=>d.accounts[0].assigned_staff_id=5,
+  d=>d.assignments[0].updated_at='2026-12-14T10:00:00Z',
+  d=>d.decisions.push({id:9999,entity_id:21}),
+  d=>d.claims.push(claim(4,{proposed_data_json:'{"claimant_id":5}'})),
+  d=>d.claims.push(claim(4,{proposed_data_json:'{"linked_client_ids":[999]}'})),
+  d=>d.fixed.push(fixed(4,{linked_client_id:999})),
+  d=>d.rows[0].master_link_state='needs_conflict_review',
+  d=>{d.outside=[row(99,99,'Outside')];d.externalLinks=d.outside;}
+ ]){const d=operationalFixture();addWork(d,workEvidence());change(d);const p=operational.plan(d,owner);assert.equal(p.batchLines,0);assert.equal(p.approvals.length,0);}
+ const d=operationalFixture();addWork(d,workEvidence(11,1));assert.equal(operational.plan(d,owner).buckets.same.lines,3);
+});
+test('operational route separates approved proposals from safe automatic transfers and rejects forged or replayed approvals',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
+ const session={user:owner};app.use((req,res,next)=>{req.session=req.get('x-role')==='staff'?{user:{id:4,role:'staff'}}:session;next();});
+ const oldSnapshot=operational.snapshot,oldApply=operational.apply;
+ const d=operationalFixture();d.claims.push(claim());let calls=0;
+ operational.snapshot=async(_db,fn)=>fn(d);
+ operational.apply=async(_db,actor,p)=>{assert.equal(actor.id,1);assert.equal(p.kind,'approval');assert.equal(p.group,11);assert.equal(p.fingerprint,operational.plan(d,owner).approvals[0].revision);calls++;return {groups:1,lines:3,kind:'approval'};};
+ t.after(()=>{operational.snapshot=oldSnapshot;operational.apply=oldApply;});
+ app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next(),now:()=>Date.parse('2026-12-14T13:00:00Z')}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+ const url='http://127.0.0.1:'+server.address().port+PATH+'/operational';
+ assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
+ const res=await fetch(url+'?kind=approval');assert.equal(res.status,200);const html=await res.text();
+ assert.match(html,/Approve 3 line\(s\) to Synthetic staff/);assert.doesNotMatch(html,/Confirm safe worklist transfer/);
+ const p=session.packageOperationalPending,csrf=session.packageAllocationCsrf;
+ const post=async body=>fetch(url+'/confirm',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key:p.key,kind:'approval',group:'11',...body})});
+ assert.equal((await post({group:'999'})).status,409);assert.equal((await post({csrf:'bad'})).status,409);assert.equal(calls,0);
+ assert.equal((await post({})).status,303);assert.equal(calls,1);
+ assert.equal((await post({})).status,409);assert.equal(calls,1);
+ assert.match(await (await fetch(url)).text(),/Transfer verified/);
+});

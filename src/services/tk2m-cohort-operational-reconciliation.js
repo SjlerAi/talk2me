@@ -49,11 +49,12 @@ function validClaim(r,a){
  if(p.linked_client_ids!=null&&(!Array.isArray(p.linked_client_ids)||!p.linked_client_ids.length||p.linked_client_ids.some(x=>!ids.has(id(x)))))return false;
  return true;
 }
-const bucketLabels={allocated:'Already allocated elsewhere',free:'Ordinary allocation — no operational block',auto:'Safe upgrade-worklist allocation',approval:'Awaiting owner approval',conflict:'Competing or incomplete consultant evidence',discrepancy:'Customer/account verification required',changed:'Previously changed or deliberately split',same:'Worklist/linked service already with Gerda'};
+const bucketLabels={allocated:'Already allocated elsewhere',unverified:'No verified direct owner',free:'Ordinary allocation — no operational block',auto:'Safe upgrade-worklist allocation',approval:'Awaiting owner approval',conflict:'Competing or incomplete consultant evidence',discrepancy:'Customer/account verification required',changed:'Previously changed or deliberately split',same:'Worklist/linked service already with Gerda'};
 function plan(d,actor){
  if(!svc.allowed(actor,d.staff))throw fail(403,'Only authorised owners may reconcile this batch.');
  if(!Array.isArray(d.workEvidence)||!Array.isArray(d.outside)||!d.histories||!Array.isArray(d.decisions))throw fail(503,'Operational evidence unavailable.');
  const inv=svc.inventory(d),names=new Map(inv.staff.map(s=>[s.id,s.name])),cohort=new Set(d.cohort.ids);
+ if(d.outside.some(r=>!id(r.id)||cohort.has(id(r.id)))||JSON.stringify(sort(d.outside.map(r=>id(r.id))))!==JSON.stringify(sort(d.externalLinks.map(r=>id(r.id)))))throw fail(503,'Outside account evidence is inconsistent.');
  const outsideIndex=new Map();
  for(const r of d.outside)for(const k of keys(r)){if(!outsideIndex.has(k))outsideIndex.set(k,[]);outsideIndex.get(k).push(r);}
  const workIndex=new Map();
@@ -64,7 +65,9 @@ function plan(d,actor){
  function count(k,n){buckets[k].groups++;buckets[k].lines+=n;}
  for(const g of inv.groups){
   const source=g.lines.filter(l=>l.staffId===SOURCE),n=source.length,others=g.lines.length-n;
-  if(others)count('allocated',others);
+  const allocated=g.lines.filter(l=>l.staffId!==SOURCE&&l.direct&&names.has(l.staffId)).length;
+  if(allocated)count('allocated',allocated);
+  if(others>allocated)count('unverified',others-allocated);
   if(!n)continue;
   const aa=[...g.byAccount.values()],accountIssues=unique(aa.flatMap(a=>a.issues)),work=aa.flatMap(a=>a.lineIds.flatMap(i=>workIndex.get(i)||[])),claims=unique(aa.flatMap(a=>a.pendingClaims)),fixed=unique(aa.flatMap(a=>a.fixedAccounts.filter(ownership.activeFixed)));
   const evidence=[];
@@ -77,22 +80,31 @@ function plan(d,actor){
   for(const f of fixed)evidence.push({source:'Linked fixed service',staff:staffName(f.assigned_staff_id),reference:'Service #'+id(f.id)});
   const report={id:g.id,name:g.name,lines:n,otherLines:others,evidence,reasons:unique([...g.reasons,...accountIssues]),target:null,targetName:null};
   const finish=(k,reason)=>{count(k,n);rows.push({...report,kind:k,reason});};
-  if(others||aa.some(a=>a.marker)){finish('changed','A deliberate or subsequent allocation must not be overridden.');continue;}
+  if(aa.some(a=>a.marker)){finish('changed','A deliberate or subsequent allocation must not be overridden.');continue;}
+  if(others){finish('conflict','Other line ownership exists or is unverified. Preserve those lines and review the evidence.');continue;}
   // Separate actual identity/link errors from consultant disagreement.
   const structural=accountIssues.filter(x=>!['Ownership not complete and consistent','Linked fixed service requires review','Pending ownership request','Open upgrade worklist'].includes(x));
   if(g.reasons.length||structural.length||aa.some(a=>!a.account||!a.evidence.verified||a.evidence.issues.length)||source.some(l=>!l.direct)||n>svc.MAX_LINES){finish('discrepancy','Correct the account, customer identity or exact assignment evidence before allocating.');continue;}
   if(!work.length&&!claims.length&&!fixed.length&&!accountIssues.length){finish('free','Use the normal customer allocation controls.');continue;}
+  if(aa.some(a=>a.canonicalOwner!==SOURCE)){finish('conflict','Main-account and mobile-line owners disagree.');continue;}
   if(!originalUntouched(d,g)){finish('changed','Original assignment history has changed or cannot be verified.');continue;}
   const actualRows=aa.flatMap(a=>a.clients);
   // Multiple canonical accounts may only be moved as one person when every
   // account has the same exact validated personal ID. A single verified
   // canonical account does not need a surname or personal-ID guess.
   const people=unique(actualRows.map(r=>svc.identity(r.id_number)));
+  if(unique(actualRows.map(r=>clean(r.id_number).replace(/[\s-]/g,''))).length>1&&actualRows.some(r=>clean(r.id_number)&&!svc.identity(r.id_number))){finish('discrepancy','Conflicting or invalid personal identity values need verification.');continue;}
   if(aa.length>1&&(people.length!==1||aa.some(a=>!a.clients.some(r=>svc.identity(r.id_number)===people[0]))||actualRows.some(r=>clean(r.id_number)&&svc.identity(r.id_number)!==people[0]))){finish('discrepancy','Cross-account personal identity needs verification.');continue;}
   const external=unique(actualRows.flatMap(r=>keys(r).flatMap(k=>outsideIndex.get(k)||[])));
+  const seenOutside=new Set(external),seenKeys=new Set(actualRows.flatMap(keys));
+  for(let i=0;i<external.length;i++)for(const k of keys(external[i])){if(seenKeys.has(k))continue;seenKeys.add(k);for(const r of outsideIndex.get(k)||[])if(!seenOutside.has(r)){seenOutside.add(r);external.push(r);}}
   // Do not infer approval across a second portfolio or inadvertently transfer
   // an outside account. Present that relationship for a management decision.
-  if(external.length){finish('conflict','Another CRM portfolio matches this customer; compare its owner before deciding.');continue;}
+  if(external.length){
+   const outsideOwners=unique(external.flatMap(r=>[...d.assignments.filter(a=>id(a.client_id)===id(r.id)).map(a=>id(a.assigned_staff_id)),...d.accounts.filter(a=>id(a.id)===id(r.account_id)).map(a=>id(a.assigned_staff_id))]));
+   for(const target of outsideOwners)evidence.push({source:'Related CRM portfolio',staff:staffName(target),reference:'Potential matching identity — confirm in the CRM'});
+   finish('conflict','Another CRM portfolio matches this customer; compare its owner before deciding.');continue;
+  }
   if(aa.some(a=>a.canonicalOwner!==SOURCE||a.assignments.length!==a.lineIds.length||a.lineIds.some(i=>a.directOwners.get(i)!==SOURCE))){finish('conflict','Main-account and mobile-line owners disagree.');continue;}
   if(aa.some(a=>a.work.length!==a.lineIds.reduce((sum,i)=>sum+(workIndex.get(i)||[]).length,0))||work.some(w=>!allowedWork.has(w.status)||!id(w.worklist_id)||!id(w.task_id)||!names.has(id(w.recipient_staff_id))||id(w.task_recipient)!==id(w.recipient_staff_id)||!['unread','seen','in_progress'].includes(w.task_status))){finish('conflict','An outstanding worklist has missing or inconsistent recipient/task evidence.');continue;}
   if(aa.some(a=>a.pendingClaims.some(c=>!validClaim(c,a)))||fixed.some(f=>!names.has(id(f.assigned_staff_id)))||claims.some(c=>!names.has(id(c.requested_by)))){finish('discrepancy','The claimant or linked-service owner/relationship could not be verified.');continue;}
