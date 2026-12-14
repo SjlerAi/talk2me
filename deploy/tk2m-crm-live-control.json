@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr441-consultant-allocation-20261214-01",
-  "release_branch": "release/tk2m-pr441-consultant-allocation-20261214",
-  "release_sha": "bcb75af22e340670e08a7a7189b0e37d9983b1e7",
+  "request_id": "tk2m-pr442-historical-consultant-evidence-20261214-01",
+  "release_branch": "release/tk2m-pr442-historical-consultant-evidence-20261214",
+  "release_sha": "6203d8de60b467e2681494ad1eaea8fe3c547df1",
   "expected_previous_sha": "bcb75af22e340670e08a7a7189b0e37d9983b1e7",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
