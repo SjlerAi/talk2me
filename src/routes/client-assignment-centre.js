@@ -2,6 +2,7 @@ const express = require('express');
 const crypto=require('node:crypto');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const {reassignAccount,changeCanonicalOwnership}=require('../services/legacy-client-claim-decision');
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const ownership=require('../services/customer-ownership-evidence');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -132,6 +133,10 @@ async function loadAccountGroups({includeRevision=false}={}) {
   const groupedRows=new Map();
   clientRows.forEach((row,i)=>{const k=root(i);if(!groupedRows.has(k))groupedRows.set(k,[]);groupedRows.get(k).push(row);});
 
+  const mixedAccounts=new Set();
+  const directByAccount=new Map();
+  for(const row of assignmentRows){const a=ownership.id(row.account_id),s=ownership.id(row.assigned_staff_id);if(!a||!s)continue;if(!directByAccount.has(a))directByAccount.set(a,new Set());directByAccount.get(a).add(s);if(directByAccount.get(a).size>1)mixedAccounts.add(a);}
+  const [lineMarkers]=mixedAccounts.size?await db.query("SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? AND entity_id IN (?) ORDER BY id",[cohortLineScope.ACTION,[...mixedAccounts]]):[[]];
   const groups = [],coveredFixed=new Set();
   function makeGroup(key,rows,canonical=null){
     const main=rows.length?selectMainRecord(rows):{id:null,client_name:canonical?.display_name||'Fixed account',lifecycle_status:'fixed'};
@@ -141,6 +146,8 @@ async function loadAccountGroups({includeRevision=false}={}) {
     const pendingClaims=matches(claims,keys).sort((a,b)=>Number(a.id)-Number(b.id));
     const input={clients:rows,accounts:relatedAccounts,assignments:matches(assignments,keys),fixedAccounts:relatedFixed,accountNumber,pendingClaims};
     const evidence=ownership.inspect(input),pending=pendingClaims[0]||null;
+    const marker=cohortLineScope.scopedMarker(lineMarkers,evidence.account?.id);
+    const intentionalSplit=Boolean(evidence.disputed&&evidence.verified&&!evidence.issues.length&&marker&&cohortLineScope.validMarker(marker,evidence.account,input.assignments));
     relatedFixed.forEach(f=>coveredFixed.add(Number(f.id)));
     const assignment=!evidence.disputed&&evidence.owners.length===1?evidence.owners[0]:null;
     groups.push({
@@ -152,7 +159,8 @@ async function loadAccountGroups({includeRevision=false}={}) {
       linked_mobile_numbers: [...new Set(rows.map(row => clean(row.cell_number)).filter(Boolean))],
       assigned_staff_id: assignment?.id || null,
       assigned_staff_name: assignment?(assignment.name||'Staff member #'+assignment.id):null,
-      ownership_disputed:evidence.disputed,
+      ownership_disputed:evidence.disputed&&!intentionalSplit,
+      intentional_line_allocation:intentionalSplit,
       ownership_evidence:evidence.owners,
       ownership_issues:evidence.issues,
       linked_fixed_count:evidence.fixedCount,
@@ -163,7 +171,7 @@ async function loadAccountGroups({includeRevision=false}={}) {
       ownership_incomplete:evidence.incomplete,
       ownership_verified:evidence.verified,
       can_reallocate:!evidence.disputed&&evidence.verified,
-      can_reconcile:evidence.verified&&(evidence.disputed||evidence.incomplete),
+      can_reconcile:!intentionalSplit&&evidence.verified&&(evidence.disputed||evidence.incomplete),
       pending_claim_count:pendingClaims.length,
       pending_claim_id: pending?.id || null,
       pending_requested_by: pending?.requested_by || null,
@@ -188,7 +196,7 @@ async function loadAccountGroups({includeRevision=false}={}) {
 
 async function unassignedCount() {
   const groups = await loadAccountGroups();
-  return groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length;
+  return groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed&&!group.intentional_line_allocation).length;
 }
 
 router.use(async (req, res, next) => {
@@ -210,7 +218,7 @@ router.get('/api/client-assignments/status', requireAuth, async (req, res, next)
       WHERE request_type IN ('claim_client','claim_account') AND requested_by=:userId AND status IN ('pending_manager','pending_owner')`, { userId });
     res.json({
       ok: true,
-      unassignedCount: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length,
+      unassignedCount: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed&&!group.intentional_line_allocation).length,
       myClientCount: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       myPendingClaimCount: Number(requests?.total || 0)
     });
@@ -263,9 +271,9 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests = requests.map(requestDetails);
     } else {
       clients = groups.filter(group => {
-        if (view === 'unassigned' && (group.fixed_only||group.assigned_staff_id||group.ownership_disputed)) return false;
+        if (view === 'unassigned' && (group.fixed_only||group.assigned_staff_id||group.ownership_disputed||group.intentional_line_allocation)) return false;
         if (view === 'mine' && Number(group.assigned_staff_id) !== userId) return false;
-        if (view === 'all' && !group.assigned_staff_id&&!group.ownership_disputed) return false;
+        if (view === 'all' && !group.assigned_staff_id&&!group.ownership_disputed&&!group.intentional_line_allocation) return false;
         if (view === 'review' && !group.ownership_disputed&&!group.ownership_incomplete&&!group.pending_claim_id) return false;
         if(view==='manage'&&!q)return false;
         if (q && !group.search_text.includes(q.toLowerCase())) return false;
@@ -282,7 +290,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       FROM data_change_requests WHERE request_type IN ('claim_client','claim_account')`, { userId });
 
     const counts = {
-      unassigned_count: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed).length,
+      unassigned_count: groups.filter(group => !group.fixed_only&&!group.assigned_staff_id&&!group.ownership_disputed&&!group.intentional_line_allocation).length,
       mine_count: groups.filter(group => Number(group.assigned_staff_id) === userId).length,
       requests_count: Number(requestCounts?.requests_count || 0),
       pending_count: Number(requestCounts?.pending_count || 0),

@@ -4,6 +4,7 @@
 // Staff visibility is calculated in two small batched queries, not a costly
 // correlated subquery for every candidate line.
 const db=require('../config/db');
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 const ADMIN=new Set(['owner','manager','admin']);
 const clean=v=>String(v??'').trim().slice(0,100);
 function normalPhone(v){
@@ -21,17 +22,19 @@ async function visibleToStaff(rows,userId){
  const keys=[...new Set(candidates.map(x=>x.service_key))];
  const accounts=[...new Set(candidates.map(x=>x.official_account).filter(Boolean))];
  const [clientOwners]=await db.query(
-  'SELECT src.service_key,ca.assigned_staff_id FROM crm_master_service_sources src '+
+  'SELECT src.service_key,ca.assigned_staff_id,ca.client_id FROM crm_master_service_sources src '+
   "JOIN client_assignments ca ON ca.client_id=CAST(src.source_id AS UNSIGNED) AND ca.is_active=1 "+
   "WHERE src.run_id=? AND src.source_type='client' AND src.service_key IN (?)",
   [activeRun,keys]);
  const [accountOwners]=accounts.length?
   await db.query('SELECT account_number,assigned_staff_id FROM client_assignments WHERE is_active=1 AND account_number IN (?)',
    [accounts]):[[]];
- const byLine=new Map(),byAccount=new Map();
+ const byLine=new Map(),byAccount=new Map(),exactByService=new Map();
  for(const a of clientOwners){
   if(!byLine.has(a.service_key))byLine.set(a.service_key,new Set());
   byLine.get(a.service_key).add(Number(a.assigned_staff_id));
+  if(!exactByService.has(a.service_key))exactByService.set(a.service_key,[]);
+  exactByService.get(a.service_key).push(a);
  }
  for(const a of accountOwners){
   if(!byAccount.has(a.account_number))byAccount.set(a.account_number,new Set());
@@ -40,6 +43,11 @@ async function visibleToStaff(rows,userId){
  return candidates.filter(r=>{
   const fixedOwner=Number(r.fixed_assigned_staff_id||0);
   const accountOwner=Number(r.crm_account_staff_id||0);
+  if(Number(r.account_line_scoped)||Number(r.crm_line_scoped)){
+   if(r.service_type==='fixed')return fixedOwner===userId&&(!accountOwner||accountOwner===userId);
+   const direct=exactByService.get(r.service_key)||[];
+   return Boolean(r.crm_client_id)&&direct.length===1&&Number(direct[0].client_id)===Number(r.crm_client_id)&&Number(direct[0].assigned_staff_id)===userId;
+  }
   if(fixedOwner&&fixedOwner!==userId)return false;
   if(accountOwner&&accountOwner!==userId)return false;
   if(accountOwner===userId||fixedOwner===userId)return true;
@@ -55,7 +63,8 @@ async function searchCrmLines({q,canon,userId,management,basePath}){
  const params={like:'%'+q+'%',starts:q+'%',exact:q,phoneSuffix:canon?'%'+canon.slice(1)+'%':null};
  const access=management?'1=1':`
    COALESCE(c.master_link_state,'')<>'needs_conflict_review'
-   AND NOT EXISTS (
+   AND ((${cohortLineScope.clientScopedSql('c.id')} AND ${cohortLineScope.directOwnerSql('c.id',':staffId')})
+     OR (NOT ${cohortLineScope.clientScopedSql('c.id')} AND NOT EXISTS (
      SELECT 1 FROM client_assignments denied
      WHERE denied.is_active=1 AND denied.assigned_staff_id<>:staffId
        AND (denied.client_id=c.id OR
@@ -68,7 +77,7 @@ async function searchCrmLines({q,canon,userId,management,basePath}){
        AND accountOwner.account_number_normalised=UPPER(REPLACE(TRIM(c.account_number),' ',''))
        AND accountOwner.assigned_staff_id IS NOT NULL
        AND accountOwner.assigned_staff_id<>:staffId
-   )`;
+   )))`;
  if(!management)params.staffId=userId;
  const [clients]=await db.execute(`
    SELECT c.id,c.client_name,c.cell_number,c.email,c.account_number,
@@ -114,6 +123,7 @@ async function searchMaster({query,user,basePath='/talk2me'}){
   "s.link_state,s.crm_client_id,s.mobile_base_id,s.fixed_service_id,s.display_name master_line_name,",
   "COALESCE(acct.account_number,m.account_number) official_account,COALESCE(NULLIF(acct.display_name,''),m.display_name) master_customer_name,",
   "acct.assigned_staff_id crm_account_staff_id,",
+  `(${cohortLineScope.accountScopedSql('acct.id')}) account_line_scoped,(${cohortLineScope.clientScopedSql('c.id')}) crm_line_scoped,`,
   "c.client_name crm_name,c.account_number crm_account,c.cell_number crm_phone,",
   "c.email crm_email,c.handset crm_handset,c.package_name crm_package,",
   "b.msisdn_original base_phone,b.account_code base_account,b.account_name base_name,",
