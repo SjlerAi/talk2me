@@ -81,9 +81,9 @@ function createRouter({db,requireAuth,now=Date.now}){
   delete req.session.packageConsultantPending;
   try{
    const p=await consultants.snapshot(db,d=>consultants.plan(d,req.session.user)),key=token(),open=now()<consultants.CLOSE_AT;
-   if(p.batchLines&&open)req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,expires:now()+600000};
+   if(open&&(p.batchLines||p.decisions.length))req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,decisions:Object.fromEntries(p.decisions.map(e=>[e.id+':'+e.target,e.revision])),expires:now()+600000};
    const receipt=req.session.packageConsultantReceipt||null;delete req.session.packageConsultantReceipt;
-   const {batch,fingerprint,...report}=p;
+   const {batch,fingerprint,decisions,...report}=p;
    const registerOnly=req.query.view==='register';const staffFilter=typeof req.query.staff==='string'&&/^\d+$/.test(req.query.staff)?Number(req.query.staff):null;
    if(registerOnly&&staffFilter)report.allocated=report.allocated.filter(r=>r.staffId===staffFilter);
    show(res,{view:'consultant-results',csrf:req.session.packageAllocationCsrf,key,report,receipt,open,registerOnly});
@@ -93,7 +93,11 @@ function createRouter({db,requireAuth,now=Date.now}){
   const p=req.session.packageConsultantPending;
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=consultants.CLOSE_AT)return deny(res,409,'Invalid or expired allocation review. Reopen the results.');
   delete req.session.packageConsultantPending;
-  try{req.session.packageConsultantReceipt=await consultants.apply(db,req.session.user,p,now());res.redirect(303,PATH+'/results');}
+  try{
+   const decision=req.body.kind==='decision',group=chosenIds(req.body.group)[0],target=chosenIds(req.body.target)[0],reason=typeof req.body.reason==='string'?req.body.reason.trim():'';
+   const fingerprint=decision?p.decisions?.[group+':'+target]:p.fingerprint;
+   if(decision&&(!fingerprint||!reason||reason.length>500))return deny(res,400,'Choose a verified conflict resolution and enter a reason. Nothing was transferred.');
+   req.session.packageConsultantReceipt=await consultants.apply(db,req.session.user,decision?{...p,kind:'decision',group,target,reason,fingerprint}:p,now());res.redirect(303,PATH+'/results');}
   catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
  });
  router.post(PATH+'/filter',(req,res,next)=>{

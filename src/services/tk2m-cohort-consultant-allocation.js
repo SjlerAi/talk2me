@@ -31,7 +31,7 @@ function plan(d,actor){
  const claimIndex=index(d.claims,a=>[keyLine(a.client_id),a.request_type==='claim_account'?keyAccount(a.record_id):'',keyRef(a.account_number)]);
  const workIndex=index([...d.workEvidence,...d.history],w=>[keyLine(w.client_id)]),taskIndex=index(d.tasks,t=>[keyLine(t.related_client_id)]);
  const marks=new Set((d.markers||[]).map(x=>id(x.entity_id)));
- const totals={allocated:0,ready:0,unmatched:0,conflict:0,handover:0,unverified:0},rows=[],eligible=[],lists=new Map();
+ const totals={allocated:0,ready:0,unmatched:0,conflict:0,handover:0,unverified:0},rows=[],eligible=[],decisions=[],lists=new Map();
  const name=x=>names.get(id(x))||'Unknown/inactive staff';
  function actual(g,l){if(!lists.has(l.staffId))lists.set(l.staffId,{staffId:l.staffId,staff:name(l.staffId),lines:[]});lists.get(l.staffId).lines.push({group:g.id,customer:g.name,phone:l.phone,package:l.package,account:l.account});}
  function outsideProof(related,people,aa){
@@ -56,7 +56,7 @@ function plan(d,actor){
   if(!n)continue;
   const evidence=[],targets=new Set(),problems=[];
   function add(kind,target,reference){const t=id(target);evidence.push({kind,staff:name(t),reference,administrative:owners.has(t)});if(consultants.has(t))targets.add(t);else if(!owners.has(t))problems.push(kind+' has no verified active consultant');}
-  const report={id:g.id,name:g.name,lines:n,evidence,target:null,targetName:null};
+  const report={id:g.id,name:g.name,lines:n,evidence,target:null,targetName:null,choices:[]};
   const finish=(kind,reason)=>{totals[kind]+=n;rows.push({...report,kind,reason});};
   // Explicit later allocation is never silently reversed, even if a
   // historical worklist still mentions somebody else.
@@ -80,19 +80,32 @@ function plan(d,actor){
   const outside=outsideProof(related,people,aa);
   if(!outside)problems.push('Potential other CRM portfolio cannot be verified');
   else for(const t of outside.targets)add('Existing verified CRM portfolio',t,'Exact personal identity and canonical ownership');
-  if(problems.length||targets.size>1){for(const reason of uniq(problems))evidence.push({kind:'Verification',staff:'',reference:reason});finish('conflict',targets.size>1?'Different consultants have recorded relationships.':'Recorded consultant evidence requires verification.');continue;}
+  if(problems.length){for(const reason of uniq(problems))evidence.push({kind:'Verification',staff:'',reference:reason});finish('conflict','Recorded consultant evidence requires verification.');continue;}
   if(!targets.size){finish('unmatched','No verified non-owner consultant relationship. Owner-held work is not a consultant allocation.');continue;}
-  const target=[...targets][0];report.target=target;report.targetName=name(target);
   if(!op.originalUntouched(d,g)){finish('conflict','A later decision or assignment cannot be safely overridden.');continue;}
+  const makeEntry=(target,kind)=>{
+   const revision=hash([id(actor.id),g.revision,target,kind,work,tasks,claims,fixed,outside.revision,rr.map(r=>d.histories[id(r.id)])]);
+   const p={ids:[g.id],source:OWNER,target,mode:'whole',count:n,groups:[{id:g.id,name:g.name,lines:source,otherLines:0}],accounts:aa.map(a=>({...a,selectedIds:a.lineIds,nextAssignments:a.lineIds.map(i=>[i,target]),nextCanonical:target,split:false})),fingerprint:revision,conflictDecision:kind==='decision'};
+   return {id:g.id,target,revision,plan:p,claims,kind};
+  };
+  if(targets.size>1){
+   // A verified owner decision may resolve competing staff evidence. It may
+   // not silently move a fixed contract or alter unrelated account records.
+   for(const target of [...targets].sort((a,b)=>a-b)){
+    if(fixed.some(f=>id(f.assigned_staff_id)!==target)||fullOpen.some(w=>id(w.recipient_staff_id)!==target&&!workHandover.verified(w))||aa.some(a=>a.evidence.owners.some(o=>o.id!==OWNER&&o.id!==target)))continue;
+    const entry=makeEntry(target,'decision');decisions.push(entry);
+    report.choices.push({id:target,name:name(target),handover:fullOpen.filter(w=>id(w.recipient_staff_id)!==target).length,reject:claims.filter(c=>id(c.requested_by)!==target).length});
+   }
+   finish('conflict','Different consultants have recorded relationships. Gerda decides which consultant receives these lines.');continue;
+  }
+  const target=[...targets][0];report.target=target;report.targetName=name(target);
   // Fixed-service ownership cannot be overwritten; a neutral owner-held
   // fixed service is not a consultant link and needs controlled handover.
   if(fixed.some(f=>id(f.assigned_staff_id)!==target)||claims.some(r=>id(r.requested_by)!==target)||fullOpen.some(w=>id(w.recipient_staff_id)!==target&&!workHandover.safe(w))){
    finish('handover','Verified consultant found, but an unverified worklist or a linked service/claim requires a management decision. No service or unrelated work will be changed.');continue;
   }
   if(aa.some(a=>a.evidence.owners.some(o=>o.id!==OWNER&&o.id!==target))){finish('conflict','Canonical or linked-service ownership differs.');continue;}
-  const revision=hash([id(actor.id),g.revision,target,work,tasks,claims,fixed,outside.revision,rr.map(r=>d.histories[id(r.id)])]);
-  const p={ids:[g.id],source:OWNER,target,mode:'whole',count:n,groups:[{id:g.id,name:g.name,lines:source,otherLines:0}],accounts:aa.map(a=>({...a,selectedIds:a.lineIds,nextAssignments:a.lineIds.map(i=>[i,target]),nextCanonical:target,split:false})),fingerprint:revision};
-  eligible.push({id:g.id,target,revision,plan:p,claims,kind:'auto'});finish('ready','All verified consultant relationships agree.');
+  eligible.push(makeEntry(target,'auto'));finish('ready','All verified consultant relationships agree.');
  }
  const active=inv.groups.reduce((n,g)=>n+g.lines.length,0);
  if(Object.values(totals).reduce((n,x)=>n+x,0)!==active)throw fail(503,'Allocation totals do not agree.');
@@ -101,7 +114,7 @@ function plan(d,actor){
  const recipients=uniq(batch.map(e=>e.target)).map(t=>({name:name(t),groups:batch.filter(e=>e.target===t).length,lines:batch.filter(e=>e.target===t).reduce((n,e)=>n+e.plan.count,0)}));
  const allocated=[...lists.values()].sort((a,b)=>a.staff.localeCompare(b.staff));
  for(const r of allocated){r.lines.sort((a,b)=>a.customer.localeCompare(b.customer)||a.phone.localeCompare(b.phone));r.customers=uniq(r.lines.map(l=>l.group)).length;}
- return {original:d.cohort.ids.length,active,totals,rows,allocated,batch,batchLines,recipients,fingerprint:hash([id(actor.id),batch.map(e=>[e.id,e.revision])])};
+ return {original:d.cohort.ids.length,active,totals,rows,allocated,batch,batchLines,recipients,decisions,fingerprint:hash([id(actor.id),batch.map(e=>[e.id,e.revision])])};
 }
 async function apply(db,actor,pending,now=Date.now()){
  if(now>=CLOSE_AT||!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Allocation review expired. Reopen the page.');
@@ -109,10 +122,18 @@ async function apply(db,actor,pending,now=Date.now()){
  try{
   await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();await c.query('SELECT id FROM staff_users ORDER BY id FOR UPDATE');
   const p=plan(await load(c),actor);
-  if(!p.batchLines||p.fingerprint!==pending.fingerprint)throw fail(409,'Consultant evidence changed after review. Nothing was transferred.');
-  for(const entry of p.batch){await svc.persistPlan(c,actor,entry.plan,{kind:'owner-authorised-consultant-relationship',review:entry.revision},{deferHandover:true});await op.closeClaims(c,actor,entry);}
-  const handedOver=await workHandover.move(c,actor,p.batch.map(e=>e.plan));
-  await c.commit();return {groups:p.batch.length,lines:p.batchLines,recipients:p.recipients,handedOver};
+  let entries,recipientSummary;
+  if(pending.kind==='decision'){
+   const entry=p.decisions.find(e=>e.id===pending.group&&e.target===pending.target);
+   if(!entry||entry.revision!==pending.fingerprint||typeof pending.reason!=='string'||!pending.reason.trim()||pending.reason.length>500)throw fail(409,'Conflict evidence changed or decision reason is missing. Nothing was transferred.');
+   entries=[{...entry,reason:pending.reason.trim()}];recipientSummary=[{name:p.rows.find(r=>r.id===entry.id)?.choices.find(c=>c.id===entry.target)?.name,groups:1,lines:entry.plan.count}];
+  }else{
+   if(!p.batchLines||p.fingerprint!==pending.fingerprint)throw fail(409,'Consultant evidence changed after review. Nothing was transferred.');
+   entries=p.batch;recipientSummary=p.recipients;
+  }
+  for(const entry of entries){await svc.persistPlan(c,actor,entry.plan,{kind:entry.kind==='decision'?'owner-resolved-consultant-conflict':'owner-authorised-consultant-relationship',review:entry.revision,...(entry.kind==='decision'?{reason:entry.reason}:{})},{deferHandover:true});await op.closeClaims(c,actor,entry);}
+  const handedOver=await workHandover.move(c,actor,entries.map(e=>e.plan));
+  await c.commit();return {groups:entries.length,lines:entries.reduce((n,e)=>n+e.plan.count,0),recipients:recipientSummary,handedOver};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
 module.exports={CLOSE_AT,load,snapshot,plan,apply};

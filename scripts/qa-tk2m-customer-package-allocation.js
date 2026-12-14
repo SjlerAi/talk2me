@@ -354,3 +354,12 @@ test('results route returns print register and only verified batch is CSRF-bound
  assert.equal((await post(csrf,pending.key)).status,303);assert.equal(calls,1);assert.equal((await post(csrf,pending.key)).status,409);
  assert.match(await (await fetch(url)).text(),/Verified transfer/);
 });
+
+test('verified competing consultant evidence is held for an explicit owner choice with exact work and claim consequences',()=>{
+ const d=consultantFixture();d.history.push(workEvidence(11,4,{status:'upgraded',task_status:'completed'}));d.claims.push(claim(5));
+ const p=consultantAllocation.plan(d,owner);assert.equal(p.batchLines,0);assert.equal(p.totals.conflict,3);
+ const row=p.rows.find(r=>r.id===11);assert.deepEqual(row.choices.map(x=>[x.id,x.reject]),[[4,1],[5,0]]);
+ assert.equal(p.decisions.length,2);assert.ok(p.decisions.every(e=>e.plan.conflictDecision));
+ const bad=consultantFixture();bad.history.push(workEvidence(11,4,{status:'upgraded',task_status:'completed'}));bad.claims.push(claim(5,{proposed_data_json:'{"claimant_id":4}'}));
+ assert.equal(consultantAllocation.plan(bad,owner).decisions.length,0);
+});
