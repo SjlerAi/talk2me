@@ -4,6 +4,7 @@ const db = require('../config/db');
 const { normaliseAccount } = require('./client-claim');
 const {decodeProposal,requiresOwner}=require('./approval-proposal');
 const ownership=require('./customer-ownership-evidence');
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 const PENDING = new Set(['pending_manager', 'pending_owner']);
 const TERMINAL = new Set(['applied', 'rejected', 'cancelled']);
@@ -402,6 +403,7 @@ async function resolveOwnershipConflicts(requestIdsValue, staffIdValue, options 
       if(proposedClaimant && proposedClaimant!==Number(request.requested_by)) throw decisionError('The stored claimant identity differs from the request.');
       if(proposal.account_id && Number(proposal.account_id)!==Number(account.id)) throw decisionError('The stored account identity differs from the current account.');
       const identity=ownership.inspect({clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber});
+      await cohortLineScope.rejectMixedAccountWrite(conn,scope.accounts,scope.assignments);
       if(identity.issues.length)throw decisionError('Account linkage requires review: '+identity.issues.join(' '));
       const classification = classify(scope, request, proposal);
       if (classification.classification!=='ownership_conflict' && !require('./approval-proposal').ownershipConflict(proposal))
@@ -569,6 +571,7 @@ async function changeCanonicalOwnership(accountIdValue,recipientValue,options={}
     const scope=await loadLockedScope(conn,{request_type:'claim_account',record_id:accountId},{});
     const input={clients:scope.activeClients,accounts:scope.accounts,assignments:scope.assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.accountNumber,pendingClaims:scope.pendingClaims};
     const evidence=ownership.inspect(input);
+    await cohortLineScope.rejectMixedAccountWrite(conn,scope.accounts,scope.assignments);
     const account=evidence.account;
     if(!evidence.verified||Number(account?.id)!==accountId)throw decisionError('Account identity or linked records are ambiguous or inactive. Verify the account linkage first.');
     if(ownership.revision(input)!==revision)throw decisionError('Ownership or linked records changed. Reload the account and review the current evidence.');

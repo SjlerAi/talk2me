@@ -1,9 +1,10 @@
 'use strict';
 // Standalone portfolio allocation. Keep the existing canonical account ownership invariant.
-// A line-only selection can be committed when it covers a complete canonical account.
-// A deliberate split of one canonical account needs separate CRM-wide ownership/visibility support.
+// Deliberate splits are restricted to verified original-cohort accounts. Preserve
+// canonical account identity and every unselected direct assignment.
 const crypto=require('node:crypto');
 const ownership=require('./customer-ownership-evidence');
+const lineScope=require('./tk2m-cohort-line-scope');
 const id=ownership.id, norm=ownership.number;
 const clean=v=>String(v??'').trim();
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
@@ -76,7 +77,8 @@ async function load(conn){
  const fixed=await bounded(conn,'SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts ORDER BY id',10000);
  const claims=await bounded(conn,"SELECT id,request_type,record_id,client_id,account_number,status,requested_by FROM data_change_requests WHERE request_type IN ('claim_client','claim_account') AND status IN ('pending_manager','pending_owner') ORDER BY id",10000);
  const open=await bounded(conn,"SELECT id,client_id FROM tk2m_upgrade_worklist_items WHERE status NOT IN ('upgraded','declined') ORDER BY id",20000);
- return {staff,rows,accounts,assignments,fixed,claims,open,cohort,externalLinks};
+ const markers=await bounded(conn,"SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? ORDER BY id",10000,[lineScope.ACTION]);
+ return {staff,rows,accounts,assignments,fixed,claims,open,cohort,externalLinks,markers};
 }
 async function snapshot(db,fn){
  const c=await db.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await c.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');return await fn(await load(c));}finally{try{await c.rollback();}finally{c.release();}}
@@ -136,17 +138,21 @@ function inventory(data){
    const input={clients,accounts:relatedAccounts,assignments,fixedAccounts,accountNumber,pendingClaims};
    const evidence=ownership.inspect(input);
    const owner=evidence.owners.length===1?evidence.owners[0].id:null;
+   const marker=lineScope.scopedMarker(data.markers||[],accountId);
+   const directOwners=new Map(assignments.map(a=>[id(a.client_id),id(a.assigned_staff_id)]));
+   const canonicalOwner=id(account?.assigned_staff_id);
+   const intentionalSplit=Boolean(marker&&evidence.verified&&!evidence.issues.length&&lineScope.validMarker(marker,account,assignments));
    const issues=[...evidence.issues];
    if(matches(externalIndex,kk).length)issues.push('Account includes lines outside the original transfer batch');
    if(!accountId||!evidence.verified||id(evidence.account?.id)!==accountId)issues.push('Canonical account not verified');
    if(clients.some(c=>norm(c.master_account_number)&&norm(c.master_account_number)!==accountNumber))issues.push('Master account reference differs');
-   if(evidence.disputed||evidence.incomplete||!owner||!names.has(owner))issues.push('Ownership not complete and consistent');
-   if(assignments.length!==lineIds.length||clients.some(c=>assignments.filter(a=>id(a.client_id)===id(c.id)&&id(a.assigned_staff_id)===owner).length!==1))issues.push('Exact active line assignments not verified');
+   if((!intentionalSplit&&(evidence.disputed||evidence.incomplete||!owner||!names.has(owner)))||!canonicalOwner||!names.has(canonicalOwner))issues.push('Ownership not complete and consistent');
+   if(assignments.length!==lineIds.length||clients.some(c=>assignments.filter(a=>id(a.client_id)===id(c.id)&&names.has(id(a.assigned_staff_id))).length!==1))issues.push('Exact active line assignments not verified');
    if(fixedAccounts.some(ownership.activeFixed))issues.push('Linked fixed service requires review');
    if(pendingClaims.length)issues.push('Pending ownership request');
    if(work.length)issues.push('Open upgrade worklist');
    if(clients.some(c=>clean(c.lifecycle_status)!=='client'||clean(c.line_status)==='cancelled'))issues.push('Non-client or cancelled service requires review');
-   byAccount.set(accountId,{id:accountId,account,owner,clients,lineIds,assignments,issues:uniq(issues),revision:ownership.revision(input)});
+   byAccount.set(accountId,{id:accountId,account,owner,canonicalOwner,directOwners,marker,clients,lineIds,assignments,issues:uniq(issues),revision:digest([ownership.revision(input),marker?.id||null,marker?.after_json||null])});
   }
   const display=rr.map(r=>{
    const a=byAccount.get(id(r.account_id)||0);
@@ -195,10 +201,14 @@ function selection(data,actor,raw){
   const chosenIds=new Set(chosen.map(l=>l.id));
   for(const key of uniq(chosen.map(l=>l.accountId))){
    const a=g.byAccount.get(key);
-   if(!a||a.issues.length||a.owner!==source)throw fail(409,'A selected account has unresolved ownership, linked service or worklist evidence. Nothing was transferred.');
-   if(a.lineIds.some(i=>!chosenIds.has(i)))throw fail(409,'Selected lines would split a canonical account. This is not yet supported safely by the existing CRM ownership and access rules. No lines were changed.');
+   if(!a||a.issues.length)throw fail(409,'A selected account has unresolved ownership, linked service or worklist evidence. Nothing was transferred.');
+   const selectedIds=a.lineIds.filter(i=>chosenIds.has(i));
+   if(!selectedIds.length||selectedIds.some(i=>a.directOwners.get(i)!==source))throw fail(409,'Exact selected ownership changed. Nothing was transferred.');
    if(accounts.has(key))throw fail(409,'Account scope overlaps. Refresh and review.');
-   accounts.set(key,a);
+   const nextAssignments=a.lineIds.map(i=>[i,chosenIds.has(i)?target:a.directOwners.get(i)]);
+   const nextOwners=uniq(nextAssignments.map(x=>x[1]));
+   const nextCanonical=nextOwners.length===1?nextOwners[0]:a.canonicalOwner;
+   accounts.set(key,{...a,selectedIds,nextAssignments,nextCanonical,split:nextOwners.length>1});
   }
   if(chosen.some(l=>!l.accountId))throw fail(409,'A selected line has no verified canonical account.');
   selected.push({id:g.id,name:g.name,lines:chosen,otherLines:g.lines.filter(l=>!chosenIds.has(l.id)).length,revision:g.revision});
@@ -218,12 +228,19 @@ async function apply(db,actor,pending,now=Date.now()){
   const p=selection(await load(c),actor,pending);
   if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or customer identity changed after review. No changes were saved.');
   for(const a of p.accounts){
-   await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(a.lineIds)+') AND assigned_staff_id=?',[p.target,id(actor.id),...a.lineIds,p.source]);
-   await c.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=? AND assigned_staff_id=?',[p.target,id(actor.id),a.id,p.source]);
+   const [changed]=await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(a.selectedIds)+') AND assigned_staff_id=?',[p.target,id(actor.id),...a.selectedIds,p.source]);
+   if(Number(changed.affectedRows)!==a.selectedIds.length)throw fail(409,'Assignment update count changed. Nothing was saved.');
+   if(a.nextCanonical!==a.canonicalOwner){
+    const [changedAccount]=await c.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=? AND assigned_staff_id=?',[a.nextCanonical,id(actor.id),a.id,a.canonicalOwner]);
+    if(Number(changedAccount.affectedRows)!==1)throw fail(409,'Account ownership changed. Nothing was saved.');
+   }
    const [proof]=await c.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN ('+marks(a.lineIds)+') ORDER BY client_id,id FOR UPDATE',a.lineIds);
    const [[account]]=await c.execute('SELECT assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[a.id]);
-   if(!same(proof.map(r=>id(r.client_id)),a.lineIds)||proof.some(r=>id(r.assigned_staff_id)!==p.target)||id(account?.assigned_staff_id)!==p.target)throw fail(409,'Assignment verification failed. Nothing was saved.');
-   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),'account_reassigned','customer_accounts',a.id,'Standalone customer package allocation',JSON.stringify({staff_id:p.source,client_ids:a.lineIds}),JSON.stringify({staff_id:p.target,client_ids:a.lineIds,mode:p.mode,batch:p.fingerprint})]);
+   if(!same(lineScope.mapping(proof),a.nextAssignments)||id(account?.assigned_staff_id)!==a.nextCanonical)throw fail(409,'Assignment verification failed. Nothing was saved.');
+   const action=a.split||a.marker?lineScope.ACTION:'account_reassigned';
+   const before={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.canonicalOwner,line_assignments:lineScope.mapping(a.assignments),client_ids:a.selectedIds,staff_id:p.source};
+   const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.nextCanonical,line_assignments:a.nextAssignments,client_ids:a.selectedIds,staff_id:p.target,mode:p.mode,split:a.split,batch:p.fingerprint};
+   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),action,'customer_accounts',a.id,a.split?'Owner-confirmed original batch individual line allocation':'Standalone customer package allocation',JSON.stringify(before),JSON.stringify(after)]);
   }
   await c.commit();return {customers:p.groups.length,lines:p.count,recipient:p.recipient.name};
  }catch(e){await c.rollback();throw e;}finally{c.release();}

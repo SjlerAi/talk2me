@@ -26,11 +26,11 @@ test('whole transfer ignores package filters and retains different staff portfol
  assert.equal(p.count,3);assert.deepEqual(p.groups[0].lines.map(x=>x.id),[11,12,13]);assert.equal(p.groups[0].otherLines,1);
  assert.deepEqual(p.accounts.map(a=>a.id),[21,22]);assert.equal(p.fingerprint.length,64);
 });
-test('individual selection moves only complete selected accounts; same-account split fails closed',()=>{
+test('individual selection preserves unticked lines on a verified original account',()=>{
  const d=fixture();const raw={mode:'lines',source:1,target:4};
  assert.equal(svc.selection(d,owner,{...raw,ids:[13]}).count,1);
  assert.equal(svc.selection(d,owner,{...raw,ids:[11,12]}).count,2);
- assert.throws(()=>svc.selection(d,owner,{...raw,ids:[11]}),/split a canonical account/);
+ const p=svc.selection(d,owner,{...raw,ids:[11]});assert.equal(p.count,1);assert.equal(p.accounts[0].split,true);assert.deepEqual(p.accounts[0].nextAssignments,[[11,4],[12,1]]);assert.equal(p.accounts[0].nextCanonical,1);
  assert.throws(()=>svc.selection(d,owner,{...raw,ids:[14]}),/source staff member/);
  assert.throws(()=>svc.selection(d,{id:4,role:'staff'},{...raw,ids:[13]}),/restricted/);
  assert.throws(()=>svc.selection(d,owner,{...raw,ids:[13,13]}),/bounded/);
@@ -101,4 +101,17 @@ test('membership remains fixed after allocations; changed or unavailable origina
  const view=svc.list(d,{source:'4'});assert.equal(view.customerCount,1);assert.equal(view.originalLines,5);
  d.rows=d.rows.filter(r=>r.id!==15);
  const later=svc.list(d,{source:'all'});assert.equal(later.originalLines,5);assert.equal(later.unavailableLines,1);
+});
+
+test('intentional split requires exact trusted audit evidence; later group transfer preserves other lines and reunifies when appropriate',()=>{
+ const d=fixture(),scope=require('../src/services/tk2m-cohort-line-scope');
+ d.assignments[0].assigned_staff_id=4;
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[12]}),/unresolved ownership/);
+ d.markers=[{id:1000,staff_id:1,action_type:scope.ACTION,entity_id:21,after_json:JSON.stringify({version:1,cohort:scope.COHORT,account_id:21,canonical_owner_id:1,line_assignments:[[11,4],[12,1]]})}];
+ const p=svc.selection(d,owner,{mode:'whole',source:1,target:4,ids:[11]});
+ assert.deepEqual(p.groups[0].lines.map(l=>l.id),[12,13]);
+ assert.deepEqual(p.accounts[0].nextAssignments,[[11,4],[12,4]]);
+ assert.equal(p.accounts[0].nextCanonical,4);assert.equal(p.accounts[0].split,false);
+ d.assignments[0].assigned_staff_id=5;
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[12]}),/unresolved ownership/);
 });
