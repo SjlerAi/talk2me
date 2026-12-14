@@ -11,7 +11,7 @@ function fixture(){
  const rows=[row(11,21,'Basic'),row(12,21,'Premium'),row(13,22,'Other'),row(14,23,'Premium'),row(15,24,'Basic',{id_number:different,client_name:'Synthetic A'})];
  const accounts=[account(21),account(22),account(23,5),account(24)];
  const assignments=rows.map((r,i)=>({id:100+i,client_id:r.id,account_number:r.account_number,assigned_staff_id:r.id===14?5:1,updated_at:'2026-12-01'}));
- return {staff,rows,accounts,assignments,fixed:[],claims:[],open:[]};
+ return {staff,rows,accounts,assignments,fixed:[],claims:[],open:[],cohort:{ids:rows.map(r=>r.id),groupCount:accounts.length},externalLinks:[]};
 }
 test('verified identity groups all accounts and packages, never joins matching surname alone',()=>{
  const d=fixture(),v=svc.inventory(d);assert.equal(v.groups.length,2);
@@ -67,4 +67,37 @@ test('owner boundary denies unauthorized users and invalid confirmation before d
  assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
  assert.equal((await fetch(url+'/confirm',{method:'POST',headers:{'x-role':'owner','content-type':'application/x-www-form-urlencoded'},body:'csrf=bad&key=bad'})).status,409);
  assert.equal(snapshots,0);
+});
+
+test('original cohort is recovered only from the exact historical source and target audit evidence',()=>{
+ const ev=(entity_id,client_ids,account_ids=[21])=>({id:entity_id+1000,staff_id:9,action_type:'temporary_johnny_individual_reassigned',entity_type:'clients',entity_id,before_json:JSON.stringify({source_staff_id:4,client_ids,account_ids}),after_json:JSON.stringify({target_staff_id:1,client_ids,account_ids})});
+ const a=ev(11,[11,12]),b=ev(13,[13],[22]),opt={expectedLines:3,expectedGroups:2};
+ assert.deepEqual(svc.parseCohort([a,b],opt),{ids:[11,12,13],groupCount:2});
+ assert.throws(()=>svc.parseCohort([a,b]),/could not be verified exactly/);
+ for(const change of [
+ v=>v.after_json=JSON.stringify({target_staff_id:5,client_ids:[13],account_ids:[22]}),
+ v=>v.before_json=JSON.stringify({source_staff_id:5,client_ids:[13],account_ids:[22]}),
+ v=>v.after_json=JSON.stringify({target_staff_id:1,client_ids:[15],account_ids:[22]}),
+ v=>v.action_type='account_reassigned',
+ v=>v.entity_id=11,
+ v=>v.before_json='malformed'
+ ]){const c={...b};change(c);assert.throws(()=>svc.parseCohort([a,c],opt),/could not be verified exactly/);}
+});
+test('outside-batch customers cannot appear or be transferred, including a forged line or account link',()=>{
+ const d=fixture();
+ d.externalLinks.push({id:99,account_id:99,account_number:'QA-99',client_name:'Never shown',package_name:'Never shown package'});
+ assert.doesNotMatch(JSON.stringify(svc.list(d,{source:'all'})),/Never shown/);
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[99]}),/Selection changed/);
+ d.externalLinks.push({id:98,account_id:21,account_number:'QA-21'});
+ assert.throws(()=>svc.selection(d,owner,{mode:'whole',source:1,target:4,ids:[11]}),/unresolved ownership/);
+ assert.equal(svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[13]}).count,1);
+ d.rows.push(row(99,99,'Outside'));
+ assert.throws(()=>svc.list(d,{source:'all'}),/scope is unavailable or inconsistent/);
+});
+test('membership remains fixed after allocations; changed or unavailable original records cannot be silently replaced',()=>{
+ const d=fixture();
+ d.assignments[0].assigned_staff_id=4;d.assignments[1].assigned_staff_id=4;d.accounts[0].assigned_staff_id=4;
+ const view=svc.list(d,{source:'4'});assert.equal(view.customerCount,1);assert.equal(view.originalLines,5);
+ d.rows=d.rows.filter(r=>r.id!==15);
+ const later=svc.list(d,{source:'all'});assert.equal(later.originalLines,5);assert.equal(later.unavailableLines,1);
 });

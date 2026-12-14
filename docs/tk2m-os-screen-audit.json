@@ -1401,6 +1401,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/tk2m-customer-package-allocation.ejs",
+      "group": "temporary owner workspaces",
+      "kind": "screen-or-state",
+      "route": "/temporary/customer-package-allocation",
+      "purpose": "Original 12 December Johnny-to-Gerda batch grouping, package filtering and guarded allocation",
+      "scope": "Original audited cohort only; no ordinary OS navigation",
+      "roles": "Named active Owner principals only; all others denied",
+      "disposition": "distinct owner-requested standalone temporary workspace; draft not ready for deployment",
+      "evidence": "PR435 source candidate; no acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/tk2m-login-layout.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",

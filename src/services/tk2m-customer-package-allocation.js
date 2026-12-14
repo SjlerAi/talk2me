@@ -10,6 +10,10 @@ const fail=(status,message)=>Object.assign(new Error(message),{status,expose:tru
 const active=u=>u&&Number(u.is_active)===1&&u.deleted_at==null&&['owner','manager','staff'].includes(u.role);
 const ownerNames=new Map([[1,'gerda'],[9,'stephan le roux']]);
 const PAGE_SIZE=25,MAX_LINES=200,MAX_GROUPS=40;
+// Historical batch verified in the 12 December development journal. Counts are
+// a fail-closed guard, not a guessed list or a substitute for the audit rows.
+const ORIGINAL_LINES=712,ORIGINAL_GROUPS=476;
+const ORIGINAL_ACTION='temporary_johnny_individual_reassigned';
 const marks=xs=>xs.map(()=>'?').join(',');
 const uniq=xs=>[...new Set(xs.filter(Boolean))];
 const sortIds=xs=>[...xs].sort((a,b)=>a-b);
@@ -38,26 +42,50 @@ function matches(m,keys){return [...new Map(keys.flatMap(k=>m.get(k)||[]).map(r=
 const aid=v=>id(v)?'a:'+id(v):'';
 const ref=v=>norm(v)?'b:'+norm(v):'';
 const line=v=>id(v)?'l:'+id(v):'';
-async function bounded(conn,sql,limit){
- const [rows]=await conn.query('SET STATEMENT max_statement_time=4 FOR '+sql+' LIMIT '+(limit+1));
+function parseCohort(audits,{expectedLines=ORIGINAL_LINES,expectedGroups=ORIGINAL_GROUPS}={}){
+ const lines=new Set(),groups=new Set(),auditIds=new Set();
+ const invalid=()=>fail(503,'The original 12 December transfer batch could not be verified exactly. No customer records or transfers are available.');
+ const parse=v=>typeof v==='string'?JSON.parse(v):v;
+ const ids=v=>Array.isArray(v)&&v.length&&v.every(x=>id(x))&&new Set(v.map(id)).size===v.length?sortIds(v.map(id)):null;
+ for(const r of audits){
+  let before,after;try{before=parse(r.before_json);after=parse(r.after_json);}catch(e){throw invalid();}
+  const b=ids(before?.client_ids),a=ids(after?.client_ids),ba=ids(before?.account_ids),aa=ids(after?.account_ids);
+  const g=id(r.entity_id),audit=id(r.id);
+  if(!audit||auditIds.has(audit)||!g||groups.has(g)||r.action_type!==ORIGINAL_ACTION||r.entity_type!=='clients'||![1,9].includes(id(r.staff_id))||
+    id(before?.source_staff_id)!==4||id(after?.target_staff_id)!==1||!b||!a||!same(a,b)||g!==a[0]||!ba||!aa||!same(ba,aa)||a.some(x=>lines.has(x)))throw invalid();
+  auditIds.add(audit);groups.add(g);for(const x of a)lines.add(x);
+ }
+ if(groups.size!==expectedGroups||lines.size!==expectedLines)throw invalid();
+ return {ids:sortIds([...lines]),groupCount:groups.size};
+}
+async function bounded(conn,sql,limit,params=[]){
+ const [rows]=await conn.query('SET STATEMENT max_statement_time=4 FOR '+sql+' LIMIT '+(limit+1),params);
  if(!Array.isArray(rows)||rows.length>limit)throw fail(503,'The inventory is too large to verify completely. No partial result or transfer is allowed.');
  return rows;
 }
 async function load(conn){
  const staff=await bounded(conn,'SELECT id,full_name,role,is_active,deleted_at FROM staff_users ORDER BY id',500);
- const rows=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 ORDER BY c.id",10000);
+ const audit=await bounded(conn,"SELECT id,staff_id,action_type,entity_type,entity_id,before_json,after_json FROM audit_log WHERE action_type=? AND entity_type='clients' AND created_at>='2026-12-12 00:00:00' AND created_at<'2026-12-13 00:00:00' ORDER BY id",2000,[ORIGINAL_ACTION]);
+ const cohort=parseCohort(audit);
+ const rows=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id IN (?) ORDER BY c.id",10000,[cohort.ids]);
+ // Outside-batch records are read only as account-link safety evidence. No name,
+ // phone, ID, package or current owner is requested or rendered for them.
+ const externalLinks=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,v.master_account_number FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id NOT IN (?) ORDER BY c.id",10000,[cohort.ids]);
  const accounts=await bounded(conn,'SELECT id,account_number,account_number_normalised,display_name,account_status,assigned_staff_id,assignment_confirmed_at FROM customer_accounts ORDER BY id',15000);
  const assignments=await bounded(conn,'SELECT id,client_id,account_number,assigned_staff_id,updated_at FROM client_assignments WHERE is_active=1 ORDER BY id',20000);
  const fixed=await bounded(conn,'SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts ORDER BY id',10000);
  const claims=await bounded(conn,"SELECT id,request_type,record_id,client_id,account_number,status,requested_by FROM data_change_requests WHERE request_type IN ('claim_client','claim_account') AND status IN ('pending_manager','pending_owner') ORDER BY id",10000);
  const open=await bounded(conn,"SELECT id,client_id FROM tk2m_upgrade_worklist_items WHERE status NOT IN ('upgraded','declined') ORDER BY id",20000);
- return {staff,rows,accounts,assignments,fixed,claims,open};
+ return {staff,rows,accounts,assignments,fixed,claims,open,cohort,externalLinks};
 }
 async function snapshot(db,fn){
  const c=await db.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await c.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');return await fn(await load(c));}finally{try{await c.rollback();}finally{c.release();}}
 }
 function inventory(data){
  const rows=data.rows,byId=new Map(),parent=new Map(),keys=new Map();
+ const cohort=new Set(data.cohort?.ids||[]);
+ if(!cohort.size||!Array.isArray(data.externalLinks)||rows.some(r=>!cohort.has(id(r.id)))||data.externalLinks.some(r=>cohort.has(id(r.id))))throw fail(503,'Original batch scope is unavailable or inconsistent.');
+ const externalIndex=index(data.externalLinks,r=>[aid(r.account_id),ref(r.account_number),ref(r.master_account_number)]);
  const accountIndex=index(data.accounts,a=>[aid(a.id),ref(a.account_number),ref(a.account_number_normalised)]);
  const assignmentIndex=index(data.assignments,a=>[line(a.client_id),ref(a.account_number)]);
  const fixedIndex=index(data.fixed,a=>[aid(a.account_id),ref(a.account_number),ref(a.account_number_normalised),ref(a.linked_mobile_account_number),line(a.linked_client_id)]);
@@ -93,7 +121,7 @@ function inventory(data){
   if(rr.some(r=>bad.has(id(r.id))))reasons.push('Repeated active source rows');
   if(rr.some(r=>/conflict/i.test(clean(r.master_link_state))))reasons.push('Unresolved master relationship');
   if(new Set(rr.map(r=>clean(r.customer_type))).size>1)reasons.push('Mixed customer types need review');
-  if(rr.some(r=>clean(r.customer_type)!=='individual'&&clean(r.customer_type)!=='business'))reasons.push('Unclassified customer type');
+  if(rr.some(r=>clean(r.customer_type)!=='individual'))reasons.push('Original individual line now has a different or unclassified customer type');
   const groupedAccounts=new Map();
   for(const r of rr){const k=id(r.account_id)||0;if(!groupedAccounts.has(k))groupedAccounts.set(k,[]);groupedAccounts.get(k).push(r);}
   for(const [accountId,clients] of groupedAccounts){
@@ -109,6 +137,7 @@ function inventory(data){
    const evidence=ownership.inspect(input);
    const owner=evidence.owners.length===1?evidence.owners[0].id:null;
    const issues=[...evidence.issues];
+   if(matches(externalIndex,kk).length)issues.push('Account includes lines outside the original transfer batch');
    if(!accountId||!evidence.verified||id(evidence.account?.id)!==accountId)issues.push('Canonical account not verified');
    if(clients.some(c=>norm(c.master_account_number)&&norm(c.master_account_number)!==accountNumber))issues.push('Master account reference differs');
    if(evidence.disputed||evidence.incomplete||!owner||!names.has(owner))issues.push('Ownership not complete and consistent');
@@ -147,7 +176,7 @@ function list(data,raw){
  selected.sort((a,b)=>(f.sort==='lines'?b.lines.length-a.lines.length:f.sort==='packages'?b.packages.length-a.packages.length:0)||a.name.localeCompare(b.name)||a.id-b.id);
  const pages=Math.max(1,Math.ceil(selected.length/PAGE_SIZE)),page=Math.min(f.page,pages);
  const staff=inv.staff.map(u=>({...u,lines:inv.groups.reduce((n,g)=>n+g.lines.filter(l=>l.staffId===u.id).length,0),customers:inv.groups.filter(g=>g.lines.some(l=>l.staffId===u.id)).length}));
- return {filters:f,staff,packages:inv.packages,groups:selected.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE).map(g=>({id:g.id,name:g.name,lines:g.lines,packages:g.packages,reasons:g.reasons})),page,pages,customerCount:selected.length,lineCount:selected.reduce((n,g)=>n+g.lines.length,0),totalCustomers:inv.groups.length,totalLines:data.rows.length};
+ return {filters:f,staff,packages:inv.packages,groups:selected.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE).map(g=>({id:g.id,name:g.name,lines:g.lines,packages:g.packages,reasons:g.reasons})),page,pages,customerCount:selected.length,lineCount:selected.reduce((n,g)=>n+g.lines.length,0),totalCustomers:inv.groups.length,totalLines:inv.groups.reduce((n,g)=>n+g.lines.length,0),originalLines:data.cohort.ids.length,originalGroups:data.cohort.groupCount,unavailableLines:data.cohort.ids.length-inv.groups.reduce((n,g)=>n+g.lines.length,0)};
 }
 function selection(data,actor,raw){
  if(!allowed(actor,data.staff))throw fail(403,'This page is restricted to the authorised owners.');
@@ -199,4 +228,4 @@ async function apply(db,actor,pending,now=Date.now()){
   await c.commit();return {customers:p.groups.length,lines:p.count,recipient:p.recipient.name};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
-module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,MAX_LINES,MAX_GROUPS};
+module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,MAX_LINES,MAX_GROUPS};
