@@ -2,6 +2,7 @@
 const express=require('express'),crypto=require('node:crypto');
 const svc=require('../services/tk2m-customer-package-allocation');
 const reconcile=require('../services/tk2m-original-cohort-reconciliation');
+const operational=require('../services/tk2m-cohort-operational-reconciliation');
 const PATH='/temporary/customer-package-allocation';
 const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
@@ -50,6 +51,29 @@ function createRouter({db,requireAuth,now=Date.now}){
   try{
    req.session.packageReconciliationReceipt=await reconcile.apply(db,req.session.user,p,now());
    res.redirect(303,PATH+'/reconcile');
+  }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
+ });
+ router.get(PATH+'/operational',async(req,res,next)=>{
+  if(now()>=operational.CLOSE_AT)return res.redirect(303,PATH);
+  delete req.session.packageOperationalPending;
+  try{
+   const p=await operational.snapshot(db,d=>operational.plan(d,req.session.user));
+   const key=token(),kind=typeof req.query.kind==='string'&&Object.hasOwn(p.buckets,req.query.kind)?req.query.kind:'all';
+   const wanted=kind==='all'?p.rows:p.rows.filter(r=>r.kind===kind);
+   const pages=Math.max(1,Math.ceil(wanted.length/25)),page=Math.min(pages,Math.max(1,Math.floor(Number(req.query.page)||1)));
+   const candidates=Object.fromEntries(p.approvals.map(e=>[e.id,e.revision]));
+   req.session.packageOperationalPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,candidates,expires:now()+600000};
+   const receipt=req.session.packageOperationalReceipt||null;delete req.session.packageOperationalReceipt;
+   show(res,{view:'operational',csrf:req.session.packageAllocationCsrf,key,report:{original:p.original,active:p.active,buckets:p.buckets,batchLines:p.batchLines,summary:p.summary,rows:wanted.slice((page-1)*25,page*25),kind,page,pages},receipt});
+  }catch(e){handle(res,e,next);}
+ });
+ router.post(PATH+'/operational/confirm',async(req,res,next)=>{
+  const p=req.session.packageOperationalPending,kind=req.body.kind,group=chosenIds(req.body.group)[0];
+  if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=operational.CLOSE_AT||!['auto','approval'].includes(kind)||kind==='approval'&&(!group||!Object.hasOwn(p.candidates,group)))return deny(res,409,'Invalid or expired operational review. Reopen the allocation page.');
+  delete req.session.packageOperationalPending;
+  try{
+   req.session.packageOperationalReceipt=await operational.apply(db,req.session.user,{...p,kind,group,fingerprint:kind==='auto'?p.fingerprint:p.candidates[group]},now());
+   res.redirect(303,PATH+'/operational');
   }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
  });
  router.post(PATH+'/filter',(req,res,next)=>{

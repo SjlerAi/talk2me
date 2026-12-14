@@ -152,7 +152,7 @@ function inventory(data){
    if(pendingClaims.length)issues.push('Pending ownership request');
    if(work.length)issues.push('Open upgrade worklist');
    if(clients.some(c=>clean(c.lifecycle_status)!=='client'||clean(c.line_status)==='cancelled'))issues.push('Non-client or cancelled service requires review');
-   byAccount.set(accountId,{id:accountId,account,owner,canonicalOwner,directOwners,marker,clients,lineIds,assignments,issues:uniq(issues),revision:digest([ownership.revision(input),marker?.id||null,marker?.after_json||null])});
+   byAccount.set(accountId,{id:accountId,account,owner,canonicalOwner,directOwners,marker,clients,lineIds,assignments,fixedAccounts,pendingClaims,work,evidence,issues:uniq(issues),revision:digest([ownership.revision(input),marker?.id||null,marker?.after_json||null])});
   }
   const display=rr.map(r=>{
    const a=byAccount.get(id(r.account_id)||0);
