@@ -220,27 +220,16 @@ test('reconciliation holds surname/master-only, competing staff, shared accounts
  const d=reconciliationFixture(),a=recon.plan(d,owner);d.assignments.find(x=>x.client_id===99).updated_at='2026-12-14';assert.notEqual(recon.plan(d,owner).fingerprint,a.fingerprint);
 });
 
-test('reconciliation preview is owner-only, aggregate only, confirmation is CSRF-bound and one-use',async t=>{
- const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
- const session={user:owner};app.use((req,res,next)=>{req.session=req.get('x-role')==='staff'?{user:{id:4,role:'staff'}}:session;next();});
- const oldSnapshot=recon.snapshot,oldApply=recon.apply;
- let calls=0;
- recon.snapshot=async(_db,fn)=>fn(reconciliationFixture());
- recon.apply=async(_db,actor,p)=>{assert.equal(actor.id,1);assert.equal(p.fingerprint,recon.plan(reconciliationFixture(),owner).fingerprint);calls++;return {groups:1,lines:3,recipients:[{name:'Second staff',groups:1,lines:3}]};};
- t.after(()=>{recon.snapshot=oldSnapshot;recon.apply=oldApply;});
- app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next(),now:()=>Date.parse('2026-12-14T13:00:00Z')}));
+test('historical reconciliation URLs lead owners to the consolidated page without a data change',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));const session={user:owner};
+ app.use((req,res,next)=>{req.session=session;next();});
+ app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next()}));
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
- const url='http://127.0.0.1:'+server.address().port+PATH+'/reconcile';
- assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
- const response=await fetch(url);assert.equal(response.status,200);
- const html=await response.text();assert.match(html,/Confirm automatic transfer of 3 lines/);
- assert.doesNotMatch(html,/Outside customer|QA-phone|900101/);
- const pending=session.packageReconciliationPending;
- const post=async(csrf,key)=>fetch(url+'/confirm',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key})});
- assert.equal((await post('invalid',pending.key)).status,409);assert.equal(calls,0);
- assert.equal((await post(session.packageAllocationCsrf,pending.key)).status,303);assert.equal(calls,1);
- assert.equal((await post(session.packageAllocationCsrf,pending.key)).status,409);assert.equal(calls,1);
- const result=await (await fetch(url)).text();assert.match(result,/Reconciliation verified/);
+ const url='http://127.0.0.1:'+server.address().port+PATH;
+ for(const path of ['/reconcile','/operational']){
+  const get=await fetch(url+path,{redirect:'manual'});assert.equal(get.status,303);assert.equal(get.headers.get('location'),PATH+'/results');
+  const old=await fetch(url+path+'/confirm',{method:'POST',body:new URLSearchParams()});assert.equal(old.status,409);
+ }
 });
 
 const operational=require('../src/services/tk2m-cohort-operational-reconciliation');
@@ -281,28 +270,6 @@ test('operational reconciliation holds competing consultants, stale decisions, i
  ]){const d=operationalFixture();addWork(d,workEvidence());change(d);const p=operational.plan(d,owner);assert.equal(p.batchLines,0);assert.equal(p.approvals.length,0);}
  const d=operationalFixture();addWork(d,workEvidence(11,1));assert.equal(operational.plan(d,owner).buckets.same.lines,3);
 });
-test('operational route separates approved proposals from safe automatic transfers and rejects forged or replayed approvals',async t=>{
- const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
- const session={user:owner};app.use((req,res,next)=>{req.session=req.get('x-role')==='staff'?{user:{id:4,role:'staff'}}:session;next();});
- const oldSnapshot=operational.snapshot,oldApply=operational.apply;
- const d=operationalFixture();d.claims.push(claim());let calls=0;
- operational.snapshot=async(_db,fn)=>fn(d);
- operational.apply=async(_db,actor,p)=>{assert.equal(actor.id,1);assert.equal(p.kind,'approval');assert.equal(p.group,11);assert.equal(p.fingerprint,operational.plan(d,owner).approvals[0].revision);calls++;return {groups:1,lines:3,kind:'approval'};};
- t.after(()=>{operational.snapshot=oldSnapshot;operational.apply=oldApply;});
- app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next(),now:()=>Date.parse('2026-12-14T13:00:00Z')}));
- const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
- const url='http://127.0.0.1:'+server.address().port+PATH+'/operational';
- assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
- const res=await fetch(url+'?kind=approval');assert.equal(res.status,200);const html=await res.text();
- assert.match(html,/Approve 3 line\(s\) to Synthetic staff/);assert.doesNotMatch(html,/Confirm safe worklist transfer/);
- const p=session.packageOperationalPending,csrf=session.packageAllocationCsrf;
- const post=async body=>fetch(url+'/confirm',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key:p.key,kind:'approval',group:'11',...body})});
- assert.equal((await post({group:'999'})).status,409);assert.equal((await post({csrf:'bad'})).status,409);assert.equal(calls,0);
- assert.equal((await post({})).status,303);assert.equal(calls,1);
- assert.equal((await post({})).status,409);assert.equal(calls,1);
- assert.match(await (await fetch(url)).text(),/Transfer verified/);
-});
-
 const consultantAllocation=require('../src/services/tk2m-cohort-consultant-allocation');
 function consultantFixture(){const d=operationalFixture();d.history=[];d.tasks=[];return d;}
 test('owner-held work does not establish a consultant and a unique staff relationship is eligible without a separate approval',()=>{
@@ -347,7 +314,9 @@ test('results route returns print register and only verified batch is CSRF-bound
  assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
  const html=await (await fetch(url)).text();assert.match(html,/Confirm verified transfers of 3 lines/);assert.match(html,/Verified current consultant allocation register/);
  assert.doesNotMatch(html,/900101/);
+ const reviewKey=session.packageConsultantPending.key;
  const print=await (await fetch(url+'?view=register')).text();assert.doesNotMatch(print,/id="remaining-conflicts"|Confirm verified transfers/);
+ assert.equal(session.packageConsultantPending.key,reviewKey);
  const pending=session.packageConsultantPending,csrf=session.packageAllocationCsrf;
  const post=async(csrf,key)=>fetch(url+'/confirm',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key})});
  assert.equal((await post('bad',pending.key)).status,409);assert.equal(calls,0);

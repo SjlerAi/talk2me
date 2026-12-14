@@ -32,59 +32,21 @@ function createRouter({db,requireAuth,now=Date.now}){
   }catch(e){handle(res,e,next);}
  }
  router.get(PATH,(req,res,next)=>renderList(req,res,next,{}));
- router.get(PATH+'/reconcile',async(req,res,next)=>{
-  if(now()>=reconcile.CLOSE_AT)return res.redirect(303,PATH);
-  delete req.session.packageReconciliationPending;
-  try{
-   const p=await reconcile.snapshot(db,d=>reconcile.plan(d,req.session.user));
-   const key=token();
-   if(p.batchLines)req.session.packageReconciliationPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,expires:now()+600000};
-   const receipt=req.session.packageReconciliationReceipt||null;delete req.session.packageReconciliationReceipt;
-   // Do not render identity evidence, outside records, or internal plans.
-   const {plans,fingerprint,...report}=p;
-   show(res,{view:'reconcile',csrf:req.session.packageAllocationCsrf,key,report,receipt});
-  }catch(e){handle(res,e,next);}
- });
- router.post(PATH+'/reconcile/confirm',async(req,res,next)=>{
-  const p=req.session.packageReconciliationPending;
-  if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=reconcile.CLOSE_AT)return deny(res,409,'Invalid or expired reconciliation. Reopen the allocation page.');
-  delete req.session.packageReconciliationPending;
-  try{
-   req.session.packageReconciliationReceipt=await reconcile.apply(db,req.session.user,p,now());
-   res.redirect(303,PATH+'/reconcile');
-  }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
- });
- router.get(PATH+'/operational',async(req,res,next)=>{
-  if(now()>=operational.CLOSE_AT)return res.redirect(303,PATH);
-  delete req.session.packageOperationalPending;
-  try{
-   const p=await operational.snapshot(db,d=>operational.plan(d,req.session.user));
-   const key=token(),kind=typeof req.query.kind==='string'&&Object.hasOwn(p.buckets,req.query.kind)?req.query.kind:'all';
-   const wanted=kind==='all'?p.rows:p.rows.filter(r=>r.kind===kind);
-   const pages=Math.max(1,Math.ceil(wanted.length/25)),page=Math.min(pages,Math.max(1,Math.floor(Number(req.query.page)||1)));
-   const candidates=Object.fromEntries(p.approvals.map(e=>[e.id,e.revision]));
-   req.session.packageOperationalPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,candidates,expires:now()+600000};
-   const receipt=req.session.packageOperationalReceipt||null;delete req.session.packageOperationalReceipt;
-   show(res,{view:'operational',csrf:req.session.packageAllocationCsrf,key,report:{original:p.original,active:p.active,buckets:p.buckets,batchLines:p.batchLines,summary:p.summary,rows:wanted.slice((page-1)*25,page*25),kind,page,pages},receipt});
-  }catch(e){handle(res,e,next);}
- });
- router.post(PATH+'/operational/confirm',async(req,res,next)=>{
-  const p=req.session.packageOperationalPending,kind=req.body.kind,group=chosenIds(req.body.group)[0];
-  if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=operational.CLOSE_AT||!['auto','approval'].includes(kind)||kind==='approval'&&(!group||!Object.hasOwn(p.candidates,group)))return deny(res,409,'Invalid or expired operational review. Reopen the allocation page.');
-  delete req.session.packageOperationalPending;
-  try{
-   req.session.packageOperationalReceipt=await operational.apply(db,req.session.user,{...p,kind,group,fingerprint:kind==='auto'?p.fingerprint:p.candidates[group]},now());
-   res.redirect(303,PATH+'/operational');
-  }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
- });
+ // The previous reconciliation methods remain available as tested services
+ // for historical verification, not as alternative customer allocation forms.
+ for(const previous of ['/reconcile','/operational']){
+  router.get(PATH+previous,(req,res)=>res.redirect(303,PATH+'/results'));
+  router.post(PATH+previous+'/confirm',(req,res)=>deny(res,409,'This review has been superseded. Open the consolidated allocation results. No changes saved.'));
+ }
  router.get(PATH+'/results',async(req,res,next)=>{
-  delete req.session.packageConsultantPending;
+  const registerOnly=req.query.view==='register';
+  if(!registerOnly)delete req.session.packageConsultantPending;
   try{
    const p=await consultants.snapshot(db,d=>consultants.plan(d,req.session.user)),key=token(),open=now()<consultants.CLOSE_AT;
-   if(open&&(p.batchLines||p.decisions.length))req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,decisions:Object.fromEntries(p.decisions.map(e=>[e.id+':'+e.target,e.revision])),expires:now()+600000};
-   const receipt=req.session.packageConsultantReceipt||null;delete req.session.packageConsultantReceipt;
+   if(!registerOnly&&open&&(p.batchLines||p.decisions.length))req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,decisions:Object.fromEntries(p.decisions.map(e=>[e.id+':'+e.target,e.revision])),expires:now()+600000};
+   const receipt=registerOnly?null:req.session.packageConsultantReceipt||null;if(!registerOnly)delete req.session.packageConsultantReceipt;
    const {batch,fingerprint,decisions,...report}=p;
-   const registerOnly=req.query.view==='register';const staffFilter=typeof req.query.staff==='string'&&/^\d+$/.test(req.query.staff)?Number(req.query.staff):null;
+   const staffFilter=typeof req.query.staff==='string'&&/^\d+$/.test(req.query.staff)?Number(req.query.staff):null;
    if(registerOnly&&staffFilter)report.allocated=report.allocated.filter(r=>r.staffId===staffFilter);
    show(res,{view:'consultant-results',csrf:req.session.packageAllocationCsrf,key,report,receipt,open,registerOnly});
   }catch(e){handle(res,e,next);}
