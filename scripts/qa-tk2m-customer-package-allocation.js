@@ -154,3 +154,30 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  const bookmark=await fetch(url+'/review',{redirect:'manual'});assert.equal(bookmark.status,303);assert.equal(bookmark.headers.get('location'),PATH);
  assert.equal(writes,0);
 });
+
+test('single customer transfer preview isolates one customer, includes all their source packages and preserves other staff',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
+ const session={user:owner};app.use((req,res,next)=>{req.session=session;next();});
+ const oldSnapshot=svc.snapshot,oldApply=svc.apply;let writes=0;
+ svc.snapshot=async(_db,fn)=>fn(fixture());
+ svc.apply=async()=>{writes++;throw Error('No production transfer in this test');};
+ t.after(()=>{svc.snapshot=oldSnapshot;svc.apply=oldApply;});
+ app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next()}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+ const url='http://127.0.0.1:'+server.address().port+PATH;
+ const initial=await (await fetch(url)).text();
+ assert.match(initial,/class="quick-transfer" id="quick-transfer-11"/);
+ assert.match(initial,/Transfer entire customer — 3 lines from Gerda/);
+ assert.match(initial,/1 other staff member line\(s\) will remain unchanged/);
+ const csrf=session.packageAllocationCsrf;
+ const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,quick:'1',source:'1',target:'4',packages:'premium',sort:'lines',page:'1',mode:'whole',group:'11',...params})});
+ const ok=await post({});assert.equal(ok.status,200);const review=await ok.text();
+ assert.match(review,/Confirm transfer of 3 lines/);assert.match(review,/1 other line\(s\) not included/);assert.match(review,/>Basic</);assert.match(review,/>Other</);assert.deepEqual(session.packageAllocationPending.ids,[11]);
+ const wrong=await post({group:'999999'});assert.equal(wrong.status,409);assert.match(await wrong.text(),/Nothing was transferred|Selection changed/);assert.equal(session.packageAllocationPending,undefined);
+ const mixed=await post({line:'12'});assert.equal(mixed.status,400);assert.match(await mixed.text(),/Choose exactly one customer/);
+ const wrongMode=await post({mode:'lines'});assert.equal(wrongMode.status,400);
+ const multiple=await fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams([['csrf',csrf],['quick','1'],['source','1'],['target','4'],['mode','whole'],['group','11'],['group','15']])});
+ assert.equal(multiple.status,400);assert.equal(session.packageAllocationPending,undefined);
+ const noTarget=await post({target:''});assert.equal(noTarget.status,400);assert.match(await noTarget.text(),/Choose a current staff member/);
+ assert.equal(writes,0);
+});
