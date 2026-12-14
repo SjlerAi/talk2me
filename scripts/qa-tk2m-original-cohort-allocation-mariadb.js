@@ -48,9 +48,9 @@ async function run(){
   const [lineProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (1,2,900) ORDER BY client_id');
   assert.deepEqual(scope.mapping(lineProof),[[1,4],[2,1],[900,5]]);
   const [[canonical]]=await db.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=1');assert.equal(Number(canonical.assigned_staff_id),1);
-  const [work]=await db.execute(\`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND \${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id\`,{staff:4});
+  const [work]=await db.execute(`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND ${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id`,{staff:4});
   assert.deepEqual(work.map(r=>Number(r.id)),[1]);
-  const [gerdaWork]=await db.execute(\`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND \${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id\`,{staff:1});
+  const [gerdaWork]=await db.execute(`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND ${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id`,{staff:1});
   assert.deepEqual(gerdaWork.map(r=>Number(r.id)),[2]);
   assert.equal(await scope.assertScopedLineAccess(db,1,staff),true);
   assert.equal(await scope.assertScopedLineAccess(db,2,staff),false);
