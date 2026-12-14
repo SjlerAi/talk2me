@@ -1,3 +1,4 @@
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -312,7 +313,7 @@ router.get('/api/calendar/events', requireAuth, async (req, res, next) => {
       EXISTS(SELECT 1 FROM crm_v_master_actionable_upgrades qualified WHERE qualified.id=c.id) master_upgrade_verified
       FROM crm_v_master_clients c
       LEFT JOIN client_assignments a ON a.is_active=1
-        AND (a.client_id=c.id OR (COALESCE(a.account_number,'')<>'' AND a.account_number=c.account_number))
+        AND (a.client_id=c.id OR (COALESCE(a.account_number,'')<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
       LEFT JOIN staff_users ass ON ass.id=a.assigned_staff_id
       WHERE c.is_active=1
         AND (c.birthday IS NOT NULL OR COALESCE(c.next_upgrade_date,c.upgrade_date) IS NOT NULL)

@@ -6,13 +6,16 @@
 const ACTION='tk2m_cohort_line_allocated', COHORT='johnny-gerda-2026-12-12';
 const safeExpr=x=>{if(!/^(?:[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*|:[A-Za-z_][A-Za-z0-9_]*)$/.test(x))throw Error('Invalid internal SQL identifier');return x;};
 function markerPredicate(alias){
- return alias+".entity_type='customer_accounts' AND "+alias+".action_type='"+ACTION+"' AND JSON_UNQUOTE(JSON_EXTRACT("+alias+".after_json,'$.cohort'))='"+COHORT+"'";
+ return alias+".entity_type='customer_accounts' AND "+alias+".action_type='"+ACTION+"' AND "+alias+".staff_id IN (1,9) AND JSON_UNQUOTE(JSON_EXTRACT("+alias+".after_json,'$.cohort'))='"+COHORT+"'";
 }
 function accountScopedSql(accountExpr){
  return "EXISTS (SELECT 1 FROM audit_log tls_scope WHERE tls_scope.entity_id="+safeExpr(accountExpr)+" AND "+markerPredicate('tls_scope')+")";
 }
 function clientScopedSql(clientExpr){
  return "EXISTS (SELECT 1 FROM clients tls_client JOIN audit_log tls_scope ON tls_scope.entity_id=tls_client.account_id AND "+markerPredicate('tls_scope')+" WHERE tls_client.id="+safeExpr(clientExpr)+")";
+}
+function directOwnerSql(clientExpr,staffExpr){
+ return 'EXISTS (SELECT 1 FROM client_assignments tls_direct WHERE tls_direct.client_id='+safeExpr(clientExpr)+' AND tls_direct.is_active=1 AND tls_direct.assigned_staff_id='+safeExpr(staffExpr)+') AND NOT EXISTS (SELECT 1 FROM client_assignments tls_other WHERE tls_other.client_id='+safeExpr(clientExpr)+' AND tls_other.is_active=1 AND tls_other.assigned_staff_id<>'+safeExpr(staffExpr)+')';
 }
 function fallbackGuard(assignmentAlias,clientAlias='c'){
  return "NOT "+clientScopedSql(clientAlias+'.id')+" AND NOT "+clientScopedSql(assignmentAlias+'.client_id');
@@ -41,4 +44,4 @@ async function rejectMixedAccountWrite(conn,accounts,assignments){
  const [rows]=await conn.query("SELECT id FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? AND entity_id IN (?) AND JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.cohort'))=? LIMIT 1 FOR UPDATE",[ACTION,ids,COHORT]);
  if(rows.length)throw Object.assign(new Error('This account has intentional line allocations from the original Johnny to Gerda batch. Use the protected allocation workspace to change them.'),{status:409,statusCode:409,expose:true});
 }
-module.exports={ACTION,COHORT,accountScopedSql,clientScopedSql,fallbackGuard,exactMatch,scopedMarker,mapping,validMarker,rejectMixedAccountWrite};
+module.exports={ACTION,COHORT,accountScopedSql,clientScopedSql,directOwnerSql,fallbackGuard,exactMatch,scopedMarker,mapping,validMarker,rejectMixedAccountWrite};

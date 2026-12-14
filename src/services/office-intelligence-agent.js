@@ -1,4 +1,5 @@
 'use strict';
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 const db = require('../config/db');
 const { ensureOfficeIntelligenceSchema, rangeSql } = require('./office-intelligence');
@@ -366,7 +367,7 @@ async function buildDailyResponsibilities(staffId) {
     rows(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.birthday,c.account_number
       FROM clients c
       JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=:id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       WHERE c.is_active=1 AND c.birthday IS NOT NULL
         AND MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE())
       ORDER BY c.client_name
@@ -375,7 +376,7 @@ async function buildDailyResponsibilities(staffId) {
     rows(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.next_upgrade_date,c.account_number,c.package_name
       FROM clients c
       JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=:id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'
         AND c.next_upgrade_date IS NOT NULL AND DATE(c.next_upgrade_date)=CURRENT_DATE()
       ORDER BY c.client_name
@@ -384,7 +385,7 @@ async function buildDailyResponsibilities(staffId) {
     rows(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.next_upgrade_date,c.account_number,c.package_name
       FROM clients c
       JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=:id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'
         AND c.next_upgrade_date IS NOT NULL
         AND DATE(c.next_upgrade_date) > CURRENT_DATE()

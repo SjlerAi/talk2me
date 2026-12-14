@@ -1,6 +1,7 @@
 'use strict';
 // Bounded, read-only CRM answers for Zippy, never arbitrary SQL.
 // All access is still checked at the signed owner-only bridge.
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 const pad=n=>String(n).padStart(2,'0');
 function todaySA(now=new Date()){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Johannesburg',
@@ -19,7 +20,7 @@ async function lookupOwnerCrm(db,{intent,month,staff,language}={},now=new Date()
   const sql=[
    'SELECT c.id,c.client_name,c.cell_number,c.account_number,',
    '(SELECT su.first_name FROM client_assignments a JOIN staff_users su ON su.id=a.assigned_staff_id',
-   " WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))",
+   ` WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))`,
    ' ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) assigned_staff',
    'FROM clients c WHERE c.is_active=1 AND COALESCE(c.line_status,\'active\')<>\'cancelled\'',
    "AND c.birthday IS NOT NULL AND DATE_FORMAT(c.birthday,'%m-%d')=:monthDay",
@@ -64,7 +65,7 @@ async function lookupOwnerCrm(db,{intent,month,staff,language}={},now=new Date()
    params.staff=name;
    staffWhere=[
     ' AND EXISTS (SELECT 1 FROM client_assignments a JOIN staff_users su ON su.id=a.assigned_staff_id',
-    "WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))",
+    `WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))`,
     'AND LOWER(su.first_name)=:staff)'
    ].join(' ');
   }

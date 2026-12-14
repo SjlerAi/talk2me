@@ -1,4 +1,5 @@
 'use strict';
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 const db = require('../config/db');
 const { sendAgentInstruction, buildDailyResponsibilities } = require('./office-intelligence-agent');
@@ -869,7 +870,7 @@ async function queryUnallocatedClients() {
     OR (
       COALESCE(ca.account_number,'')<>''
       AND COALESCE(c.account_number,'')<>''
-      AND ca.account_number=c.account_number
+      AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}
     )
   )`;
 
@@ -1078,7 +1079,7 @@ async function queryClientAttention(message) {
           ca.client_id=c.id OR (
             COALESCE(ca.account_number,'')<>''
             AND COALESCE(c.account_number,'')<>''
-            AND ca.account_number=c.account_number
+            AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}
           )
         )
       )
@@ -1097,7 +1098,7 @@ async function queryClientAttention(message) {
         MAX(COALESCE(NULLIF(s.full_name,''),s.email,'Unassigned')) staff_name
       FROM clients c
       LEFT JOIN client_assignments ca ON ca.is_active=1
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id
       WHERE c.id IN (${marks})
       GROUP BY c.id`,allIds);
@@ -1165,7 +1166,7 @@ async function queryClientDatabaseOverview() {
         SELECT 1 FROM client_assignments ca
         WHERE ca.is_active=1 AND (
           ca.client_id=c.id OR
-          (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number)
+          (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')})
         )
       ) THEN c.id END) unallocated_line_records,
     (SELECT COUNT(*) FROM crm_v_master_actionable_upgrades
@@ -1362,7 +1363,7 @@ async function queryUpgrades(message) {
       DATEDIFF(CURRENT_DATE(),DATE(c.next_upgrade_date)) days_overdue
     FROM crm_v_master_actionable_upgrades c
     LEFT JOIN client_assignments ca ON ca.is_active=1
-      AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+      AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
     LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id
     WHERE c.is_active=1
       AND COALESCE(c.line_status,'active')<>'cancelled'
@@ -1427,7 +1428,7 @@ async function queryBirthdays(message) {
           THEN 1 ELSE 0 END followed_up
       FROM clients c
       LEFT JOIN client_assignments ca ON ca.is_active=1
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id
       WHERE c.is_active=1 AND c.birthday IS NOT NULL
         AND ${occurrence} BETWEEN :start AND :end
@@ -1544,7 +1545,7 @@ async function queryClientFollowupActivity(message) {
 
   const baseFrom = `FROM clients c
     JOIN client_assignments ca ON ca.is_active=1
-      AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+      AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
     LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id
     WHERE c.is_active=1
       AND COALESCE(c.line_status,'active')<>'cancelled'
@@ -1669,7 +1670,7 @@ async function queryDeals(message) {
     params.staffId = Number(staff.id);
     staffSql = ` AND EXISTS(SELECT 1 FROM client_assignments ca
       WHERE ca.is_active=1 AND ca.assigned_staff_id=:staffId
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number)))`;
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')})))`;
   }
   const q = lower(message);
   let statusSql = '';
@@ -1680,7 +1681,7 @@ async function queryDeals(message) {
       c.created_at,c.updated_at,
       (SELECT COALESCE(s.full_name,'Unassigned') FROM client_assignments ca
        LEFT JOIN staff_users s ON s.id=ca.assigned_staff_id
-       WHERE ca.is_active=1 AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+       WHERE ca.is_active=1 AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
        ORDER BY ca.id DESC LIMIT 1) staff_name
     FROM clients c
     WHERE c.is_active=1 AND c.lifecycle_status='prospect'

@@ -1,3 +1,4 @@
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../config/db');
@@ -763,7 +764,7 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
     if(q){ params.like=`%${q}%`; where.push(`(c.client_name LIKE :like OR c.cell_number LIKE :like OR c.email LIKE :like OR c.account_number LIKE :like OR c.id_number LIKE :like)`); }
     if(view==='prospects') where.push(`c.lifecycle_status='prospect' AND c.is_active=1`);
     if(view==='incomplete') where.push(`c.lifecycle_status='prospect' AND c.is_active=1 AND (c.email IS NULL OR c.email='' OR c.city_town IS NULL OR c.city_town='' OR c.id_number IS NULL OR c.id_number='')`);
-    if(view==='unassigned') where.push(`c.is_active=1 AND NOT EXISTS (SELECT 1 FROM client_assignments ca WHERE ca.is_active=1 AND (ca.client_id=c.id OR (c.account_number IS NOT NULL AND c.account_number<>'' AND ca.account_number=c.account_number)))`);
+    if(view==='unassigned') where.push(`c.is_active=1 AND NOT EXISTS (SELECT 1 FROM client_assignments ca WHERE ca.is_active=1 AND (ca.client_id=c.id OR (c.account_number IS NOT NULL AND c.account_number<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')})))`);
     if(view==='archived') where.push(`(c.lifecycle_status='archived' OR c.is_active=0)`);
     if(view==='all') where.push(`c.is_active=1`);
     if(view==='won') where.push(`c.is_active=1 AND c.lifecycle_status='client' AND c.lead_status='converted'`);
@@ -777,10 +778,10 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
         OR (c.id_number IS NOT NULL AND c.id_number<>'' AND x.id_number=c.id_number)
       ) AS line_count,
       (SELECT a.assigned_staff_id FROM client_assignments a
-        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))
+        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) AS assigned_staff_id,
       (SELECT su.full_name FROM client_assignments a JOIN staff_users su ON su.id=a.assigned_staff_id
-        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))
+        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) AS assigned_staff_name,
       (SELECT i.query_text FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_inquiry,
       (SELECT i.action_taken FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_action
@@ -792,7 +793,7 @@ router.get('/backoffice/clients', requireAuth, async (req,res,next) => {
       SUM(is_active=1 AND lifecycle_status='prospect' AND (email IS NULL OR email='' OR city_town IS NULL OR city_town='' OR id_number IS NULL OR id_number='')) incomplete_count,
       SUM(is_active=0 OR lifecycle_status='archived') archived_count
       FROM clients`);
-    const [[unassigned]]=await db.execute(`SELECT COUNT(*) total FROM clients c WHERE c.is_active=1 AND NOT EXISTS (SELECT 1 FROM client_assignments ca WHERE ca.is_active=1 AND (ca.client_id=c.id OR (c.account_number IS NOT NULL AND c.account_number<>'' AND ca.account_number=c.account_number)))`);
+    const [[unassigned]]=await db.execute(`SELECT COUNT(*) total FROM clients c WHERE c.is_active=1 AND NOT EXISTS (SELECT 1 FROM client_assignments ca WHERE ca.is_active=1 AND (ca.client_id=c.id OR (c.account_number IS NOT NULL AND c.account_number<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')})))`);
     res.render('clients-admin',{title:'Client Administration',q,view,clients,staff,saved:req.query.saved,counts:{...(counts||{}),unassigned_count:unassigned?.total||0}});
   } catch(e){ next(e); }
 });
@@ -1142,7 +1143,7 @@ router.get('/backoffice/reports/new-contacts', requireAuth, staffDelegation.guar
       LEFT JOIN staff_users su ON su.id=c.created_by_staff_id
       LEFT JOIN inquiries i ON i.id=(SELECT i2.id FROM inquiries i2 WHERE i2.client_id=c.id ORDER BY i2.created_at ASC LIMIT 1)
       LEFT JOIN inquiry_categories ic ON ic.id=i.category_id
-      LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number IS NOT NULL AND a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC LIMIT 1)
+      LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number IS NOT NULL AND a2.account_number<>'' AND a2.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a2')})) ORDER BY (a2.client_id=c.id) DESC,a2.updated_at DESC LIMIT 1)
       LEFT JOIN staff_users assigned ON assigned.id=a.assigned_staff_id
       WHERE c.lifecycle_status='prospect'${activeFilter}
         AND (c.lead_source IN ('Quick inquiry capture','Shop inquiry') OR c.created_from_inquiry_id IS NOT NULL)
@@ -1456,7 +1457,7 @@ router.get('/command-centre', requireAuth, staffDelegation.guard('work.command_r
       (SELECT COUNT(*) FROM crm_v_master_actionable_upgrades WHERE next_upgrade_date<CURRENT_DATE()) overdue_upgrades,
       (SELECT COUNT(DISTINCT COALESCE(NULLIF(id_number,''),CONCAT('client:',id))) FROM clients WHERE birthday IS NOT NULL AND MONTH(birthday)=MONTH(CURRENT_DATE()) AND DAY(birthday)=DAY(CURRENT_DATE())) birthdays_today,
       (SELECT COUNT(*) FROM clients WHERE DATE(created_at)=CURRENT_DATE() AND lifecycle_status='prospect') walkins_today,
-      (SELECT COUNT(*) FROM clients c WHERE c.is_active=1 AND NOT EXISTS(SELECT 1 FROM client_assignments a WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)))) unassigned_clients,
+      (SELECT COUNT(*) FROM clients c WHERE c.is_active=1 AND NOT EXISTS(SELECT 1 FROM client_assignments a WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')})))) unassigned_clients,
       (SELECT COUNT(*) FROM fixed_services WHERE service_status='active') active_fixed_services,
       (SELECT COUNT(*) FROM fixed_accounts WHERE assigned_staff_id IS NULL) unassigned_fixed_accounts,
       (SELECT COUNT(*) FROM data_change_requests WHERE request_type='claim_account' AND status IN ('pending_manager','pending_owner')) pending_claims`);
@@ -1475,7 +1476,7 @@ router.get('/command-centre', requireAuth, staffDelegation.guard('work.command_r
       ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,due_at IS NULL,due_at LIMIT 30`);
     const [upgrades] = await db.query(`SELECT c.id,c.client_name,c.cell_number,c.account_number,c.handset,c.next_upgrade_date,
       DATEDIFF(c.next_upgrade_date,CURRENT_DATE()) days_until,COALESCE(s.full_name,'Unassigned') assigned_name
-      FROM crm_v_master_actionable_upgrades c LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC LIMIT 1)
+      FROM crm_v_master_actionable_upgrades c LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a2')})) ORDER BY (a2.client_id=c.id) DESC LIMIT 1)
       LEFT JOIN staff_users s ON s.id=a.assigned_staff_id
       WHERE c.next_upgrade_date BETWEEN DATE_SUB(CURRENT_DATE(),INTERVAL 30 DAY) AND DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY)
       ORDER BY c.next_upgrade_date LIMIT 20`);
@@ -1494,8 +1495,8 @@ router.get(['/workspace','/staff-workspace','/my-command-centre'], requireAuth, 
       WHERE COALESCE(i.assigned_staff_id,i.staff_id)=:id AND i.status IN ('open','follow_up','waiting_customer','waiting_network','waiting_supplier')
       ORDER BY i.follow_up_at IS NULL,i.follow_up_at,i.created_at DESC`,{id});
     const [tasks]=await db.execute(`SELECT * FROM staff_tasks WHERE assigned_to=:id AND status IN ('unread','seen','in_progress') ORDER BY due_at IS NULL,due_at`,{id});
-    const [upgrades]=await db.execute(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.account_number,c.next_upgrade_date FROM crm_v_master_actionable_upgrades c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:id AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)) WHERE c.next_upgrade_date<=DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY) ORDER BY c.next_upgrade_date LIMIT 50`,{id});
-    const [birthdays]=await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.birthday) birthday,COUNT(*) line_count FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:id AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)) WHERE c.birthday IS NOT NULL AND MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE()) GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY client_name`,{id});
+    const [upgrades]=await db.execute(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.account_number,c.next_upgrade_date FROM crm_v_master_actionable_upgrades c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:id AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')})) WHERE c.next_upgrade_date<=DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY) ORDER BY c.next_upgrade_date LIMIT 50`,{id});
+    const [birthdays]=await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.birthday) birthday,COUNT(*) line_count FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:id AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')})) WHERE c.birthday IS NOT NULL AND MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE()) GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY client_name`,{id});
     const [fixedAccounts]=await db.execute(`SELECT fa.id,fa.customer_name,fa.account_number,fa.contact_number,COUNT(fs.id) service_count FROM fixed_accounts fa LEFT JOIN fixed_services fs ON fs.fixed_account_id=fa.id WHERE fa.assigned_staff_id=:id AND fa.account_status='active' GROUP BY fa.id ORDER BY fa.customer_name`,{id});
     const [[changes]]=await db.execute(`SELECT COUNT(*) total FROM data_change_requests WHERE requested_by=:id AND status IN ('pending_manager','pending_owner')`,{id});
     const stats={open:work.length,overdue:work.filter(x=>x.follow_up_at&&new Date(x.follow_up_at)<new Date()).length,tasks:tasks.length,taskOverdue:tasks.filter(x=>x.due_at&&new Date(x.due_at)<new Date()).length,upgrades:upgrades.length,birthdays:birthdays.length,fixed:fixedAccounts.length,pendingChanges:changes?.total||0};
@@ -1763,7 +1764,7 @@ router.get('/my-change-requests',requireAuth,async(req,res,next)=>{try{const [ro
 
 router.get('/reports',requireAuth,staffDelegation.guard('reports.birthdays',['owner','manager'],requireRole('owner','manager')),async(req,res,next)=>{
   try{const type=String(req.query.type||'birthdays'),window=String(req.query.window||'today'),q=String(req.query.q||'').trim();let rows=[];const delegatedBirthday=!['owner','manager'].includes(req.session.user.role);if(delegatedBirthday&&(type!=='birthdays'||!['today','week','month','missing'].includes(window)))return res.status(403).render('error',{title:'Access denied',message:'Only the granted birthday report and its supported windows are available.'});
-    if(type==='birthdays'){const where=['c.birthday IS NOT NULL'];const params={q:`%${q}%`};if(window==='today')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE())');else if(window==='week')where.push("DAYOFYEAR(c.birthday) BETWEEN DAYOFYEAR(CURRENT_DATE()) AND DAYOFYEAR(DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY))");else if(window==='month')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE())');else if(window==='missing')where[0]='c.birthday IS NULL';if(q)where.push('(c.client_name LIKE :q OR c.cell_number LIKE :q OR c.account_number LIKE :q OR c.email LIKE :q)');[rows]=await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.city_town) city_town,MAX(c.birthday) birthday,MAX(c.main_contact_name) main_contact_name,COUNT(*) line_count,COALESCE(MAX(s.full_name),'Unassigned') assigned_name FROM crm_v_master_clients c LEFT JOIN client_assignments a ON a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number)) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id WHERE ${where.join(' AND ')} GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY MONTH(MAX(c.birthday)),DAY(MAX(c.birthday)),client_name LIMIT 2000`,params)}
+    if(type==='birthdays'){const where=['c.birthday IS NOT NULL'];const params={q:`%${q}%`};if(window==='today')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE())');else if(window==='week')where.push("DAYOFYEAR(c.birthday) BETWEEN DAYOFYEAR(CURRENT_DATE()) AND DAYOFYEAR(DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY))");else if(window==='month')where.push('MONTH(c.birthday)=MONTH(CURRENT_DATE())');else if(window==='missing')where[0]='c.birthday IS NULL';if(q)where.push('(c.client_name LIKE :q OR c.cell_number LIKE :q OR c.account_number LIKE :q OR c.email LIKE :q)');[rows]=await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.city_town) city_town,MAX(c.birthday) birthday,MAX(c.main_contact_name) main_contact_name,COUNT(*) line_count,COALESCE(MAX(s.full_name),'Unassigned') assigned_name FROM crm_v_master_clients c LEFT JOIN client_assignments a ON a.is_active=1 AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')})) LEFT JOIN staff_users s ON s.id=a.assigned_staff_id WHERE ${where.join(' AND ')} GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY MONTH(MAX(c.birthday)),DAY(MAX(c.birthday)),client_name LIMIT 2000`,params)}
     res.render('reports',{title:'Reports',type,window,q,rows,delegatedBirthday});
   }catch(e){next(e)}
 });
