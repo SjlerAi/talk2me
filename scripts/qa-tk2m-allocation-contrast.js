@@ -8,7 +8,7 @@ const root=path.join(__dirname,'..'),read=f=>fs.readFileSync(path.join(root,f),'
 const template=read('views/tk2m-customer-package-allocation.ejs'),css=read('public/css/tk2m-blue-red-refresh.css');
 const link=/<link rel="stylesheet" href="\/public\/css\/tk2m-blue-red-refresh\.css" data-tk2m-blue-refresh>/;
 assert.match(template,link);
-const user={id:1,role:'owner'},staff=[{id:1,full_name:'Synthetic owner',role:'owner',is_active:1,deleted_at:null},{id:4,full_name:'Synthetic staff',role:'staff',is_active:1,deleted_at:null}];
+const user={id:1,role:'owner'},staff=[{id:1,full_name:'Gerda',role:'owner',is_active:1,deleted_at:null},{id:4,full_name:'Synthetic staff',role:'staff',is_active:1,deleted_at:null}];
 const row=(id,account_id,package_name)=>({id,account_id,account_number:'QA-'+account_id,master_account_number:'QA-'+account_id,master_customer_key:'qa-'+account_id,master_link_state:'linked',client_name:'Synthetic customer '+account_id,customer_type:'individual',lifecycle_status:'client',line_status:'active',package_name,cell_number:'QA-phone-'+id});
 const rows=[row(11,21,'Synthetic basic'),row(12,21,'Synthetic premium'),row(13,22,'Synthetic data')],accounts=[21,22].map(id=>({id,account_number:'QA-'+id,account_number_normalised:'QA-'+id,account_status:'active',assigned_staff_id:1}));
 const data={staff,rows,accounts,assignments:rows.map(r=>({id:100+r.id,client_id:r.id,account_number:r.account_number,assigned_staff_id:1,updated_at:'2026-12-01'})),fixed:[],claims:[],open:[],cohort:{ids:[11,12,13],groupCount:2},externalLinks:[]};
