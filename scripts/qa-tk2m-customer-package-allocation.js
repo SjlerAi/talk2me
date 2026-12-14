@@ -181,3 +181,40 @@ test('single customer transfer preview isolates one customer, includes all their
  const noTarget=await post({target:''});assert.equal(noTarget.status,400);assert.match(await noTarget.text(),/Choose a current staff member/);
  assert.equal(writes,0);
 });
+
+const recon=require('../src/services/tk2m-original-cohort-reconciliation');
+function reconciliationFixture(){
+ const d=fixture();
+ // Cohort accounts 21+22 belong to one verified person, no deliberate split.
+ d.rows=d.rows.filter(r=>r.id!==14);d.assignments=d.assignments.filter(a=>a.client_id!==14);d.cohort.ids=d.rows.map(r=>r.id);
+ d.accounts=d.accounts.filter(a=>a.id!==23);
+ d.accounts.forEach(a=>a.assignment_confirmed_at='2026-12-12T10:00:00Z');
+ d.assignments.forEach(a=>a.updated_at='2026-12-12T10:00:00Z');
+ d.histories=Object.fromEntries(d.rows.map(r=>[r.id,{auditId:1000+r.id,at:'2026-12-12T10:00:01Z',accounts:[r.account_id]}]));
+ d.decisions=[];d.outside=[row(99,99,'Not exposed',{client_name:'Outside customer'})];d.externalLinks=d.outside.map(r=>({id:r.id,account_id:r.account_id,account_number:r.account_number,master_account_number:r.master_account_number}));
+ d.accounts.push(account(99,5));d.assignments.push({id:999,client_id:99,account_number:'QA-99',assigned_staff_id:5,updated_at:'2026-12-01'});
+ return d;
+}
+test('reconciliation only proposes unchanged original portfolios to a single verified existing consultant',()=>{
+ const d=reconciliationFixture(),p=recon.plan(d,owner);
+ assert.equal(p.eligibleGroups,1);assert.equal(p.eligibleLines,3);assert.deepEqual(p.plans[0].ids,[11]);assert.equal(p.plans[0].target,5);
+ assert.deepEqual(p.plans[0].accounts.flatMap(a=>a.selectedIds),[11,12,13]);
+ assert.equal(p.buckets.unmatched.lines,1);
+ assert.throws(()=>recon.plan(d,{id:4,role:'staff'}),/authorised owners/);
+ const {plans,fingerprint,...report}=p;
+ assert.doesNotMatch(JSON.stringify(report),/Outside customer|QA-phone|900101/);
+});
+test('reconciliation holds surname/master-only, competing staff, shared accounts, prior decisions and open work',()=>{
+ for(const change of [
+  d=>{d.outside[0].id_number=different;d.outside[0].master_customer_key='qa-21';},
+  d=>{d.outside[0].id_number=null;d.outside[0].master_customer_key='qa-21';},
+  d=>{const r=row(98,98,'Other');d.outside.push(r);d.externalLinks.push(r);d.accounts.push(account(98,4));d.assignments.push({id:998,client_id:98,account_number:'QA-98',assigned_staff_id:4});},
+  d=>{Object.assign(d.outside[0],{account_id:21,account_number:'QA-21',master_account_number:'QA-21'});Object.assign(d.externalLinks[0],{account_id:21,account_number:'QA-21',master_account_number:'QA-21'});},
+  d=>d.assignments[0].updated_at='2026-12-14T10:00:00Z',
+  d=>d.decisions.push({id:9999,entity_id:21,action_type:'account_reassigned'}),
+  d=>d.open.push({id:3,client_id:11}),
+  d=>d.accounts.find(a=>a.id===99).assigned_staff_id=4,
+  d=>d.rows[0].id_number=null
+ ]){const d=reconciliationFixture();change(d);const p=recon.plan(d,owner);assert.equal(p.plans.some(x=>x.ids.includes(11)),false);}
+ const d=reconciliationFixture(),a=recon.plan(d,owner);d.assignments.find(x=>x.client_id===99).updated_at='2026-12-14';assert.notEqual(recon.plan(d,owner).fingerprint,a.fingerprint);
+});

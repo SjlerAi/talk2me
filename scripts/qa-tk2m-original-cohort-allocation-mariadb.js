@@ -70,6 +70,28 @@ async function run(){
   await db.query("UPDATE clients SET package_name='Synthetic changed' WHERE id=3");
   await assert.rejects(()=>confirm(stale),/changed after review/);
   const [[unchanged]]=await db.query('SELECT assigned_staff_id FROM client_assignments WHERE client_id=3');assert.equal(Number(unchanged.assigned_staff_id),1);
+  // Actual one-off reconciliation, using the exact same 712-line historic
+  // fixture and a separate verified external consultant account.
+  const recon=require('../src/services/tk2m-original-cohort-reconciliation');
+  const personal=Array.from({length:10},(_,i)=>'900101000008'+i).find(svc.identity);
+  await db.query('UPDATE clients SET id_number=? WHERE id IN (5,6,900)',[personal]);
+  await db.query("UPDATE client_assignments SET updated_at='2026-12-12 10:00:00' WHERE client_id IN (5,6)");
+  const beforeRecon=(await db.query('SELECT * FROM clients ORDER BY id'))[0];
+  const outsideBefore=(await db.query('SELECT * FROM client_assignments WHERE client_id=900'))[0];
+  const proposal=await recon.snapshot(db,d=>recon.plan(d,owner));
+  assert.equal(proposal.eligibleLines,2);assert.equal(proposal.batchGroups,1);assert.equal(proposal.plans[0].target,5);
+  const pending={actor:1,fingerprint:proposal.fingerprint,expires:Date.parse('2026-12-17T12:00:00Z')},applyAt=Date.parse('2026-12-14T13:00:00Z');
+  await db.query('UPDATE customer_accounts SET assigned_staff_id=4 WHERE id=900');
+  await assert.rejects(()=>recon.apply(db,owner,pending,applyAt),/changed after review/);
+  await db.query('UPDATE customer_accounts SET assigned_staff_id=5 WHERE id=900');
+  const result=await recon.apply(db,owner,pending,applyAt);assert.equal(result.lines,2);
+  const [newAssignments]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (5,6,900) ORDER BY client_id');
+  assert.deepEqual(scope.mapping(newAssignments),[[5,5],[6,5],[900,5]]);
+  assert.deepEqual((await db.query('SELECT * FROM client_assignments WHERE client_id=900'))[0],outsideBefore);
+  assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],beforeRecon);
+  await assert.rejects(()=>recon.apply(db,owner,pending,applyAt),/changed after review/);
+  const remaining=await recon.snapshot(db,d=>recon.plan(d,owner));assert.equal(remaining.eligibleLines,0);
+  console.log('TK2M_ORIGINAL_COHORT_RECONCILIATION_PASS exact_identity=true outsider_untouched=true stale_rollback=true replay_denied=true');
   await db.query("UPDATE clients SET account_id=2,account_number='QA-2',master_account_number='QA-2' WHERE id=900");
   await assert.rejects(()=>preview({mode:'whole',source:1,target:4,ids:[3]}),/unresolved ownership/);
   console.log('TK2M_ORIGINAL_712_COHORT_MARIADB_PASS partial_line_scope=true reunification=true outsider_denied=true stale_rollback=true preserved=true');
