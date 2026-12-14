@@ -1,0 +1,24 @@
+'use strict';
+(() => {
+ const form=document.getElementById('allocation-transfer');
+ if(!form)return;
+ const notice=document.getElementById('allocation-selection-notice'),count=document.getElementById('allocation-selection-count');
+ const checked=name=>form.querySelectorAll('input[name="'+name+'"]:checked:not(:disabled)').length;
+ function update(){count.textContent=checked('group')+' customer group(s) selected · '+checked('line')+' individual line(s) selected. Choose the corresponding review button.';}
+ function inform(message){notice.textContent=message;notice.hidden=false;notice.focus();notice.scrollIntoView({block:'center'});}
+ form.addEventListener('change',e=>{
+  if(e.target.matches('input[name="group"],input[name="line"]')){update();notice.hidden=true;}
+ });
+ form.addEventListener('submit',e=>{
+  const mode=e.submitter?.value;
+  if(mode==='whole'&&checked('group')===0){
+   e.preventDefault();inform('Tick at least one entire customer portfolio below, then choose Review entire customer transfer. Nothing was transferred.');
+  }else if(mode==='lines'&&checked('line')===0){
+   e.preventDefault();inform('Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead. Nothing was transferred.');
+  }else if(mode!=='whole'&&mode!=='lines'){
+   e.preventDefault();inform('Choose whether to review entire customers or individual lines. Nothing was transferred.');
+  }
+ });
+ update();
+ if(!notice.hidden){notice.focus();notice.scrollIntoView({block:'center'});}
+})();

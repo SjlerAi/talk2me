@@ -60,6 +60,29 @@ async function main(){
      await measure(page,width,scheme,'review/'+mode);
     }
    }
+   await page.setViewportSize({width:390,height:850});
+   await page.setContent(render({...svc.list(data,{source:1,packages:'synthetic premium'}),view:'list',receipt:null}));
+   await page.addScriptTag({content:read('public/js/tk2m-allocation-review-selection.js')});
+   const packageHeader=page.locator('details.package-filter > summary');
+   assert.equal(await packageHeader.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(166, 27, 43)');
+   assert.equal(await packageHeader.locator('strong').evaluate(n=>getComputedStyle(n).color),'rgb(255, 255, 255)');
+   assert.equal(await page.locator('details.package-filter').evaluate(n=>n.open),true);
+   await page.locator('#target').selectOption('4');
+   const notice=page.locator('#allocation-selection-notice');
+   const lineButton=page.locator('#allocation-transfer button[value="lines"]').first();
+   const groupButton=page.locator('#allocation-transfer button[value="whole"]').first();
+   await lineButton.click();assert.ok(await notice.isVisible());assert.match(await notice.innerText(),/tick at least one line/);
+   await measure(page,390,scheme,'inline selection notice');
+   await page.locator('input[name="group"]:enabled').first().check();
+   await lineButton.click();assert.ok(await notice.isVisible());assert.match(await notice.innerText(),/whole customer/);
+   await page.locator('input[name="group"]:enabled').first().uncheck();
+   await page.locator('.customer details summary').first().click();
+   await page.locator('input[name="line"]:enabled').first().check();
+   assert.match(await page.locator('#allocation-selection-count').innerText(),/1 individual line/);
+   await groupButton.click();assert.match(await notice.innerText(),/Tick at least one entire customer/);
+   // A valid submission is not intercepted; prevent test navigation only here.
+   await page.evaluate(()=>{document.addEventListener('submit',e=>{window.qaReviewAccepted=!e.defaultPrevented;e.preventDefault();});});
+   await lineButton.click();assert.equal(await page.evaluate(()=>window.qaReviewAccepted),true);
    await ctx.close();
   }
  }finally{await browser.close();}
