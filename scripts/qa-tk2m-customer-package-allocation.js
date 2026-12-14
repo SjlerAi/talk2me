@@ -271,7 +271,8 @@ test('operational reconciliation holds competing consultants, stale decisions, i
  const d=operationalFixture();addWork(d,workEvidence(11,1));assert.equal(operational.plan(d,owner).buckets.same.lines,3);
 });
 const consultantAllocation=require('../src/services/tk2m-cohort-consultant-allocation');
-function consultantFixture(){const d=operationalFixture();d.history=[];d.tasks=[];return d;}
+const emptyActivity=()=>({upgrades:[],contacts:[],tasks:[],updates:[],ownership:[]});
+function consultantFixture(){const d=operationalFixture();d.history=[];d.tasks=[];d.activity=emptyActivity();return d;}
 test('owner-held work does not establish a consultant and a unique staff relationship is eligible without a separate approval',()=>{
  const d=consultantFixture();addWork(d,workEvidence(11,1));
  const neutral=consultantAllocation.plan(d,owner);assert.equal(neutral.totals.unmatched,1);assert.equal(neutral.batchLines,0);assert.equal(neutral.totals.conflict,3);
@@ -284,7 +285,7 @@ test('consultant allocation uses prior upgrade dispatch, assigned tasks, linked 
  const histories=consultantFixture();histories.history.push(workEvidence(11,4,{status:'upgraded',task_status:'completed'}));assert.equal(consultantAllocation.plan(histories,owner).batchLines,3);
  const task=consultantFixture();task.tasks.push({id:77,related_client_id:11,assigned_to:4,status:'seen',type:'task'});assert.equal(consultantAllocation.plan(task,owner).batchLines,3);
  const linked=consultantFixture();linked.fixed.push(fixed());assert.equal(consultantAllocation.plan(linked,owner).batchLines,3);
- const ext=reconciliationFixture();ext.history=[];ext.tasks=[];ext.workEvidence=[];assert.equal(consultantAllocation.plan(ext,owner).batchLines,3);
+ const ext=reconciliationFixture();ext.history=[];ext.tasks=[];ext.workEvidence=[];ext.activity=emptyActivity();assert.equal(consultantAllocation.plan(ext,owner).batchLines,3);
  const ownerOnly=consultantFixture();ownerOnly.history.push(workEvidence(11,9,{status:'declined',task_status:'completed'}));assert.equal(consultantAllocation.plan(ownerOnly,owner).batchLines,0);
  assert.throws(()=>consultantAllocation.plan(histories,{id:4,role:'staff'}),/authorised owners/);
  const split=consultantFixture();split.assignments.find(a=>a.client_id===11).assigned_staff_id=4;const report=consultantAllocation.plan(split,owner);assert.equal(report.totals.unverified,1);assert.equal(report.totals.allocated,0);assert.equal(report.batchLines,0);assert.ok(report.rows.some(r=>r.kind==='unverified'));
@@ -331,4 +332,47 @@ test('verified competing consultant evidence is held for an explicit owner choic
  assert.equal(p.decisions.length,2);assert.ok(p.decisions.every(e=>e.plan.conflictDecision));
  const bad=consultantFixture();bad.history.push(workEvidence(11,4,{status:'upgraded',task_status:'completed'}));bad.claims.push(claim(5,{proposed_data_json:'{"claimant_id":4}'}));
  assert.equal(consultantAllocation.plan(bad,owner).decisions.length,0);
+});
+
+test('historical reconciliation covers all five exact customer activity sources and never allocates based on a view or bulk owner',()=>{
+ const at='2026-12-11T10:00:00Z';
+ for(const [key,row] of [
+  ['upgrades',{id:101,client_id:11,staff_id:5,outcome:'follow_up',occurred_at:at}],
+  ['contacts',{id:101,client_id:11,staff_id:5,assigned_staff_id:5,completed_by:5,status:'resolved',created_at:at,completed_at:at,occurred_at:at,has_action:1}],
+  ['tasks',{id:101,client_id:11,staff_id:5,assigned_to:5,occurred_at:at}],
+  ['updates',{id:101,client_id:11,staff_id:5,occurred_at:at,changed_fields:'["package_name"]'}],
+  ['ownership',{id:101,entity_type:'clients',entity_id:11,staff_id:1,action_type:'client_assignment_changed',occurred_at:at,scope:'client',assigned_staff_id:5}]
+ ]){
+  const d=consultantFixture();d.activity[key].push(row);
+  const p=consultantAllocation.plan(d,owner);assert.equal(p.batchLines,3,key);assert.equal(p.batch[0].target,5,key);
+  assert.equal(Object.values(p.historicalCoverage).reduce((n,r)=>n+r.lines,0),1,key);
+ }
+ const d=consultantFixture();d.activity.updates.push({id:1,client_id:11,staff_id:5,occurred_at:at,changed_fields:'["account_authority_status"]'});d.activity.ownership.push({id:2,entity_type:'clients',entity_id:11,action_type:'client_assignment_changed',occurred_at:at,scope:'client',assigned_staff_id:4});d.activity.upgrades.push({id:3,client_id:11,staff_id:1,outcome:'contacted',occurred_at:at});
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+ const wrong=consultantFixture();wrong.activity.upgrades.push({id:11,client_id:999,staff_id:5,outcome:'contacted',occurred_at:at});assert.equal(consultantAllocation.plan(wrong,owner).batchLines,0);
+});
+test('historical reconciliation uses latest meaningful actor, keeps contradictory sources for owner choice and rejects stale evidence',()=>{
+ const d=consultantFixture();d.activity.upgrades.push({id:1,client_id:11,staff_id:4,outcome:'contacted',occurred_at:'2026-12-10'},{id:2,client_id:11,staff_id:5,outcome:'follow_up',occurred_at:'2026-12-11'},{id:3,client_id:11,staff_id:1,outcome:'contacted',occurred_at:'2026-12-13'});
+ const a=consultantAllocation.plan(d,owner);assert.equal(a.batchLines,3);assert.equal(a.batch[0].target,5);
+ d.activity.upgrades[1].occurred_at='2026-12-11T12:00:00Z';assert.notEqual(consultantAllocation.plan(d,owner).fingerprint,a.fingerprint);
+ d.activity.tasks.push({id:10,client_id:13,staff_id:4,assigned_to:4,occurred_at:'2026-12-11'});
+ const conflict=consultantAllocation.plan(d,owner);assert.equal(conflict.batchLines,0);assert.equal(conflict.totals.conflict,3);assert.deepEqual(conflict.rows.find(r=>r.id===11).choices.map(r=>r.id),[4,5]);
+ const old=consultantFixture();old.activity.ownership.push({id:1,entity_type:'clients',entity_id:11,action_type:'client_assignment_changed',occurred_at:'2026-12-10',scope:'client',assigned_staff_id:5},{id:2,entity_type:'clients',entity_id:11,action_type:'client_assignment_changed',occurred_at:'2026-12-11',scope:'client',assigned_staff_id:1});assert.equal(consultantAllocation.plan(old,owner).batchLines,0);
+ const mixed=consultantFixture();mixed.activity.ownership.push({id:10,entity_type:'customer_accounts',entity_id:21,action_type:'account_reassigned',occurred_at:'2026-12-11',target_staff_id:5,client_ids:'[11,999]'});assert.equal(consultantAllocation.plan(mixed,owner).batchLines,0);
+});
+
+test('historical ownership includes verified immediate claims and previously approved claim audit, not idempotent or inconsistent claims',()=>{
+ const when='2026-12-11T12:00:00Z',d=consultantFixture();
+ const direct={id:7,entity_type:'clients',entity_id:11,action_type:'client_claim_applied',staff_id:5,assigned_staff_id:5,client_ids:'[11,12]',account_id:21,occurred_at:when};
+ d.activity.ownership.push(direct);
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,3);
+ d.activity.ownership[0]={...direct,action_type:'client_claim_idempotent'};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+ d.activity.ownership[0]={...direct,client_ids:'[11,999]'};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+ const approved={id:8,entity_type:'data_change_requests',entity_id:9,action_type:'legacy_client_claim_approved',request_type:'claim_client',request_client_id:11,request_record_id:11,requested_by:5,target_staff_id:5,client_ids:'[11,12]',account_id:21,occurred_at:when};
+ d.activity.ownership[0]=approved;
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,3);
+ d.activity.ownership[0]={...approved,target_staff_id:4};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
 });
