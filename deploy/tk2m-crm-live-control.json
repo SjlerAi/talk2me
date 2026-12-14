@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
   "request_id": "tk2m-pr441-consultant-allocation-20261214-01",
   "release_branch": "release/tk2m-pr441-consultant-allocation-20261214",
   "release_sha": "bcb75af22e340670e08a7a7189b0e37d9983b1e7",
-  "expected_previous_sha": "9dd40bbc01123eb8277e9c7fd95768b8302a0957",
+  "expected_previous_sha": "bcb75af22e340670e08a7a7189b0e37d9983b1e7",
   "production_cutover": true,
-  "owner_approved": true
+  "owner_approved": false
 }
