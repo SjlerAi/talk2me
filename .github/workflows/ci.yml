@@ -296,6 +296,8 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node --test scripts/qa-tk2m-temporary-database-resolution.js
+      - name: Verify standalone allocation contrast under both device color preferences
+        run: node scripts/qa-tk2m-allocation-contrast.js
       - name: Verify single OS source-detail and Office Intelligence responsive presentation
         run: node scripts/qa-tk2m-single-os-visual.js
       - name: Prove actual owner to staff CRM upgrade workflow in Chromium
