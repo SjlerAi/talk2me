@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr438-single-customer-transfer-20261214-01",
-  "release_branch": "release/tk2m-pr438-single-customer-transfer-20261214",
-  "release_sha": "b0132b4745816c0e21c6787bd936fba4d0334ed9",
+  "request_id": "tk2m-pr439-existing-consultant-reconciliation-20261214-01",
+  "release_branch": "release/tk2m-pr439-existing-consultant-reconciliation-20261214",
+  "release_sha": "76c6cc4ced16b7b0cd2c2e97591320487bab3dbb",
   "expected_previous_sha": "b0132b4745816c0e21c6787bd936fba4d0334ed9",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
