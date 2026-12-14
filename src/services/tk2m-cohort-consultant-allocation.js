@@ -2,6 +2,7 @@
 // The owner is the temporary holding portfolio, not a consultant.
 // Scope is the immutable audited 712-line original batch. No surname matching.
 const crypto=require('node:crypto'),svc=require('./tk2m-customer-package-allocation'),op=require('./tk2m-cohort-operational-reconciliation'),ownership=require('./customer-ownership-evidence');
+const workHandover=require('./tk2m-cohort-worklist-handover');
 const OWNER=1,CLOSE_AT=op.CLOSE_AT,id=ownership.id,norm=ownership.number,clean=v=>String(v??'').trim(),uniq=xs=>[...new Set(xs.filter(Boolean))],sort=xs=>[...xs].sort((a,b)=>a-b);
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
@@ -32,7 +33,7 @@ function plan(d,actor){
  const marks=new Set((d.markers||[]).map(x=>id(x.entity_id)));
  const totals={allocated:0,ready:0,unmatched:0,conflict:0,handover:0,unverified:0},rows=[],eligible=[],lists=new Map();
  const name=x=>names.get(id(x))||'Unknown/inactive staff';
- function actual(g,l){if(!lists.has(l.staffId))lists.set(l.staffId,{staff:name(l.staffId),lines:[]});lists.get(l.staffId).lines.push({group:g.id,customer:g.name,phone:l.phone,package:l.package,account:l.account});}
+ function actual(g,l){if(!lists.has(l.staffId))lists.set(l.staffId,{staffId:l.staffId,staff:name(l.staffId),lines:[]});lists.get(l.staffId).lines.push({group:g.id,customer:g.name,phone:l.phone,package:l.package,account:l.account});}
  function outsideProof(related,people,aa){
   if(!related.length)return {targets:[],revision:[]};
   if(people.length!==1||aa.some(a=>!a.clients.some(r=>svc.identity(r.id_number)===people[0]))||related.some(r=>!id(r.account_id)||clean(r.customer_type)!=='individual'||(clean(r.id_number)&&svc.identity(r.id_number)!==people[0])))return null;
@@ -65,7 +66,7 @@ function plan(d,actor){
   const rr=aa.flatMap(a=>a.clients),people=uniq(rr.map(r=>svc.identity(r.id_number)));
   if(aa.length>1&&(people.length!==1||aa.some(a=>!a.clients.some(r=>svc.identity(r.id_number)===people[0]))||rr.some(r=>clean(r.id_number)&&svc.identity(r.id_number)!==people[0]))){finish('conflict','Cross-account identity needs verification.');continue;}
   const lineIds=source.map(l=>l.id),openIds=new Set(aa.flatMap(a=>a.work.map(w=>id(w.id)))),work=hit(workIndex,lineIds.map(keyLine)),claims=uniq(aa.flatMap(a=>a.pendingClaims)),fixed=uniq(aa.flatMap(a=>a.fixedAccounts.filter(ownership.activeFixed))),tasks=hit(taskIndex,lineIds.map(keyLine));
-  const open=work.filter(w=>!['upgraded','declined'].includes(w.status));
+  const open=work.filter(w=>!['upgraded','declined'].includes(w.status)),fullOpen=aa.flatMap(a=>a.work);
   if(JSON.stringify(sort(open.map(w=>id(w.id))))!==JSON.stringify(sort([...openIds])))throw fail(503,'Open worklist scope changed.');
   for(const w of work){
    add(['upgraded','declined'].includes(w.status)?'Previous upgrade worklist':'Outstanding upgrade worklist',w.recipient_staff_id,'Worklist #'+id(w.worklist_id)+' · '+w.status);
@@ -85,8 +86,8 @@ function plan(d,actor){
   if(!op.originalUntouched(d,g)){finish('conflict','A later decision or assignment cannot be safely overridden.');continue;}
   // Fixed-service ownership cannot be overwritten; a neutral owner-held
   // fixed service is not a consultant link and needs controlled handover.
-  if(fixed.some(f=>id(f.assigned_staff_id)!==target)||claims.some(r=>id(r.requested_by)!==target)||open.some(w=>id(w.recipient_staff_id)!==target)){
-   finish('handover','Verified consultant found; existing owner-held work or service must be handed over atomically before allocation.');continue;
+  if(fixed.some(f=>id(f.assigned_staff_id)!==target)||claims.some(r=>id(r.requested_by)!==target)||fullOpen.some(w=>id(w.recipient_staff_id)!==target&&!workHandover.safe(w))){
+   finish('handover','Verified consultant found, but an unverified worklist or a linked service/claim requires a management decision. No service or unrelated work will be changed.');continue;
   }
   if(aa.some(a=>a.evidence.owners.some(o=>o.id!==OWNER&&o.id!==target))){finish('conflict','Canonical or linked-service ownership differs.');continue;}
   const revision=hash([id(actor.id),g.revision,target,work,tasks,claims,fixed,outside.revision,rr.map(r=>d.histories[id(r.id)])]);
@@ -109,8 +110,9 @@ async function apply(db,actor,pending,now=Date.now()){
   await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();await c.query('SELECT id FROM staff_users ORDER BY id FOR UPDATE');
   const p=plan(await load(c),actor);
   if(!p.batchLines||p.fingerprint!==pending.fingerprint)throw fail(409,'Consultant evidence changed after review. Nothing was transferred.');
-  for(const entry of p.batch){await svc.persistPlan(c,actor,entry.plan,{kind:'owner-authorised-consultant-relationship',review:entry.revision});await op.closeClaims(c,actor,entry);}
-  await c.commit();return {groups:p.batch.length,lines:p.batchLines,recipients:p.recipients};
+  for(const entry of p.batch){await svc.persistPlan(c,actor,entry.plan,{kind:'owner-authorised-consultant-relationship',review:entry.revision},{deferHandover:true});await op.closeClaims(c,actor,entry);}
+  const handedOver=await workHandover.move(c,actor,p.batch.map(e=>e.plan));
+  await c.commit();return {groups:p.batch.length,lines:p.batchLines,recipients:p.recipients,handedOver};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
 module.exports={CLOSE_AT,load,snapshot,plan,apply};

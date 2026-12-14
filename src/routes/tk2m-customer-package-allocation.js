@@ -84,7 +84,9 @@ function createRouter({db,requireAuth,now=Date.now}){
    if(p.batchLines&&open)req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,expires:now()+600000};
    const receipt=req.session.packageConsultantReceipt||null;delete req.session.packageConsultantReceipt;
    const {batch,fingerprint,...report}=p;
-   show(res,{view:'consultant-results',csrf:req.session.packageAllocationCsrf,key,report,receipt,open});
+   const registerOnly=req.query.view==='register';const staffFilter=typeof req.query.staff==='string'&&/^\d+$/.test(req.query.staff)?Number(req.query.staff):null;
+   if(registerOnly&&staffFilter)report.allocated=report.allocated.filter(r=>r.staffId===staffFilter);
+   show(res,{view:'consultant-results',csrf:req.session.packageAllocationCsrf,key,report,receipt,open,registerOnly});
   }catch(e){handle(res,e,next);}
  });
  router.post(PATH+'/results/confirm',async(req,res,next)=>{
