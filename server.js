@@ -422,6 +422,12 @@ if (CRM_LIVE_MODE) {
   app.use('/', temporaryJohnnyReassignment.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
 }
 
+// Standalone owner-only customer package allocation; no normal CRM navigation.
+if (CRM_LIVE_MODE) {
+  const packageAllocation = require('./src/routes/tk2m-customer-package-allocation');
+  app.use('/', packageAllocation.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
+}
+
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');
 app.use('/', clientAssignmentCentre);
 if (BASE_PATH) app.use(BASE_PATH, clientAssignmentCentre);

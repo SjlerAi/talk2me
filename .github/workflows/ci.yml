@@ -72,6 +72,8 @@ jobs:
         run: node --check src/services/office-intelligence.js && node --check src/services/office-intelligence-agent.js && node --check src/services/agent-deadline-scheduler.js && node --check src/routes/office-intelligence.js && node -e "const fs=require('fs'),ejs=require('ejs');['views/office-intelligence.ejs','views/agent-login.ejs','views/agent.ejs'].forEach(file=>ejs.compile(fs.readFileSync(file,'utf8')));"
       - name: Validate customer communication import files
         run: node --check src/services/imported-email.js && node --check src/routes/contact-list-builder.js
+      - name: Verify standalone customer package allocation grouping and protected selection
+        run: node --test scripts/qa-tk2m-customer-package-allocation.js
       - name: Verify temporary database resolution owner boundary and queue
         run: node --test scripts/qa-tk2m-temporary-database-resolution.js scripts/qa-tk2m-archive-provenance.js
       - name: Verify TK2M inline review and multi-line contract preservation
