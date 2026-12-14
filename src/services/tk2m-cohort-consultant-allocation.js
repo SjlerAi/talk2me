@@ -52,9 +52,20 @@ function plan(d,actor){
  }
  for(const g of inv.groups){
   const source=g.lines.filter(l=>l.staffId===OWNER),n=source.length,aa=[...g.byAccount.values()];
-  for(const l of g.lines.filter(l=>l.staffId!==OWNER)){if(l.direct&&consultants.has(l.staffId)){totals.allocated++;actual(g,l);}else totals.unverified++;}
+  const disputed=[];
+  for(const l of g.lines.filter(l=>l.staffId!==OWNER)){
+   const a=g.byAccount.get(l.accountId);
+   const verified=l.direct&&consultants.has(l.staffId)&&a?.evidence.verified&&!g.reasons.length&&!a.issues.some(x=>!['Linked fixed service requires review','Pending ownership request','Open upgrade worklist'].includes(x));
+   if(verified){totals.allocated++;actual(g,l);}
+   else{totals.unverified++;disputed.push({kind:'Recorded owner',staff:name(l.staffId),reference:'Line ending '+clean(l.phone).slice(-4),administrative:owners.has(l.staffId)});}
+  }
+  if(disputed.length)rows.push({id:g.id,name:g.name,lines:disputed.length,evidence:disputed,target:null,targetName:null,choices:[],kind:'unverified',reason:'Current non-holding assignment requires verification. It has not been changed.'});
   if(!n)continue;
   const evidence=[],targets=new Set(),problems=[];
+  for(const a of aa){
+   evidence.push({kind:'Canonical account',staff:name(a.canonicalOwner),reference:'Account '+(a.account?.account_number||'unverified'),administrative:owners.has(a.canonicalOwner)});
+   for(const l of a.clients)for(const x of a.assignments.filter(x=>id(x.client_id)===id(l.id)))evidence.push({kind:'Direct line assignment',staff:name(x.assigned_staff_id),reference:'Line ending '+clean(l.cell_number).slice(-4),administrative:owners.has(id(x.assigned_staff_id))});
+  }
   function add(kind,target,reference){const t=id(target);evidence.push({kind,staff:name(t),reference,administrative:owners.has(t)});if(consultants.has(t))targets.add(t);else if(!owners.has(t))problems.push(kind+' has no verified active consultant');}
   const report={id:g.id,name:g.name,lines:n,evidence,target:null,targetName:null,choices:[]};
   const finish=(kind,reason)=>{totals[kind]+=n;rows.push({...report,kind,reason});};
@@ -81,7 +92,10 @@ function plan(d,actor){
   if(!outside)problems.push('Potential other CRM portfolio cannot be verified');
   else for(const t of outside.targets)add('Existing verified CRM portfolio',t,'Exact personal identity and canonical ownership');
   if(problems.length){for(const reason of uniq(problems))evidence.push({kind:'Verification',staff:'',reference:reason});finish('conflict','Recorded consultant evidence requires verification.');continue;}
-  if(!targets.size){finish('unmatched','No verified non-owner consultant relationship. Owner-held work is not a consultant allocation.');continue;}
+  if(!targets.size){
+   if(fullOpen.some(w=>!workHandover.safe(w))){finish('conflict','No consultant relationship found, but the owner-held upgrade work requires verification before it can follow an allocation.');continue;}
+   finish('unmatched','No verified non-owner consultant relationship. Owner-held work is not a consultant allocation.');continue;
+  }
   if(!op.originalUntouched(d,g)){finish('conflict','A later decision or assignment cannot be safely overridden.');continue;}
   const makeEntry=(target,kind)=>{
    const revision=hash([id(actor.id),g.revision,target,kind,work,tasks,claims,fixed,outside.revision,rr.map(r=>d.histories[id(r.id)])]);

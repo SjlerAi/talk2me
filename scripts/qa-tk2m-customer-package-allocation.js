@@ -274,7 +274,7 @@ const consultantAllocation=require('../src/services/tk2m-cohort-consultant-alloc
 function consultantFixture(){const d=operationalFixture();d.history=[];d.tasks=[];return d;}
 test('owner-held work does not establish a consultant and a unique staff relationship is eligible without a separate approval',()=>{
  const d=consultantFixture();addWork(d,workEvidence(11,1));
- const neutral=consultantAllocation.plan(d,owner);assert.equal(neutral.totals.unmatched,4);assert.equal(neutral.batchLines,0);assert.equal(neutral.totals.conflict,0);
+ const neutral=consultantAllocation.plan(d,owner);assert.equal(neutral.totals.unmatched,1);assert.equal(neutral.batchLines,0);assert.equal(neutral.totals.conflict,3);
  d.claims.push(claim());const needsHandover=consultantAllocation.plan(d,owner);assert.equal(needsHandover.totals.handover,3);assert.equal(needsHandover.rows.find(x=>x.id===11).target,4);
  d.open=[];d.workEvidence=[];const direct=consultantAllocation.plan(d,owner);assert.equal(direct.batchLines,3);assert.equal(direct.batch[0].target,4);assert.equal(direct.batch[0].claims.length,1);
  d.history.push(workEvidence(12,4,{status:'upgraded',task_status:'completed'}));assert.equal(consultantAllocation.plan(d,owner).batchLines,3);
@@ -287,7 +287,7 @@ test('consultant allocation uses prior upgrade dispatch, assigned tasks, linked 
  const ext=reconciliationFixture();ext.history=[];ext.tasks=[];ext.workEvidence=[];assert.equal(consultantAllocation.plan(ext,owner).batchLines,3);
  const ownerOnly=consultantFixture();ownerOnly.history.push(workEvidence(11,9,{status:'declined',task_status:'completed'}));assert.equal(consultantAllocation.plan(ownerOnly,owner).batchLines,0);
  assert.throws(()=>consultantAllocation.plan(histories,{id:4,role:'staff'}),/authorised owners/);
- const split=consultantFixture();split.assignments.find(a=>a.client_id===11).assigned_staff_id=4;const report=consultantAllocation.plan(split,owner);assert.equal(report.totals.allocated,1);assert.equal(report.allocated[0].staff,'Synthetic staff');assert.equal(report.allocated[0].lines.length,1);assert.equal(report.batchLines,0);
+ const split=consultantFixture();split.assignments.find(a=>a.client_id===11).assigned_staff_id=4;const report=consultantAllocation.plan(split,owner);assert.equal(report.totals.unverified,1);assert.equal(report.totals.allocated,0);assert.equal(report.batchLines,0);assert.ok(report.rows.some(r=>r.kind==='unverified'));
 });
 
 const handover=require('../src/services/tk2m-cohort-worklist-handover');
