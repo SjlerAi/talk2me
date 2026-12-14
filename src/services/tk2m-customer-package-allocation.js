@@ -8,7 +8,7 @@ const lineScope=require('./tk2m-cohort-line-scope');
 const id=ownership.id, norm=ownership.number;
 const clean=v=>String(v??'').trim();
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
-const active=u=>u&&Number(u.is_active)===1&&u.deleted_at==null&&['owner','manager','staff'].includes(u.role);
+const active=u=>u&&Number(u.is_active)===1&&u.deleted_at==null&&['owner','manager','staff'].includes(u.role)&&!['chatgpt crm test','test'].includes(clean(u.full_name).toLowerCase())&&!['chatgpt_crm_test','test'].includes(clean(u.username).toLowerCase())&&u.login_ready!==0;
 const ownerNames=new Map([[1,'gerda'],[9,'stephan le roux']]);
 const PAGE_SIZE=25,MAX_LINES=200,MAX_GROUPS=40;
 // Historical batch verified in the 12 December development journal. Counts are
@@ -65,7 +65,7 @@ async function bounded(conn,sql,limit,params=[]){
  return rows;
 }
 async function load(conn){
- const staff=await bounded(conn,'SELECT id,full_name,role,is_active,deleted_at FROM staff_users ORDER BY id',500);
+ const staff=await bounded(conn,'SELECT id,full_name,username,role,is_active,deleted_at,(password_hash IS NOT NULL) login_ready FROM staff_users ORDER BY id',500);
  const audit=await bounded(conn,"SELECT id,staff_id,action_type,entity_type,entity_id,before_json,after_json FROM audit_log WHERE action_type=? AND entity_type='clients' AND created_at>='2026-12-12 00:00:00' AND created_at<'2026-12-13 00:00:00' ORDER BY id",2000,[ORIGINAL_ACTION]);
  const cohort=parseCohort(audit);
  const rows=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id IN (?) ORDER BY c.id",10000,[cohort.ids]);

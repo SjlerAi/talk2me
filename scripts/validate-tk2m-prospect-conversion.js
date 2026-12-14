@@ -62,7 +62,7 @@ async function canonicalWalkInTests(){
     assert.ok(i>=0&&j>i,'Actual route must exist');
     let callback,guard;
     const router={[kind]:(url,...args)=>{callback=args.at(-1);}};
-    vm.runInNewContext(src.slice(i,j),{router,requireAuth:()=>{},requireRole:(...roles)=>{guard=roles;return()=>{};},staffDelegation:{guard:()=>()=>{}},requireOwnerRole:()=>{},db,Date});
+    vm.runInNewContext(src.slice(i,j),{router,requireAuth:()=>{},requireRole:(...roles)=>{guard=roles;return()=>{};},staffDelegation:{guard:()=>()=>{}},requireOwnerRole:()=>{},db,Date,cohortLineScope:require('../src/services/tk2m-cohort-line-scope')});
     assert.equal(typeof callback,'function');
     return {callback,guard};
   }

@@ -229,6 +229,9 @@ if (CRM_LIVE_MODE) {
   app.all('/api/owner/release-receipt',createHandler({db,worker:workerReleaseIdentity,businessDate}));
 }
 
+// A deliberately distributed original-cohort account uses exact line access.
+if (CRM_LIVE_MODE) app.use(require('./src/services/tk2m-cohort-line-scope').routeGuard(db));
+
 // Audited bookmarks and top-level customer links enter the one live OS.
 if (CRM_LIVE_MODE) app.use(require('./src/middleware/tk2m-os-entry').tk2mOsEntry);
 

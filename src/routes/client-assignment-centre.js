@@ -147,7 +147,7 @@ async function loadAccountGroups({includeRevision=false}={}) {
     const input={clients:rows,accounts:relatedAccounts,assignments:matches(assignments,keys),fixedAccounts:relatedFixed,accountNumber,pendingClaims};
     const evidence=ownership.inspect(input),pending=pendingClaims[0]||null;
     const marker=cohortLineScope.scopedMarker(lineMarkers,evidence.account?.id);
-    const intentionalSplit=Boolean(evidence.disputed&&evidence.verified&&!evidence.issues.length&&marker&&cohortLineScope.validMarker(marker,evidence.account,input.assignments));
+    const intentionalSplit=Boolean(evidence.disputed&&evidence.verified&&!evidence.issues.length&&!evidence.fixedCount&&input.assignments.length===rows.length&&rows.every(r=>input.assignments.filter(a=>ownership.id(a.client_id)===ownership.id(r.id)).length===1)&&marker&&cohortLineScope.validMarker(marker,evidence.account,input.assignments));
     relatedFixed.forEach(f=>coveredFixed.add(Number(f.id)));
     const assignment=!evidence.disputed&&evidence.owners.length===1?evidence.owners[0]:null;
     groups.push({

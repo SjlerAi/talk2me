@@ -34,6 +34,28 @@ function validMarker(marker,account,assignments){
  let state;try{state=typeof marker.after_json==='string'?JSON.parse(marker.after_json):marker.after_json;}catch(_){return false;}
  return state?.version===1&&state.cohort===COHORT&&Number(state.account_id)===Number(account?.id)&&Number(state.canonical_owner_id)===Number(account?.assigned_staff_id)&&Array.isArray(state.line_assignments)&&JSON.stringify(state.line_assignments)===JSON.stringify(mapping(assignments));
 }
+async function assertScopedLineAccess(conn,clientId,user){
+ if(['owner','manager','admin'].includes(String(user?.role||'').toLowerCase()))return true;
+ const staffId=Number(user?.id);
+ if(!Number.isSafeInteger(staffId)||staffId<=0)return false;
+ const [[row]]=await conn.execute(`SELECT (${clientScopedSql('c.id')}) scoped,(${directOwnerSql('c.id',':staffId')}) assigned FROM clients c WHERE c.id=:clientId`,{clientId,staffId});
+ return !row||!Number(row.scoped)||Boolean(Number(row.assigned));
+}
+function routeGuard(db){
+ return async(req,res,next)=>{
+  const user=req.session?.user;
+  if(!user||['owner','manager','admin'].includes(String(user.role||'').toLowerCase()))return next();
+  const match=String(req.path||'').match(/^\/(?:customers|clients|backoffice\/clients)\/([1-9]\d*)(?:\/|$)/);
+  if(!match)return next();
+  try{
+   const clientId=Number(match[1]);
+   if(!Number.isSafeInteger(clientId)||!await assertScopedLineAccess(db,clientId,user)){
+    res.set('Cache-Control','private, no-store');return res.status(403).render('error',{title:'Access denied',message:'This individual line is assigned to another staff member.'});
+   }
+   next();
+  }catch(e){next(e);}
+ };
+}
 async function rejectMixedAccountWrite(conn,accounts,assignments){
  // Normal, unmarked account reconciliation is unchanged. An owner-confirmed
  // mixed line portfolio must be changed in its scoped workspace, not flattened
@@ -44,4 +66,4 @@ async function rejectMixedAccountWrite(conn,accounts,assignments){
  const [rows]=await conn.query("SELECT id FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? AND entity_id IN (?) AND JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.cohort'))=? LIMIT 1 FOR UPDATE",[ACTION,ids,COHORT]);
  if(rows.length)throw Object.assign(new Error('This account has intentional line allocations from the original Johnny to Gerda batch. Use the protected allocation workspace to change them.'),{status:409,statusCode:409,expose:true});
 }
-module.exports={ACTION,COHORT,accountScopedSql,clientScopedSql,directOwnerSql,fallbackGuard,exactMatch,scopedMarker,mapping,validMarker,rejectMixedAccountWrite};
+module.exports={ACTION,COHORT,accountScopedSql,clientScopedSql,directOwnerSql,fallbackGuard,exactMatch,scopedMarker,mapping,validMarker,assertScopedLineAccess,routeGuard,rejectMixedAccountWrite};

@@ -1,4 +1,5 @@
 'use strict';
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 const db = require('../config/db');
 const {
@@ -314,6 +315,7 @@ async function reassignClientWork({
       }
 
       const beforeAssignments = await assignmentSnapshot(conn, scope);
+      await cohortLineScope.rejectMixedAccountWrite(conn,scope.account?[scope.account]:[],beforeAssignments);
       const previousStaffIds = [...new Set(beforeAssignments.map(row => Number(row.assigned_staff_id)).filter(Boolean))];
       const accountWasAlreadyTarget = previousStaffIds.length === 1 && previousStaffIds[0] === targetStaffId;
 
