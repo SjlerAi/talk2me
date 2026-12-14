@@ -54,6 +54,8 @@ async function run(){
   assert.deepEqual(gerdaWork.map(r=>Number(r.id)),[2]);
   assert.equal(await scope.assertScopedLineAccess(db,1,staff),true);
   assert.equal(await scope.assertScopedLineAccess(db,2,staff),false);
+  const guardConn=await db.getConnection();
+  try{await guardConn.beginTransaction();await assert.rejects(()=>scope.rejectMixedAccountWrite(guardConn,[{id:1}],lineProof.filter(r=>Number(r.client_id)!==900)),/intentional line allocations/);await guardConn.rollback();}finally{guardConn.release();}
   await assert.rejects(()=>confirm(p),/source staff member|ownership changed|Selection changed/);
   await assert.rejects(()=>preview({mode:'lines',source:5,target:4,ids:[900]}),/Selection changed/);
   const reunite=await preview({mode:'whole',source:1,target:4,ids:[1]});

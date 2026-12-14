@@ -7,6 +7,7 @@ const delegation=require('../middleware/tk2m-staff-delegation');
 const routine=require('../services/tk2m-approval-responsibilities');
 const {decodeProposal,ownershipConflict,requiresOwner}=require('../services/approval-proposal');
 const { resolveCustomerAccountForWrite } = require('../services/customer-account-link');
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const {
   applyProvisionalAccountApproval,
   canAccessGeneralApprovals,
@@ -96,6 +97,10 @@ async function approveLegacyAccountClaim(conn, request, proposed, req) {
   if (!clients.length) throw new Error('No active client lines are linked to this account.');
 
   const normalised = account.account_number_normalised || normaliseAccount(account.account_number);
+  const [currentAssignments]=await conn.query(`SELECT client_id,assigned_staff_id FROM client_assignments
+    WHERE is_active=1 AND (client_id IN (?) OR UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=?)
+    ORDER BY client_id,id FOR UPDATE`,[clients.map(row=>Number(row.id)),normalised]);
+  await cohortLineScope.rejectMixedAccountWrite(conn,[account],currentAssignments);
   await conn.execute(`UPDATE client_assignments SET is_active=0,updated_at=NOW()
     WHERE is_active=1 AND UPPER(REPLACE(TRIM(COALESCE(account_number,'')),' ',''))=:normalised`, { normalised });
 
