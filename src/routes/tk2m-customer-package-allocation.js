@@ -4,6 +4,11 @@ const svc=require('../services/tk2m-customer-package-allocation');
 const PATH='/temporary/customer-package-allocation';
 const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
+const chosenIds=value=>(Array.isArray(value)?value:[value]).filter(v=>typeof v==='string'&&/^[1-9]\d{0,14}$/.test(v)).map(Number);
+function reviewState(body){
+ return {target:chosenIds(body.target)[0]||null,groups:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:chosenIds(body.line).slice(0,svc.MAX_LINES)};
+}
+const guidance=mode=>mode==='whole'?'Tick at least one entire customer portfolio below, then choose Review entire customer transfer.':'Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead.';
 function createRouter({db,requireAuth,now=Date.now}){
  const router=express.Router(),show=(res,data)=>res.render('tk2m-customer-package-allocation',{layout:false,path:PATH,...data});
  const deny=(res,status,message)=>res.status(status).type('text/plain').send(message);
@@ -16,11 +21,11 @@ function createRouter({db,requireAuth,now=Date.now}){
    req.session.packageAllocationCsrf ||= token();next();
   }catch(e){next(e);}
  });
- async function renderList(req,res,next,raw){
+ async function renderList(req,res,next,raw,{notice=null,selection=null,status=200}={}){
   try{
    const data=await svc.snapshot(db,d=>{if(!svc.allowed(req.session.user,d.staff))throw Object.assign(new Error('Access denied.'),{status:403,expose:true});return svc.list(d,raw);});
    const receipt=req.session.packageAllocationReceipt||null;delete req.session.packageAllocationReceipt;
-   show(res,{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data});
+   show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,selectionNotice:notice,selectionState:selection});
   }catch(e){handle(res,e,next);}
  }
  router.get(PATH,(req,res,next)=>renderList(req,res,next,{}));
@@ -28,16 +33,25 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   return renderList(req,res,next,req.body);
  });
+ router.get(PATH+'/review',(req,res)=>res.redirect(303,PATH));
  router.post(PATH+'/review',async(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   delete req.session.packageAllocationPending;
   try{
    const mode=req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:mode==='whole'?req.body.group:req.body.line};
+   if(!['whole','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
+   if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
    const p=await svc.snapshot(db,d=>svc.selection(d,req.session.user,raw));
    const key=token();
    req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,fingerprint:p.fingerprint,expires:now()+600000};
    show(res,{view:'review',csrf:req.session.packageAllocationCsrf,key,plan:p});
-  }catch(e){handle(res,e,next);}
+  }catch(e){
+   if(e.expose&&[400,409].includes(e.status)){
+    const notice=e.message==='Choose a valid, bounded set of customers or lines.'?'Choose a valid selection of up to '+(req.body.mode==='whole'?svc.MAX_GROUPS+' customer groups':svc.MAX_LINES+' individual lines')+' per review. Nothing was transferred.':e.message;
+    return renderList(req,res,next,req.body,{notice,selection:reviewState(req.body),status:e.status});
+   }
+   handle(res,e,next);
+  }
  });
  router.post(PATH+'/confirm',async(req,res,next)=>{
   const p=req.session.packageAllocationPending;
