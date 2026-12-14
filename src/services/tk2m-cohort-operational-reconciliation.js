@@ -139,13 +139,15 @@ const marks=xs=>xs.map(()=>'?').join(',');
 // external claim, or fixed-service record is touched.
 async function closeClaims(c,actor,entry){
  if(!entry.claims.length)return;
- const p=entry.plan,ids=entry.claims.map(r=>id(r.id)),lineIds=p.accounts.flatMap(a=>a.lineIds),comment='Owner approved original Johnny–Gerda cohort allocation to the verified requesting consultant.';
+ const p=entry.plan,ids=entry.claims.map(r=>id(r.id)),lineIds=p.accounts.flatMap(a=>a.lineIds),decision=entry.kind==='decision',comment=decision?'Owner resolved original-cohort competing consultant evidence: '+String(entry.reason||'').slice(0,500):'Owner approved original Johnny–Gerda cohort allocation to the verified requesting consultant.';
+ if(decision&&!String(entry.reason||'').trim())throw fail(400,'A conflict decision reason is required.');
  for(const r of entry.claims){
-  const proposal=decodeProposal(r.proposed_data_json);
-  const result={cohort:'johnny-gerda-2026-12-12',staff_id:p.target,reviewed_by:id(actor.id),client_ids:lineIds,revision:entry.revision};
-  const [changed]=await c.execute("UPDATE data_change_requests SET status='applied',reviewed_by=?,reviewed_at=NOW(),review_comment=?,applied_at=COALESCE(applied_at,NOW()),proposed_data_json=? WHERE id=? AND requested_by=? AND status=?",[id(actor.id),comment,JSON.stringify({...proposal,management_ownership_resolution:result}),id(r.id),p.target,r.status]);
+  const proposal=decodeProposal(r.proposed_data_json),outcome=id(r.requested_by)===p.target?'applied':'rejected';
+  if(outcome==='rejected'&&!decision)throw fail(409,'A competing claim requires an explicit owner decision.');
+  const result={cohort:'johnny-gerda-2026-12-12',staff_id:p.target,reviewed_by:id(actor.id),client_ids:lineIds,revision:entry.revision,outcome};
+  const [changed]=await c.execute("UPDATE data_change_requests SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=?,applied_at=CASE WHEN ?='applied' THEN COALESCE(applied_at,NOW()) ELSE applied_at END,proposed_data_json=? WHERE id=? AND requested_by=? AND status=?",[outcome,id(actor.id),comment,outcome,JSON.stringify({...proposal,management_ownership_resolution:result}),id(r.id),id(r.requested_by),r.status]);
   if(changed.affectedRows!==1)throw fail(409,'Pending request changed. Nothing was transferred.');
-  await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),'cohort_claim_approved','data_change_requests',id(r.id),comment,JSON.stringify({status:r.status,requested_by:id(r.requested_by)}),JSON.stringify({...result,status:'applied'})]);
+  await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),outcome==='applied'?'cohort_claim_approved':'cohort_claim_rejected','data_change_requests',id(r.id),comment,JSON.stringify({status:r.status,requested_by:id(r.requested_by)}),JSON.stringify({...result,status:outcome})]);
  }
  const [tasks]=await c.query("SELECT id,title,message,status FROM staff_tasks WHERE type='notification' AND title IN ('Client ownership conflict','Client claim awaiting approval') AND related_client_id IN ("+marks(lineIds)+") ORDER BY id FOR UPDATE",lineIds);
  const set=new Set(ids);
@@ -158,7 +160,7 @@ async function closeClaims(c,actor,entry){
   await c.query("UPDATE staff_task_workflow SET workflow_state='accepted',completed_by=COALESCE(completed_by,?),completed_at=COALESCE(completed_at,NOW()),acknowledged_by=?,acknowledged_at=NOW() WHERE workflow_state NOT IN ('accepted','cancelled') AND task_id IN ("+marks(open)+")",[id(actor.id),id(actor.id),...open]);
  }
  const [proof]=await c.query("SELECT id,status,reviewed_by FROM data_change_requests WHERE id IN ("+marks(ids)+") ORDER BY id FOR UPDATE",ids);
- if(proof.length!==ids.length||proof.some(r=>r.status!=='applied'||id(r.reviewed_by)!==id(actor.id)))throw fail(409,'Claim verification failed. Nothing was transferred.');
+ if(proof.length!==ids.length||proof.some(r=>r.status!==(id(entry.claims.find(x=>id(x.id)===id(r.id))?.requested_by)===p.target?'applied':'rejected')||id(r.reviewed_by)!==id(actor.id)))throw fail(409,'Claim verification failed. Nothing was transferred.');
 }
 async function apply(db,actor,pending,now=Date.now()){
  if(now>=CLOSE_AT||!pending||id(actor?.id)!==pending.actor||now>=pending.expires||!['auto','approval'].includes(pending.kind))throw fail(409,'Operational review expired. Reopen the page.');
@@ -178,4 +180,4 @@ async function apply(db,actor,pending,now=Date.now()){
   return {groups:entries.length,lines:entries.reduce((n,e)=>n+e.plan.count,0),kind:pending.kind};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
-module.exports={CLOSE_AT,load,snapshot,plan,apply};
+module.exports={CLOSE_AT,load,snapshot,plan,apply,originalUntouched,validClaim,closeClaims};

@@ -5,6 +5,7 @@
 const crypto=require('node:crypto');
 const ownership=require('./customer-ownership-evidence');
 const lineScope=require('./tk2m-cohort-line-scope');
+const workHandover=require('./tk2m-cohort-worklist-handover');
 const id=ownership.id, norm=ownership.number;
 const clean=v=>String(v??'').trim();
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
@@ -76,7 +77,7 @@ async function load(conn){
  const assignments=await bounded(conn,'SELECT id,client_id,account_number,assigned_staff_id,updated_at FROM client_assignments WHERE is_active=1 ORDER BY id',20000);
  const fixed=await bounded(conn,'SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts ORDER BY id',10000);
  const claims=await bounded(conn,"SELECT id,request_type,record_id,client_id,account_number,status,requested_by FROM data_change_requests WHERE request_type IN ('claim_client','claim_account') AND status IN ('pending_manager','pending_owner') ORDER BY id",10000);
- const open=await bounded(conn,"SELECT id,client_id FROM tk2m_upgrade_worklist_items WHERE status NOT IN ('upgraded','declined') ORDER BY id",20000);
+ const open=await bounded(conn,"SELECT i.id,i.client_id,i.worklist_id,i.status,i.revision,i.updated_at,w.created_by,w.recipient_staff_id,w.task_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,t.assigned_to task_recipient,t.type task_type,t.related_client_id task_client_id,t.status task_status,tw.workflow_state FROM tk2m_upgrade_worklist_items i LEFT JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id LEFT JOIN staff_tasks t ON t.id=w.task_id LEFT JOIN staff_task_workflow tw ON tw.task_id=t.id WHERE i.status NOT IN ('upgraded','declined') ORDER BY i.id",20000);
  const markers=await bounded(conn,"SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? ORDER BY id",10000,[lineScope.ACTION]);
  return {staff,rows,accounts,assignments,fixed,claims,open,cohort,externalLinks,markers};
 }
@@ -150,9 +151,10 @@ function inventory(data){
    if(assignments.length!==lineIds.length||clients.some(c=>assignments.filter(a=>id(a.client_id)===id(c.id)&&names.has(id(a.assigned_staff_id))).length!==1))issues.push('Exact active line assignments not verified');
    if(fixedAccounts.some(ownership.activeFixed))issues.push('Linked fixed service requires review');
    if(pendingClaims.length)issues.push('Pending ownership request');
-   if(work.length)issues.push('Open upgrade worklist');
+   const ownerWorkHandover=work.length>0&&work.every(w=>workHandover.safe(w)&&directOwners.get(id(w.client_id))===1);
+   if(work.length&&!ownerWorkHandover)issues.push('Open upgrade worklist');
    if(clients.some(c=>clean(c.lifecycle_status)!=='client'||clean(c.line_status)==='cancelled'))issues.push('Non-client or cancelled service requires review');
-   byAccount.set(accountId,{id:accountId,account,owner,canonicalOwner,directOwners,marker,clients,lineIds,assignments,fixedAccounts,pendingClaims,work,evidence,issues:uniq(issues),revision:digest([ownership.revision(input),marker?.id||null,marker?.after_json||null])});
+   byAccount.set(accountId,{id:accountId,account,owner,canonicalOwner,directOwners,marker,clients,lineIds,assignments,fixedAccounts,pendingClaims,work,ownerWorkHandover,evidence,issues:uniq(issues),revision:digest([ownership.revision(input),marker?.id||null,marker?.after_json||null,work])});
   }
   const display=rr.map(r=>{
    const a=byAccount.get(id(r.account_id)||0);
@@ -220,7 +222,7 @@ function selection(data,actor,raw){
 }
 // Internal writer: the caller must hold a serializable transaction and have
 // just rebuilt and verified the selection and its evidence fingerprint.
-async function persistPlan(c,actor,p,reconciliation=null){
+async function persistPlan(c,actor,p,reconciliation=null,{deferHandover=false}={}){
   for(const a of p.accounts){
    const [changed]=await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(a.selectedIds)+') AND assigned_staff_id=?',[p.target,id(actor.id),...a.selectedIds,p.source]);
    if(Number(changed.affectedRows)!==a.selectedIds.length)throw fail(409,'Assignment update count changed. Nothing was saved.');
@@ -236,6 +238,7 @@ async function persistPlan(c,actor,p,reconciliation=null){
    const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.nextCanonical,line_assignments:a.nextAssignments,client_ids:a.selectedIds,staff_id:p.target,mode:p.mode,split:a.split,batch:p.fingerprint,...(reconciliation?{reconciliation}: {})};
    await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),action,'customer_accounts',a.id,reconciliation?'Owner-authorised original cohort existing consultant reconciliation':a.split?'Owner-confirmed original batch individual line allocation':'Standalone customer package allocation',JSON.stringify(before),JSON.stringify(after)]);
   }
+  if(!deferHandover)await workHandover.move(c,actor,[p]);
 }
 async function apply(db,actor,pending,now=Date.now()){
  if(!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
