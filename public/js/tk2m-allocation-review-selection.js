@@ -3,11 +3,11 @@
  const form=document.getElementById('allocation-transfer');
  if(!form)return;
  const notice=document.getElementById('allocation-selection-notice'),count=document.getElementById('allocation-selection-count');
- const checked=name=>form.querySelectorAll('input[name="'+name+'"]:checked:not(:disabled)').length;
+ const checked=name=>Array.from(form.elements).filter(n=>n.type==='checkbox'&&n.name===name&&n.checked&&!n.disabled).length;
  function update(){count.textContent=checked('group')+' customer group(s) selected · '+checked('line')+' individual line(s) selected. Choose the corresponding review button.';}
  function inform(message){notice.textContent=message;notice.hidden=false;notice.focus();notice.scrollIntoView({block:'center'});}
- form.addEventListener('change',e=>{
-  if(e.target.matches('input[name="group"],input[name="line"]')){update();notice.hidden=true;}
+ document.addEventListener('change',e=>{
+  if(e.target.form===form&&e.target.matches('input[name="group"],input[name="line"]')){update();notice.hidden=true;}
  });
  form.addEventListener('submit',e=>{
   const mode=e.submitter?.value;

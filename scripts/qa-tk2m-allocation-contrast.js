@@ -83,6 +83,29 @@ async function main(){
    // A valid submission is not intercepted; prevent test navigation only here.
    await page.evaluate(()=>{document.addEventListener('submit',e=>{window.qaReviewAccepted=!e.defaultPrevented;e.preventDefault();});});
    await lineButton.click();assert.equal(await page.evaluate(()=>window.qaReviewAccepted),true);
+   // Direct card form is independent from the bulk form, even when bulk
+   // checkboxes and a different bulk recipient have already been selected.
+   await page.setContent(render({...svc.list(data,{source:1}),view:'list',receipt:null}));
+   await page.addScriptTag({content:read('public/js/tk2m-allocation-review-selection.js')});
+   const quick=page.locator('#quick-transfer-11');
+   assert.equal(await quick.count(),1);
+   assert.match(await quick.locator('.quick-heading').innerText(),/2 lines from Gerda/);
+   await page.locator('input[type="checkbox"][name="group"][value="13"]').check();
+   await page.locator('#target').selectOption('4');
+   await quick.locator('select').selectOption('4');
+   await page.evaluate(()=>{document.addEventListener('submit',e=>{window.qaCard={id:e.target.id,data:[...new FormData(e.target,e.submitter).entries()],prevented:e.defaultPrevented};e.preventDefault();});});
+   await quick.locator('button').click();
+   const card=await page.evaluate(()=>window.qaCard);
+   assert.equal(card.id,'quick-transfer-11');assert.equal(card.prevented,false);
+   assert.deepEqual(card.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','11'],['mode','whole'],['quick','1'],['source','1'],['target','4']].sort());
+   assert.match(await page.locator('#allocation-selection-count').innerText(),/1 customer group/);
+   await page.locator('#allocation-transfer button[value="whole"]').first().click();
+   const bulk=await page.evaluate(()=>window.qaCard);
+   assert.equal(bulk.id,'allocation-transfer');assert.equal(bulk.prevented,false);
+   assert.deepEqual(bulk.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','13'],['mode','whole'],['source','1'],['target','4']].sort());
+   await measure(page,390,scheme,'direct single-customer transfer');
+   await page.setContent(render({...svc.list(data,{source:'all'}),view:'list',receipt:null}));
+   assert.equal(await page.locator('.quick-transfer').count(),0);
    await ctx.close();
   }
  }finally{await browser.close();}

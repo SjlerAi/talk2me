@@ -6,7 +6,7 @@ const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const chosenIds=value=>(Array.isArray(value)?value:[value]).filter(v=>typeof v==='string'&&/^[1-9]\d{0,14}$/.test(v)).map(Number);
 function reviewState(body){
- return {target:chosenIds(body.target)[0]||null,groups:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:chosenIds(body.line).slice(0,svc.MAX_LINES)};
+ return {target:chosenIds(body.target)[0]||null,groups:body.quick==='1'?[]:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:body.quick==='1'?[]:chosenIds(body.line).slice(0,svc.MAX_LINES),quickGroup:body.quick==='1'&&chosenIds(body.group).length===1?chosenIds(body.group)[0]:null};
 }
 const guidance=mode=>mode==='whole'?'Tick at least one entire customer portfolio below, then choose Review entire customer transfer.':'Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead.';
 function createRouter({db,requireAuth,now=Date.now}){
@@ -39,6 +39,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   delete req.session.packageAllocationPending;
   try{
    const mode=req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:mode==='whole'?req.body.group:req.body.line};
+   if(req.body.quick==='1'&&(mode!=='whole'||typeof req.body.group!=='string'||chosenIds(req.body.group).length!==1||req.body.line!=null))return renderList(req,res,next,req.body,{notice:'Choose exactly one customer and a consultant for this transfer. Nothing was transferred.',selection:reviewState(req.body),status:400});
    if(!['whole','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
    if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
    const p=await svc.snapshot(db,d=>svc.selection(d,req.session.user,raw));
