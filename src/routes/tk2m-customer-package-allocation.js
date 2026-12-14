@@ -3,6 +3,7 @@ const express=require('express'),crypto=require('node:crypto');
 const svc=require('../services/tk2m-customer-package-allocation');
 const reconcile=require('../services/tk2m-original-cohort-reconciliation');
 const operational=require('../services/tk2m-cohort-operational-reconciliation');
+const consultants=require('../services/tk2m-cohort-consultant-allocation');
 const PATH='/temporary/customer-package-allocation';
 const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
@@ -75,6 +76,23 @@ function createRouter({db,requireAuth,now=Date.now}){
    req.session.packageOperationalReceipt=await operational.apply(db,req.session.user,{...p,kind,group,fingerprint:kind==='auto'?p.fingerprint:p.candidates[group]},now());
    res.redirect(303,PATH+'/operational');
   }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
+ });
+ router.get(PATH+'/results',async(req,res,next)=>{
+  delete req.session.packageConsultantPending;
+  try{
+   const p=await consultants.snapshot(db,d=>consultants.plan(d,req.session.user)),key=token(),open=now()<consultants.CLOSE_AT;
+   if(p.batchLines&&open)req.session.packageConsultantPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,expires:now()+600000};
+   const receipt=req.session.packageConsultantReceipt||null;delete req.session.packageConsultantReceipt;
+   const {batch,fingerprint,...report}=p;
+   show(res,{view:'consultant-results',csrf:req.session.packageAllocationCsrf,key,report,receipt,open});
+  }catch(e){handle(res,e,next);}
+ });
+ router.post(PATH+'/results/confirm',async(req,res,next)=>{
+  const p=req.session.packageConsultantPending;
+  if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=consultants.CLOSE_AT)return deny(res,409,'Invalid or expired allocation review. Reopen the results.');
+  delete req.session.packageConsultantPending;
+  try{req.session.packageConsultantReceipt=await consultants.apply(db,req.session.user,p,now());res.redirect(303,PATH+'/results');}
+  catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
  });
  router.post(PATH+'/filter',(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');

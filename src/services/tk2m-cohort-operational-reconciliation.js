@@ -178,4 +178,4 @@ async function apply(db,actor,pending,now=Date.now()){
   return {groups:entries.length,lines:entries.reduce((n,e)=>n+e.plan.count,0),kind:pending.kind};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
-module.exports={CLOSE_AT,load,snapshot,plan,apply};
+module.exports={CLOSE_AT,load,snapshot,plan,apply,originalUntouched,validClaim,closeClaims};
