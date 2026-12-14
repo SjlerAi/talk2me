@@ -1,4 +1,5 @@
 'use strict';
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 const db = require('../config/db');
 
@@ -260,7 +261,7 @@ async function getMyWorkOverview({userId,month=null}={}){
         EXISTS(SELECT 1 FROM customer_followups f WHERE f.client_id=c.id AND f.status='open' AND f.scheduled_at<NOW()) overdue_followup,
         EXISTS(SELECT 1 FROM customer_callbacks cb WHERE cb.client_id=c.id AND cb.status='scheduled' AND cb.scheduled_at<NOW()) overdue_callback
       FROM clients c JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=:id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'
         AND (
           (c.next_upgrade_date IS NOT NULL AND DATE(c.next_upgrade_date)<CURRENT_DATE() AND EXISTS (SELECT 1 FROM crm_v_master_actionable_upgrades accepted WHERE accepted.id=c.id))
@@ -271,7 +272,7 @@ async function getMyWorkOverview({userId,month=null}={}){
       ORDER BY c.next_upgrade_date IS NULL,c.next_upgrade_date,c.client_name LIMIT 30`,{id}),
     db.execute(`SELECT COUNT(DISTINCT c.id) total
       FROM clients c JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=:id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
       WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'
         AND (
           (c.next_upgrade_date IS NOT NULL AND DATE(c.next_upgrade_date)<CURRENT_DATE() AND EXISTS (SELECT 1 FROM crm_v_master_actionable_upgrades accepted WHERE accepted.id=c.id))
@@ -332,7 +333,7 @@ async function getOfficeScorecard({rangeKey='month'}={}){
           AND LOWER(CONCAT(COALESCE(al.action_type,''),' ',COALESCE(al.description,''))) LIKE '%claim%') clients_claimed,
       (SELECT COUNT(*) FROM staff_tasks t WHERE t.assigned_to=su.id AND t.status IN ${ACTIVE_TASK}) outstanding_tasks,
       (SELECT COUNT(DISTINCT c.id) FROM clients c JOIN client_assignments ca ON ca.is_active=1 AND ca.assigned_staff_id=su.id
-        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number))
+        AND (ca.client_id=c.id OR (COALESCE(ca.account_number,'')<>'' AND ca.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('ca')}))
         WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'
           AND c.next_upgrade_date IS NOT NULL AND DATE(c.next_upgrade_date)<CURRENT_DATE()) overdue_upgrades
     FROM staff_users su

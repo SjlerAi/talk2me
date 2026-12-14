@@ -27,6 +27,7 @@ const sandbox = {
   module:{exports:{}},
   require(name) {
     if(name==='../config/db') return {execute:async(sql)=>sql.includes('FROM crm_v_master_clients c')?[[]]:[samples]};
+    if(name==='./tk2m-cohort-line-scope')return require('../src/services/tk2m-cohort-line-scope');
     throw new Error('Unexpected dependency '+name);
   }
 };

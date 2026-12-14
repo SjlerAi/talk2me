@@ -13,7 +13,8 @@ const full=templates.filter(name=>/<!doctype/i.test(fs.readFileSync(path.join(ro
 assert.ok(full.includes('account-intelligence-customer-report.ejs'),'Customer Account Intelligence report must remain a full-document template');
 assert.ok(full.includes('temporary-johnny-reassignment.ejs'),'Temporary owner tool must remain a standalone full-document template');
 assert.ok(full.includes('temporary-database-resolution.ejs'),'Temporary database resolution must remain an audited standalone document');
-assert.equal(full.length,17,'unexpected top-level view count: review new full-document screens');
+assert.ok(full.includes('tk2m-customer-package-allocation.ejs'),'Original-batch owner allocation must be an audited standalone document');
+assert.equal(full.length,18,'unexpected top-level view count: review new full-document screens');
 for(const name of full){
   const src=fs.readFileSync(path.join(root,'views',name),'utf8');
   assert.match(src,/data-tk2m-blue-refresh/,'missing shared theme in '+name);

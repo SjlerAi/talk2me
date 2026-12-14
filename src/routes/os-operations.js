@@ -1,3 +1,4 @@
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const express = require('express');
 const crypto = require('crypto');
 const db = require('../config/db');
@@ -89,7 +90,7 @@ router.post('/customers/:id/request-provisional-mobile-line', requireAuth, async
     const [[duplicate]] = await db.execute(`SELECT c.id,c.client_name,c.cell_number,c.account_number,c.email,c.line_status,
       COALESCE(s.full_name,'Unassigned') assigned_staff_name
       FROM clients c
-      LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number)) ORDER BY (a2.client_id=c.id) DESC LIMIT 1)
+      LEFT JOIN client_assignments a ON a.id=(SELECT a2.id FROM client_assignments a2 WHERE a2.is_active=1 AND (a2.client_id=c.id OR (a2.account_number<>'' AND a2.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a2')})) ORDER BY (a2.client_id=c.id) DESC LIMIT 1)
       LEFT JOIN staff_users s ON s.id=a.assigned_staff_id
       WHERE c.cell_number_normalised=:phone LIMIT 1`, { phone });
     if (!duplicate) return next();

@@ -61,6 +61,7 @@ const sandbox={
  module:{exports:{}},
  require(name){
   if(name==='../config/db')return db;
+    if(name==='./tk2m-cohort-line-scope')return require('../src/services/tk2m-cohort-line-scope');
   throw Error('Unexpected module dependency: '+name);
  }
 };

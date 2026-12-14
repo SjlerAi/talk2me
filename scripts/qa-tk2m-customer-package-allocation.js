@@ -1,0 +1,117 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),express=require('express'),ejs=require('ejs');
+const svc=require('../src/services/tk2m-customer-package-allocation');
+const {PATH,createRouter}=require('../src/routes/tk2m-customer-package-allocation');
+const owner={id:1,role:'owner'},staff=[{id:1,full_name:'Gerda',role:'owner',is_active:1,deleted_at:null},{id:4,full_name:'Synthetic staff',role:'staff',is_active:1,deleted_at:null},{id:5,full_name:'Second staff',role:'staff',is_active:1,deleted_at:null},{id:9,full_name:'Stephan Le Roux',role:'owner',is_active:1,deleted_at:null}];
+const makeId=prefix=>{for(let i=0;i<10;i++){const s=prefix+i;if(svc.identity(s))return s;}throw Error('bad synthetic prefix');};
+const personal=makeId('900101000008'),different=makeId('900102000008');
+const row=(id,a,package_name,extra={})=>({id,account_id:a,account_number:'QA-'+a,master_account_number:'QA-'+a,master_customer_key:'qa-'+a,master_link_state:'linked',client_name:'Synthetic A',id_number:personal,customer_type:'individual',lifecycle_status:'client',line_status:'active',package_name,cell_number:'QA-phone-'+id,...extra});
+const account=(id,assigned_staff_id=1)=>({id,account_number:'QA-'+id,account_number_normalised:'QA-'+id,account_status:'active',assigned_staff_id});
+function fixture(){
+ const rows=[row(11,21,'Basic'),row(12,21,'Premium'),row(13,22,'Other'),row(14,23,'Premium'),row(15,24,'Basic',{id_number:different,client_name:'Synthetic A'})];
+ const accounts=[account(21),account(22),account(23,5),account(24)];
+ const assignments=rows.map((r,i)=>({id:100+i,client_id:r.id,account_number:r.account_number,assigned_staff_id:r.id===14?5:1,updated_at:'2026-12-01'}));
+ return {staff,rows,accounts,assignments,fixed:[],claims:[],open:[],cohort:{ids:rows.map(r=>r.id),groupCount:accounts.length},externalLinks:[]};
+}
+test('verified identity groups all accounts and packages, never joins matching surname alone',()=>{
+ const d=fixture(),v=svc.inventory(d);assert.equal(v.groups.length,2);
+ const g=v.groups.find(g=>g.id===11);assert.deepEqual(g.lines.map(l=>l.id),[11,12,13,14]);assert.equal(g.packages.length,3);
+ assert.deepEqual(v.packages.map(p=>[p.label,p.count]),[['Basic',2],['Other',1],['Premium',2]]);
+ const r=svc.list(d,{source:'1',packages:'Premium'});assert.equal(r.customerCount,1);assert.equal(r.groups[0].lines.length,4);
+ assert.doesNotMatch(JSON.stringify(r),new RegExp(personal));
+ assert.equal(svc.list(d,{source:'all',q:different}).customerCount,1);
+});
+test('whole transfer ignores package filters and retains different staff portfolio',()=>{
+ const p=svc.selection(fixture(),owner,{mode:'whole',source:1,target:4,ids:[11],packages:'Premium'});
+ assert.equal(p.count,3);assert.deepEqual(p.groups[0].lines.map(x=>x.id),[11,12,13]);assert.equal(p.groups[0].otherLines,1);
+ assert.deepEqual(p.accounts.map(a=>a.id),[21,22]);assert.equal(p.fingerprint.length,64);
+});
+test('individual selection preserves unticked lines on a verified original account',()=>{
+ const d=fixture();const raw={mode:'lines',source:1,target:4};
+ assert.equal(svc.selection(d,owner,{...raw,ids:[13]}).count,1);
+ assert.equal(svc.selection(d,owner,{...raw,ids:[11,12]}).count,2);
+ const p=svc.selection(d,owner,{...raw,ids:[11]});assert.equal(p.count,1);assert.equal(p.accounts[0].split,true);assert.deepEqual(p.accounts[0].nextAssignments,[[11,4],[12,1]]);assert.equal(p.accounts[0].nextCanonical,1);
+ assert.throws(()=>svc.selection(d,owner,{...raw,ids:[14]}),/source staff member/);
+ assert.throws(()=>svc.selection(d,{id:4,role:'staff'},{...raw,ids:[13]}),/restricted/);
+ assert.throws(()=>svc.selection(d,owner,{...raw,ids:[13,13]}),/bounded/);
+});
+test('conflict, fixed service, pending claim, open worklist and stale membership reject',()=>{
+ const raw={mode:'whole',source:1,target:4,ids:[11]};
+ for(const change of [
+ d=>d.rows[0].master_link_state='needs_conflict_review',
+ d=>d.rows[0].id_number=different,
+ d=>d.fixed.push({id:1,account_id:21,account_status:'active',assigned_staff_id:1}),
+ d=>d.claims.push({id:1,client_id:11,request_type:'claim_client',status:'pending_owner'}),
+ d=>d.open.push({id:1,client_id:11}),
+ d=>d.assignments[0].assigned_staff_id=5
+ ]){const d=fixture();change(d);assert.throws(()=>svc.selection(d,owner,raw));}
+ const d=fixture(),first=svc.selection(d,owner,raw);d.rows[1].package_name='New plan';assert.notEqual(svc.selection(d,owner,raw).fingerprint,first.fingerprint);
+});
+test('real EJS compiles and renders escaped customer data, full portfolio, both modes and missing package',()=>{
+ const d=fixture();d.rows[0].client_name='<script>bad</script>';d.rows[4].package_name='';
+ const template=fs.readFileSync(path.join(__dirname,'../views/tk2m-customer-package-allocation.ejs'),'utf8');
+ const model=svc.list(d,{source:1,sort:'lines'});
+ const h=ejs.render(template,{...model,view:'list',path:PATH,csrf:'a'.repeat(64),receipt:null});
+ assert.match(h,/Review entire customer transfer/);assert.match(h,/Review selected lines/);assert.match(h,/Package not recorded/);assert.match(h,/&lt;script&gt;bad/);assert.doesNotMatch(h,/<script>bad/);
+ const r=ejs.render(template,{view:'review',path:PATH,csrf:'a'.repeat(64),key:'b'.repeat(64),plan:svc.selection(d,owner,{mode:'whole',source:1,target:4,ids:[11]})});
+ assert.match(r,/Confirm transfer of 3 lines/);assert.match(r,/1 other line\(s\) not included/);
+});
+test('owner boundary denies unauthorized users and invalid confirmation before database write',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
+ const session={user:owner};app.use((req,res,next)=>{req.session=req.get('x-role')==='staff'?{user:{id:4,role:'staff'}}:session;next();});
+ let snapshots=0;const db={query:async()=>[staff],getConnection:async()=>{snapshots++;throw Error('unexpected snapshot');}};
+ app.use(createRouter({db,requireAuth:(req,res,next)=>req.get('x-role')?next():res.sendStatus(401)}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+ const url='http://127.0.0.1:'+server.address().port+PATH;
+ assert.equal((await fetch(url)).status,401);
+ assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
+ assert.equal((await fetch(url+'/confirm',{method:'POST',headers:{'x-role':'owner','content-type':'application/x-www-form-urlencoded'},body:'csrf=bad&key=bad'})).status,409);
+ assert.equal(snapshots,0);
+});
+
+test('original cohort is recovered only from the exact historical source and target audit evidence',()=>{
+ const ev=(entity_id,client_ids,account_ids=[21])=>({id:entity_id+1000,staff_id:9,action_type:'temporary_johnny_individual_reassigned',entity_type:'clients',entity_id,before_json:JSON.stringify({source_staff_id:4,client_ids,account_ids}),after_json:JSON.stringify({target_staff_id:1,client_ids,account_ids})});
+ const a=ev(11,[11,12]),b=ev(13,[13],[22]),opt={expectedLines:3,expectedGroups:2};
+ assert.deepEqual(svc.parseCohort([a,b],opt),{ids:[11,12,13],groupCount:2});
+ assert.deepEqual(svc.parseCohort([a,ev(13,[13],[])],opt),{ids:[11,12,13],groupCount:2}); // Original audit may record no canonical account; later ownership checks still refuse transfer.
+ assert.throws(()=>svc.parseCohort([a,b]),/could not be verified exactly/);
+ for(const change of [
+ v=>v.after_json=JSON.stringify({target_staff_id:5,client_ids:[13],account_ids:[22]}),
+ v=>v.before_json=JSON.stringify({source_staff_id:5,client_ids:[13],account_ids:[22]}),
+ v=>v.after_json=JSON.stringify({target_staff_id:1,client_ids:[15],account_ids:[22]}),
+ v=>v.action_type='account_reassigned',
+ v=>v.entity_id=11,
+ v=>v.before_json='malformed'
+ ]){const c={...b};change(c);assert.throws(()=>svc.parseCohort([a,c],opt),/could not be verified exactly/);}
+});
+test('outside-batch customers cannot appear or be transferred, including a forged line or account link',()=>{
+ const d=fixture();
+ d.externalLinks.push({id:99,account_id:99,account_number:'QA-99',client_name:'Never shown',package_name:'Never shown package'});
+ assert.doesNotMatch(JSON.stringify(svc.list(d,{source:'all'})),/Never shown/);
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[99]}),/Selection changed/);
+ d.externalLinks.push({id:98,account_id:21,account_number:'QA-21'});
+ assert.throws(()=>svc.selection(d,owner,{mode:'whole',source:1,target:4,ids:[11]}),/unresolved ownership/);
+ assert.equal(svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[13]}).count,1);
+ d.rows.push(row(99,99,'Outside'));
+ assert.throws(()=>svc.list(d,{source:'all'}),/scope is unavailable or inconsistent/);
+});
+test('membership remains fixed after allocations; changed or unavailable original records cannot be silently replaced',()=>{
+ const d=fixture();
+ d.assignments[0].assigned_staff_id=4;d.assignments[1].assigned_staff_id=4;d.accounts[0].assigned_staff_id=4;
+ const view=svc.list(d,{source:'4'});assert.equal(view.customerCount,1);assert.equal(view.originalLines,5);
+ d.rows=d.rows.filter(r=>r.id!==15);
+ const later=svc.list(d,{source:'all'});assert.equal(later.originalLines,5);assert.equal(later.unavailableLines,1);
+});
+
+test('intentional split requires exact trusted audit evidence; later group transfer preserves other lines and reunifies when appropriate',()=>{
+ const d=fixture(),scope=require('../src/services/tk2m-cohort-line-scope');
+ d.assignments[0].assigned_staff_id=4;
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[12]}),/unresolved ownership/);
+ d.markers=[{id:1000,staff_id:1,action_type:scope.ACTION,entity_id:21,after_json:JSON.stringify({version:1,cohort:scope.COHORT,account_id:21,canonical_owner_id:1,line_assignments:[[11,4],[12,1]]})}];
+ const p=svc.selection(d,owner,{mode:'whole',source:1,target:4,ids:[11]});
+ assert.deepEqual(p.groups[0].lines.map(l=>l.id),[12,13]);
+ assert.deepEqual(p.accounts[0].nextAssignments,[[11,4],[12,4]]);
+ assert.equal(p.accounts[0].nextCanonical,4);assert.equal(p.accounts[0].split,false);
+ d.assignments[0].assigned_staff_id=5;
+ assert.throws(()=>svc.selection(d,owner,{mode:'lines',source:1,target:4,ids:[12]}),/unresolved ownership/);
+});

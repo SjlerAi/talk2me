@@ -3,6 +3,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const { normaliseFilters,buildWorkConditions } = require('../services/uat-customer-filters');
 const { parseAttention,buildAttentionConditions,reasonLabels } = require('../services/uat-customer-attention');
 const {archiveProtections}=require('../services/tk2m-prospect-row-actions');
@@ -35,15 +36,17 @@ function assignedToClause(paramName) {
     SELECT 1 FROM client_assignments visAccount
     WHERE visAccount.is_active=1 AND visAccount.account_number=c.account_number
       AND visAccount.assigned_staff_id=:${paramName}
+      AND ${cohortLineScope.fallbackGuard('visAccount')}
   )))`;
 }
 function unassignedClause() {
-  return `(NOT EXISTS (
+  return `(NOT ${cohortLineScope.clientScopedSql('c.id')} AND NOT EXISTS (
     SELECT 1 FROM client_assignments vis2
     WHERE vis2.is_active=1 AND vis2.client_id=c.id
   ) AND (c.account_number IS NULL OR c.account_number='' OR NOT EXISTS (
     SELECT 1 FROM client_assignments visAccount2
     WHERE visAccount2.is_active=1 AND visAccount2.account_number=c.account_number
+      AND ${cohortLineScope.fallbackGuard('visAccount2')}
   )))`;
 }
 function visibilityClause({ management, scope }) {
@@ -144,10 +147,10 @@ router.get('/backoffice/clients',requireAuth,async(req,res,next)=>{
       c.handset,c.upgrade_date,c.previous_upgrade_date,c.next_upgrade_date,c.line_status,c.birthday,
       (SELECT al.action_type FROM audit_log al WHERE al.entity_type='clients' AND al.entity_id=c.id AND al.action_type IN ('prospect_archived','prospect_restored') ORDER BY al.id DESC LIMIT 1) AS prospect_archive_action,
       (SELECT a.assigned_staff_id FROM client_assignments a
-        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))
+        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) AS assigned_staff_id,
       (SELECT su.full_name FROM client_assignments a JOIN staff_users su ON su.id=a.assigned_staff_id
-        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number))
+        WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         ORDER BY (a.client_id=c.id) DESC,a.updated_at DESC LIMIT 1) AS assigned_staff_name,
       (SELECT i.query_text FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_inquiry,
       (SELECT i.action_taken FROM inquiries i WHERE i.client_id=c.id ORDER BY i.created_at DESC LIMIT 1) AS last_action

@@ -229,6 +229,9 @@ if (CRM_LIVE_MODE) {
   app.all('/api/owner/release-receipt',createHandler({db,worker:workerReleaseIdentity,businessDate}));
 }
 
+// A deliberately distributed original-cohort account uses exact line access.
+if (CRM_LIVE_MODE) app.use(require('./src/services/tk2m-cohort-line-scope').routeGuard(db));
+
 // Audited bookmarks and top-level customer links enter the one live OS.
 if (CRM_LIVE_MODE) app.use(require('./src/middleware/tk2m-os-entry').tk2mOsEntry);
 
@@ -420,6 +423,12 @@ if (BASE_PATH) app.use(BASE_PATH, legacyClientClaimDecisions);
 if (CRM_LIVE_MODE) {
   const temporaryJohnnyReassignment = require('./src/routes/temporary-johnny-reassignment');
   app.use('/', temporaryJohnnyReassignment.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
+}
+
+// Standalone owner-only customer package allocation; no normal CRM navigation.
+if (CRM_LIVE_MODE) {
+  const packageAllocation = require('./src/routes/tk2m-customer-package-allocation');
+  app.use('/', packageAllocation.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
 }
 
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');

@@ -1,0 +1,78 @@
+'use strict';
+// Actual isolated MariaDB transaction + scope verification. No application
+// configuration, live environment variables, or real customer records loaded.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),mysql=require('mysql2/promise');
+const svc=require('../src/services/tk2m-customer-package-allocation'),scope=require('../src/services/tk2m-cohort-line-scope');
+const DATABASE='tk2m_original_cohort_allocation_qa';
+const owner={id:1,role:'owner'},staff={id:4,role:'staff'};
+async function run(){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.QA_DB_PASSWORD!=='synthetic-ci-only-not-a-production-secret'||!/^\d+$/.test(process.env.QA_DB_PORT||''))throw Error('Disposable CI MariaDB only');
+ const config={host:'127.0.0.1',port:Number(process.env.QA_DB_PORT),user:'root',password:process.env.QA_DB_PASSWORD,multipleStatements:true,namedPlaceholders:true};
+ const admin=await mysql.createConnection(config);try{await admin.query('CREATE DATABASE '+DATABASE);}finally{await admin.end();}
+ const db=mysql.createPool({...config,database:DATABASE,connectionLimit:3});
+ try{
+  const [[env]]=await db.query('SELECT DATABASE() db');assert.equal(env.db,DATABASE);
+  await db.query("CREATE TABLE staff_users(id BIGINT UNSIGNED PRIMARY KEY,full_name VARCHAR(100),username VARCHAR(100),role VARCHAR(20),is_active TINYINT,deleted_at DATETIME,password_hash VARCHAR(100)) ENGINE=InnoDB; CREATE TABLE clients(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(100),client_name VARCHAR(100),id_number VARCHAR(30),cell_number VARCHAR(30),customer_type VARCHAR(20),lifecycle_status VARCHAR(20),line_status VARCHAR(20),package_name VARCHAR(100),next_upgrade_date DATE,is_active TINYINT,master_customer_key VARCHAR(100),master_account_number VARCHAR(100),master_link_state VARCHAR(100),KEY(account_id),KEY(account_number)) ENGINE=InnoDB; CREATE VIEW crm_v_master_clients AS SELECT * FROM clients; CREATE TABLE customer_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_number VARCHAR(100),account_number_normalised VARCHAR(100),display_name VARCHAR(100),account_status VARCHAR(20),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,assignment_confirmed_at DATETIME,KEY(account_number_normalised)) ENGINE=InnoDB; CREATE TABLE client_assignments(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED UNIQUE,account_number VARCHAR(100),assigned_staff_id BIGINT UNSIGNED,assigned_by BIGINT UNSIGNED,is_active TINYINT,assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,KEY(account_number,is_active)) ENGINE=InnoDB; CREATE TABLE fixed_accounts(id BIGINT UNSIGNED PRIMARY KEY,account_id BIGINT UNSIGNED,account_number VARCHAR(100),account_number_normalised VARCHAR(100),linked_client_id BIGINT UNSIGNED,linked_mobile_account_number VARCHAR(100),account_status VARCHAR(20),assigned_staff_id BIGINT UNSIGNED) ENGINE=InnoDB; CREATE TABLE data_change_requests(id BIGINT UNSIGNED PRIMARY KEY,request_type VARCHAR(30),record_id BIGINT UNSIGNED,client_id BIGINT UNSIGNED,account_number VARCHAR(100),status VARCHAR(30),requested_by BIGINT UNSIGNED) ENGINE=InnoDB; CREATE TABLE tk2m_upgrade_worklist_items(id BIGINT UNSIGNED PRIMARY KEY,client_id BIGINT UNSIGNED,status VARCHAR(30)) ENGINE=InnoDB");
+  const auditSQL=fs.readFileSync(path.join(__dirname,'../migrations/019_v3_approvals_permissions_audit.sql'),'utf8');
+  await db.query(auditSQL.slice(auditSQL.indexOf('CREATE TABLE IF NOT EXISTS audit_log')));
+  await db.query("INSERT INTO staff_users VALUES(1,'Gerda','qa-owner','owner',1,NULL,'fixture'),(4,'Synthetic Recipient','qa-recipient','staff',1,NULL,'fixture'),(5,'Synthetic Other','qa-other','staff',1,NULL,'fixture'),(9,'Stephan Le Roux','qa-owner2','owner',1,NULL,'fixture'),(99,'Test','test','staff',1,NULL,'fixture')");
+  const rows=[],accounts=[],assignments=[],audits=[];let n=1;
+  for(let i=1;i<=476;i++){
+   const account='QA-'+i,ids=[];
+   accounts.push([i,account,account,'Synthetic group '+i,'active',1,9,'2026-12-12 10:00:00']);
+   for(let j=0;j<(i<=236?2:1);j++){
+    const id=n++;ids.push(id);
+    rows.push([id,i,account,'Synthetic group '+i,null,'QA-phone-'+id,'individual','client','active',j?'Premium':'Basic','2027-03-01',1,'QA-master-'+i,account,'linked']);
+    assignments.push([id,account,1,9,1]);
+   }
+   audits.push([9,'temporary_johnny_individual_reassigned','clients',ids[0],'Synthetic original audit',JSON.stringify({source_staff_id:4,client_ids:ids,account_ids:[i]}),JSON.stringify({target_staff_id:1,client_ids:ids,account_ids:[i]}),'2026-12-12 10:00:00']);
+  }
+  assert.equal(rows.length,712);
+  accounts.push([900,'QA-outside','QA-OUTSIDE','Synthetic outside','active',5,9,'2026-12-12 10:00:00']);
+  rows.push([900,900,'QA-outside','Synthetic outside',null,'QA-outside-phone','individual','client','active','Outside package','2027-03-01',1,'QA-outside-master','QA-outside','linked']);
+  assignments.push([900,'QA-outside',5,9,1]);
+  await db.query('INSERT INTO customer_accounts VALUES ?',[accounts]);
+  await db.query('INSERT INTO clients VALUES ?',[rows]);
+  await db.query('INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES ?',[assignments]);
+  await db.query('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json,created_at) VALUES ?',[audits]);
+  const list=await svc.snapshot(db,d=>svc.list(d,{source:'all',packages:'Premium'}));
+  assert.equal(list.originalLines,712);assert.equal(list.originalGroups,476);assert.equal(list.totalLines,712);assert.equal(list.customerCount,236);
+  assert.deepEqual(list.packages.map(p=>[p.label,p.count]),[['Basic',476],['Premium',236]]);
+  assert.ok(!JSON.stringify(list).includes('Outside package'));assert.ok(!list.staff.some(s=>s.id===99));
+  const before=await db.query('SELECT * FROM clients ORDER BY id');
+  const preview=raw=>svc.snapshot(db,d=>svc.selection(d,owner,raw));
+  const confirm=(p,actor=owner)=>svc.apply(db,actor,{actor:actor.id,ids:p.ids,source:p.source,target:p.target,mode:p.mode,fingerprint:p.fingerprint,expires:Date.now()+60000});
+  const p=await preview({mode:'lines',source:1,target:4,ids:[1]});assert.deepEqual(p.accounts[0].nextAssignments,[[1,4],[2,1]]);
+  await assert.rejects(()=>confirm(p,staff),/restricted/);
+  await confirm(p);
+  const [lineProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (1,2,900) ORDER BY client_id');
+  assert.deepEqual(scope.mapping(lineProof),[[1,4],[2,1],[900,5]]);
+  const [[canonical]]=await db.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=1');assert.equal(Number(canonical.assigned_staff_id),1);
+  const [work]=await db.execute(`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND ${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id`,{staff:4});
+  assert.deepEqual(work.map(r=>Number(r.id)),[1]);
+  const [gerdaWork]=await db.execute(`SELECT c.id FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:staff AND (a.client_id=c.id OR (a.account_number=c.account_number AND ${scope.fallbackGuard('a')})) WHERE c.id IN (1,2,900) ORDER BY c.id`,{staff:1});
+  assert.deepEqual(gerdaWork.map(r=>Number(r.id)),[2]);
+  assert.equal(await scope.assertScopedLineAccess(db,1,staff),true);
+  assert.equal(await scope.assertScopedLineAccess(db,2,staff),false);
+  const guardConn=await db.getConnection();
+  try{await guardConn.beginTransaction();await assert.rejects(()=>scope.rejectMixedAccountWrite(guardConn,[{id:1}],lineProof.filter(r=>Number(r.client_id)!==900)),/intentional line allocations/);await guardConn.rollback();}finally{guardConn.release();}
+  await assert.rejects(()=>confirm(p),/source staff member|ownership changed|Selection changed/);
+  await assert.rejects(()=>preview({mode:'lines',source:5,target:4,ids:[900]}),/Selection changed/);
+  const reunite=await preview({mode:'whole',source:1,target:4,ids:[1]});
+  assert.equal(reunite.count,1);assert.equal(reunite.accounts[0].nextCanonical,4);
+  await confirm(reunite);
+  const [[afterAccount]]=await db.query('SELECT assigned_staff_id FROM customer_accounts WHERE id=1');assert.equal(Number(afterAccount.assigned_staff_id),4);
+  const [afterLines]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (1,2,900) ORDER BY client_id');
+  assert.deepEqual(scope.mapping(afterLines),[[1,4],[2,4],[900,5]]);
+  assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],before[0],'No customer, package, contract or line record modified');
+  const [[markers]]=await db.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='tk2m_cohort_line_allocated'");assert.equal(Number(markers.n),2);
+  const stale=await preview({mode:'whole',source:1,target:4,ids:[3]});
+  await db.query("UPDATE clients SET package_name='Synthetic changed' WHERE id=3");
+  await assert.rejects(()=>confirm(stale),/changed after review/);
+  const [[unchanged]]=await db.query('SELECT assigned_staff_id FROM client_assignments WHERE client_id=3');assert.equal(Number(unchanged.assigned_staff_id),1);
+  await db.query("UPDATE clients SET account_id=2,account_number='QA-2',master_account_number='QA-2' WHERE id=900");
+  await assert.rejects(()=>preview({mode:'whole',source:1,target:4,ids:[3]}),/unresolved ownership/);
+  console.log('TK2M_ORIGINAL_712_COHORT_MARIADB_PASS partial_line_scope=true reunification=true outsider_denied=true stale_rollback=true preserved=true');
+ }finally{await db.end();}
+}
+run().catch(e=>{console.error(e);process.exitCode=1;});

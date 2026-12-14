@@ -1,3 +1,4 @@
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
@@ -57,7 +58,7 @@ async function loadOsStatus(userId) {
       FROM clients c
       JOIN client_assignments a ON a.is_active = 1
         AND a.assigned_staff_id = :userId
-        AND (a.client_id = c.id OR (a.account_number <> '' AND a.account_number = c.account_number))
+        AND (a.client_id = c.id OR (a.account_number <> '' AND a.account_number = c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
       WHERE c.birthday IS NOT NULL
         AND MONTH(c.birthday) = MONTH(CURRENT_DATE())
         AND DAY(c.birthday) = DAY(CURRENT_DATE())) AS birthdays_today_count,
@@ -65,7 +66,7 @@ async function loadOsStatus(userId) {
       FROM clients c
       JOIN client_assignments a ON a.is_active = 1
         AND a.assigned_staff_id = :userId
-        AND (a.client_id = c.id OR (a.account_number <> '' AND a.account_number = c.account_number))
+        AND (a.client_id = c.id OR (a.account_number <> '' AND a.account_number = c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
       WHERE c.line_status <> 'cancelled'
         AND c.next_upgrade_date IS NOT NULL
         AND DATE(c.next_upgrade_date) BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(), INTERVAL 7 DAY)) AS upgrades_due_count,
@@ -162,7 +163,7 @@ router.get('/os/my-work/:section', requireAuth, async (req, res, next) => {
       title = 'Birthdays Today'; emptyMessage = 'No birthdays for your assigned customers today.';
       [rows] = await db.execute(`SELECT MIN(c.id) id,MAX(c.client_name) client_name,MAX(c.cell_number) cell_number,MAX(c.email) email,MAX(c.birthday) birthday,COUNT(*) line_count
         FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:userId
-          AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number))
+          AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         WHERE c.birthday IS NOT NULL AND MONTH(c.birthday)=MONTH(CURRENT_DATE()) AND DAY(c.birthday)=DAY(CURRENT_DATE())
         GROUP BY COALESCE(NULLIF(c.id_number,''),CONCAT('client:',c.id)) ORDER BY client_name`, { userId });
       columns = ['client_name','cell_number','email','birthday','line_count'];
@@ -171,7 +172,7 @@ router.get('/os/my-work/:section', requireAuth, async (req, res, next) => {
       title = 'Upgrades Due'; emptyMessage = 'No upgrades are due for your assigned customers.';
       [rows] = await db.execute(`SELECT DISTINCT c.id,c.client_name,c.cell_number,c.account_number,c.package_name,c.handset,c.next_upgrade_date
         FROM clients c JOIN client_assignments a ON a.is_active=1 AND a.assigned_staff_id=:userId
-          AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number))
+          AND (a.client_id=c.id OR (a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))
         WHERE c.line_status<>'cancelled' AND c.next_upgrade_date IS NOT NULL
           AND DATE(c.next_upgrade_date) BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(),INTERVAL 7 DAY)
         ORDER BY c.next_upgrade_date,c.client_name`, { userId });

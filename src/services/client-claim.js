@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const ownership=require('./customer-ownership-evidence');
+const cohortLineScope=require('./tk2m-cohort-line-scope');
 
 function positiveId(value) {
   const id = Number(value);
@@ -341,6 +342,7 @@ async function claimClient(clientId, options, database = db) {
     if (!claimant) throw new Error('The claiming staff member is no longer active.');
     context.claimant.name = claimant.full_name;
     const assignments = await loadLockedAssignments(conn, scope);
+    await cohortLineScope.rejectMixedAccountWrite(conn,scope.accounts,assignments);
     const evidence=ownership.inspect({clients:scope.clients,accounts:scope.accounts,assignments,fixedAccounts:scope.fixedAccounts,accountNumber:scope.normalised});
     if(evidence.issues.length)throw new Error('Account ownership cannot be changed: '+evidence.issues.join(' ')+' Ask management to review the customer linkage.');
     const legacyClaims = await loadLockedLegacyClaims(conn, scope);

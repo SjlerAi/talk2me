@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
+const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 
 const router = express.Router();
 
@@ -217,8 +218,15 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
     }
 
     const accountNumber = String(client.account_number || '').trim();
+    const isManagement=['owner','manager','admin'].includes(String(req.session.user?.role||'').toLowerCase());
+    let restrictedLine=false;
+    if(!isManagement){
+      const [[scope]]=await db.execute(`SELECT (${cohortLineScope.clientScopedSql('c.id')}) scoped,(${cohortLineScope.directOwnerSql('c.id',':staffId')}) assigned FROM clients c WHERE c.id=:id`,{id,staffId:Number(req.session.user.id)});
+      if(Number(scope?.scoped)&&!Number(scope?.assigned))return res.status(403).render('error',{title:'Access denied',message:'This line is assigned to another staff member.'});
+      restrictedLine=Boolean(Number(scope?.scoped));
+    }
 
-    const lines = await optionalSection('account lines', id, [client], async () => {
+    const lines = restrictedLine ? [client] : await optionalSection('account lines', id, [client], async () => {
       const [rows] = await db.execute(
         `SELECT * FROM clients
          WHERE id=:id OR (:account<>'' AND account_number=:account)
@@ -307,7 +315,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       return row || null;
     });
 
-    const pendingClaim = await optionalSection('pending claim', id, null, async () => {
+    const pendingClaim = restrictedLine ? null : await optionalSection('pending claim', id, null, async () => {
       if (!accountRecord || !lineIds.length) return null;
       const [[row]] = await db.query(
         `SELECT r.id,r.requested_by,u.full_name requested_by_name,r.created_at
@@ -322,7 +330,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       return row || null;
     });
 
-    const viralcoOpenIssues = accountRecord ? await optionalSection('ViralCo outstanding count', id, null, async ()=>{
+    const viralcoOpenIssues = accountRecord&&!restrictedLine ? await optionalSection('ViralCo outstanding count', id, null, async ()=>{
       const [[present]]=await db.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='viralco_review_issues'");
       if(!Number(present?.n))return 0;
       const [[row]]=await db.execute("SELECT COUNT(*) n FROM viralco_review_issues WHERE account_id=:id AND status IN ('held','referred') AND version_id IS NOT NULL",{id:accountRecord.id});
@@ -342,8 +350,8 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       return row || null;
     });
 
-    const pendingFixedServices = await optionalSection('pending fixed services',id,[],()=>require('../services/pending-fixed-services').listPendingFixedServices(db,req.session.user,{clientId:id,accountId:accountRecord?.id||null,accountNumber}));
-    const fixedAccounts = await optionalSection('fixed services', id, [], async () => {
+    const pendingFixedServices = restrictedLine ? [] : await optionalSection('pending fixed services',id,[],()=>require('../services/pending-fixed-services').listPendingFixedServices(db,req.session.user,{clientId:id,accountId:accountRecord?.id||null,accountNumber}));
+    const fixedAccounts = restrictedLine ? [] : await optionalSection('fixed services', id, [], async () => {
       if (!accountNumber) return [];
       const [rows] = await db.execute(
         `SELECT fa.*,COUNT(fs.id) fixed_service_count
