@@ -23,7 +23,8 @@ async function load(c,d){
  const ownership=await bounded(c,"SELECT id,entity_type,entity_id,staff_id,action_type,created_at occurred_at,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.assigned_staff_id')) assigned_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.staff_id')) target_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.scope')) scope,JSON_EXTRACT(after_json,'$.client_ids') client_ids,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.cohort')) cohort,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.account_id')) account_id FROM audit_log WHERE ((entity_type='clients' AND entity_id IN (?) AND action_type='client_assignment_changed') OR (entity_type='customer_accounts' AND entity_id IN (?) AND action_type IN ('account_reassigned','account_ownership_reconciled'))) AND created_at<'2026-12-13 00:00:00' ORDER BY id",[ids,accounts.length?accounts:[0]]);
  return {upgrades,contacts,tasks,updates,ownership};
 }
-function collect(d){
+function collect(d,consultants){
+ if(!(consultants instanceof Set))throw fail();
  const data=d.activity;
  if(!data||!['upgrades','contacts','tasks','updates','ownership'].every(k=>Array.isArray(data[k])))throw fail();
  const cohort=new Set(d.cohort.ids),byClient=new Map(d.rows.map(r=>[id(r.id),r]));
@@ -93,8 +94,7 @@ function collect(d){
  const byLine=new Map(),stats=Object.fromEntries(Object.entries(LABELS).map(([key,label])=>[key,{label,lines:0,customers:0}]));
  const current=new Set(d.assignments.filter(a=>id(a.assigned_staff_id)===1).map(a=>id(a.client_id)));
  for(const entries of latest.values())for(const e of entries){
-  const person=staff.get(e.staffId);
-  if(!person||!['staff','manager'].includes(person.role)||Number(person.is_active)!==1||person.deleted_at!=null||Number(person.login_ready)!==1||/^test/i.test(person.username||'')||/^test/i.test(person.full_name||''))continue;
+  if(!consultants.has(e.staffId))continue;
   // Returning someone to the original bulk owner requires independent
   // substantive work, not only a historical assignment back to Johnny.
   if(e.kind==='ownership'&&e.staffId===4)continue;

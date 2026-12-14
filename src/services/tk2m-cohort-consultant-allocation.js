@@ -25,10 +25,10 @@ function plan(d,actor){
  if(!svc.allowed(actor,d.staff))throw fail(403,'Only authorised owners may reconcile this batch.');
  if(!Array.isArray(d.history)||!Array.isArray(d.tasks)||!Array.isArray(d.workEvidence)||!Array.isArray(d.outside))throw fail(503,'Consultant evidence is unavailable.');
  const inv=svc.inventory(d),cohort=new Set(d.cohort.ids),names=new Map(inv.staff.map(s=>[s.id,s.name]));
- const historyProof=historical.collect(d);
  if(JSON.stringify(sort(d.outside.map(r=>id(r.id))))!==JSON.stringify(sort(d.externalLinks.map(r=>id(r.id))))||d.outside.some(r=>!id(r.id)||cohort.has(id(r.id))))throw fail(503,'Outside identity evidence is inconsistent.');
  const consultants=new Set(d.staff.filter(s=>['staff','manager'].includes(s.role)&&names.has(id(s.id))).map(s=>id(s.id)));
  const owners=new Set(d.staff.filter(s=>s.role==='owner'&&names.has(id(s.id))).map(s=>id(s.id)));
+ const historyProof=historical.collect(d,consultants);
  const all=[...d.rows,...d.outside],outsideIndex=index(d.outside,personKeys),accountIndex=index(d.accounts,a=>[keyAccount(a.id),keyRef(a.account_number),keyRef(a.account_number_normalised)]),lineIndex=index(all,accountKeys),assignmentIndex=index(d.assignments,a=>[keyLine(a.client_id),keyRef(a.account_number)]);
  const fixedIndex=index(d.fixed,a=>[keyAccount(a.account_id),keyRef(a.account_number),keyRef(a.account_number_normalised),keyRef(a.linked_mobile_account_number),keyLine(a.linked_client_id)]);
  const claimIndex=index(d.claims,a=>[keyLine(a.client_id),a.request_type==='claim_account'?keyAccount(a.record_id):'',keyRef(a.account_number)]);
