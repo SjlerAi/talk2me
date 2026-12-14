@@ -214,7 +214,31 @@ test('reconciliation holds surname/master-only, competing staff, shared accounts
   d=>d.decisions.push({id:9999,entity_id:21,action_type:'account_reassigned'}),
   d=>d.open.push({id:3,client_id:11}),
   d=>d.accounts.find(a=>a.id===99).assigned_staff_id=4,
-  d=>d.rows[0].id_number=null
+  d=>{const r=row(98,98,'Other',{id_number:null,master_customer_key:'qa-99'});d.outside.push(r);d.externalLinks.push(r);d.accounts.push(account(98,4));d.assignments.push({id:998,client_id:98,account_number:'QA-98',assigned_staff_id:4});},
+  d=>{d.rows[0].id_number=null;d.rows[1].id_number=null;}
  ]){const d=reconciliationFixture();change(d);const p=recon.plan(d,owner);assert.equal(p.plans.some(x=>x.ids.includes(11)),false);}
  const d=reconciliationFixture(),a=recon.plan(d,owner);d.assignments.find(x=>x.client_id===99).updated_at='2026-12-14';assert.notEqual(recon.plan(d,owner).fingerprint,a.fingerprint);
+});
+
+test('reconciliation preview is owner-only, aggregate only, confirmation is CSRF-bound and one-use',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
+ const session={user:owner};app.use((req,res,next)=>{req.session=req.get('x-role')==='staff'?{user:{id:4,role:'staff'}}:session;next();});
+ const oldSnapshot=recon.snapshot,oldApply=recon.apply;
+ let calls=0;
+ recon.snapshot=async(_db,fn)=>fn(reconciliationFixture());
+ recon.apply=async(_db,actor,p)=>{assert.equal(actor.id,1);assert.equal(p.fingerprint,recon.plan(reconciliationFixture(),owner).fingerprint);calls++;return {groups:1,lines:3,recipients:[{name:'Second staff',groups:1,lines:3}]};};
+ t.after(()=>{recon.snapshot=oldSnapshot;recon.apply=oldApply;});
+ app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next(),now:()=>Date.parse('2026-12-14T13:00:00Z')}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+ const url='http://127.0.0.1:'+server.address().port+PATH+'/reconcile';
+ assert.equal((await fetch(url,{headers:{'x-role':'staff'}})).status,403);
+ const response=await fetch(url);assert.equal(response.status,200);
+ const html=await response.text();assert.match(html,/Confirm automatic transfer of 3 lines/);
+ assert.doesNotMatch(html,/Outside customer|QA-phone|900101/);
+ const pending=session.packageReconciliationPending;
+ const post=async(csrf,key)=>fetch(url+'/confirm',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key})});
+ assert.equal((await post('invalid',pending.key)).status,409);assert.equal(calls,0);
+ assert.equal((await post(session.packageAllocationCsrf,pending.key)).status,303);assert.equal(calls,1);
+ assert.equal((await post(session.packageAllocationCsrf,pending.key)).status,409);assert.equal(calls,1);
+ const result=await (await fetch(url)).text();assert.match(result,/Reconciliation verified/);
 });

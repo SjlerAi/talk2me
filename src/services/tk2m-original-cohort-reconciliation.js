@@ -97,7 +97,13 @@ function plan(d,actor){
   if(g.reasons.length||source.some(l=>!l.direct||l.issues.length)||n>svc.MAX_LINES){record('protected',n);continue;}
   if(!originalUnchanged(g)){record('changed',n);continue;}
   const rows=g.lines.map(l=>byLine.get(l.id)),keys=unique(rows.flatMap(personKeys));
-  const related=hit(externalIndex,keys);
+  // Follow potential links in the outside evidence as well, so a second
+  // consultant reached through a connected master/account key cannot be hidden.
+  const related=hit(externalIndex,keys),seenOutside=new Set(related),seenKeys=new Set(keys);
+  for(let i=0;i<related.length;i++)for(const k of personKeys(related[i])){
+   if(seenKeys.has(k))continue;seenKeys.add(k);
+   for(const other of externalIndex.get(k)||[])if(!seenOutside.has(other)){seenOutside.add(other);related.push(other);}
+  }
   if(!related.length){record('unmatched',n);continue;}
   // Automatic cross-account identity requires one valid exact SA ID and
   // every transferred account anchored to it. Master keys/account refs
