@@ -3,6 +3,7 @@
 // Scope is the immutable audited 712-line original batch. No surname matching.
 const crypto=require('node:crypto'),svc=require('./tk2m-customer-package-allocation'),op=require('./tk2m-cohort-operational-reconciliation'),ownership=require('./customer-ownership-evidence');
 const workHandover=require('./tk2m-cohort-worklist-handover');
+const historical=require('./tk2m-cohort-activity-evidence');
 const OWNER=1,CLOSE_AT=op.CLOSE_AT,id=ownership.id,norm=ownership.number,clean=v=>String(v??'').trim(),uniq=xs=>[...new Set(xs.filter(Boolean))],sort=xs=>[...xs].sort((a,b)=>a-b);
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const fail=(status,message)=>Object.assign(new Error(message),{status,expose:true});
@@ -16,13 +17,15 @@ async function load(c){
  const d=await op.load(c);
  const history=await bounded(c,"SELECT i.id,i.client_id,i.worklist_id,i.status,i.revision,i.updated_at,w.recipient_staff_id,w.task_id,t.assigned_to task_recipient,t.status task_status FROM tk2m_upgrade_worklist_items i LEFT JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id LEFT JOIN staff_tasks t ON t.id=w.task_id WHERE i.client_id IN (?) AND i.status IN ('upgraded','declined') ORDER BY i.id",20000,[d.cohort.ids]);
  const tasks=await bounded(c,"SELECT id,related_client_id,assigned_to,status,type,title FROM staff_tasks WHERE related_client_id IN (?) AND type='task' AND status IN ('unread','seen','in_progress') ORDER BY id",20000,[d.cohort.ids]);
- return {...d,history,tasks};
+ const activity=await historical.load(c,d);
+ return {...d,history,tasks,activity};
 }
 async function snapshot(db,fn){const c=await db.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await c.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');return await fn(await load(c));}finally{try{await c.rollback();}finally{c.release();}}}
 function plan(d,actor){
  if(!svc.allowed(actor,d.staff))throw fail(403,'Only authorised owners may reconcile this batch.');
  if(!Array.isArray(d.history)||!Array.isArray(d.tasks)||!Array.isArray(d.workEvidence)||!Array.isArray(d.outside))throw fail(503,'Consultant evidence is unavailable.');
  const inv=svc.inventory(d),cohort=new Set(d.cohort.ids),names=new Map(inv.staff.map(s=>[s.id,s.name]));
+ const historyProof=historical.collect(d);
  if(JSON.stringify(sort(d.outside.map(r=>id(r.id))))!==JSON.stringify(sort(d.externalLinks.map(r=>id(r.id))))||d.outside.some(r=>!id(r.id)||cohort.has(id(r.id))))throw fail(503,'Outside identity evidence is inconsistent.');
  const consultants=new Set(d.staff.filter(s=>['staff','manager'].includes(s.role)&&names.has(id(s.id))).map(s=>id(s.id)));
  const owners=new Set(d.staff.filter(s=>s.role==='owner'&&names.has(id(s.id))).map(s=>id(s.id)));
@@ -86,6 +89,8 @@ function plan(d,actor){
   for(const t of tasks)add('Assigned customer task',t.assigned_to,'Task #'+id(t.id));
   for(const r of claims){add('Pending ownership request',r.requested_by,'Request #'+id(r.id));if(!aa.some(a=>op.validClaim(r,a)))problems.push('Claim scope is not verified');}
   for(const f of fixed){add('Linked service',f.assigned_staff_id,'Service #'+id(f.id));}
+  const activity=lineIds.flatMap(cid=>historyProof.byLine.get(cid)||[]).sort((a,b)=>a.clientId-b.clientId||a.kind.localeCompare(b.kind)||a.event-b.event||a.staffId-b.staffId);
+  for(const e of activity)add(historical.LABELS[e.kind],e.staffId,e.reference+' · '+new Date(e.at).toISOString().slice(0,10));
   const related=hit(outsideIndex,rr.flatMap(personKeys)),seen=new Set(related),seenKeys=new Set(rr.flatMap(personKeys));
   for(let i=0;i<related.length;i++)for(const k of personKeys(related[i])){if(seenKeys.has(k))continue;seenKeys.add(k);for(const r of outsideIndex.get(k)||[])if(!seen.has(r)){seen.add(r);related.push(r);}}
   const outside=outsideProof(related,people,aa);
@@ -98,7 +103,7 @@ function plan(d,actor){
   }
   if(!op.originalUntouched(d,g)){finish('conflict','A later decision or assignment cannot be safely overridden.');continue;}
   const makeEntry=(target,kind)=>{
-   const revision=hash([id(actor.id),g.revision,target,kind,work,tasks,claims,fixed,outside.revision,rr.map(r=>d.histories[id(r.id)])]);
+   const revision=hash([id(actor.id),g.revision,target,kind,work,tasks,claims,fixed,outside.revision,activity,rr.map(r=>d.histories[id(r.id)])]);
    const p={ids:[g.id],source:OWNER,target,mode:'whole',count:n,groups:[{id:g.id,name:g.name,lines:source,otherLines:0}],accounts:aa.map(a=>({...a,selectedIds:a.lineIds,nextAssignments:a.lineIds.map(i=>[i,target]),nextCanonical:target,split:false})),fingerprint:revision,conflictDecision:kind==='decision'};
    return {id:g.id,target,revision,plan:p,claims,kind};
   };
@@ -128,7 +133,7 @@ function plan(d,actor){
  const recipients=uniq(batch.map(e=>e.target)).map(t=>({name:name(t),groups:batch.filter(e=>e.target===t).length,lines:batch.filter(e=>e.target===t).reduce((n,e)=>n+e.plan.count,0)}));
  const allocated=[...lists.values()].sort((a,b)=>a.staff.localeCompare(b.staff));
  for(const r of allocated){r.lines.sort((a,b)=>a.customer.localeCompare(b.customer)||a.phone.localeCompare(b.phone));r.customers=uniq(r.lines.map(l=>l.group)).length;}
- return {original:d.cohort.ids.length,active,totals,rows,allocated,batch,batchLines,recipients,decisions,fingerprint:hash([id(actor.id),batch.map(e=>[e.id,e.revision])])};
+ return {original:d.cohort.ids.length,active,totals,rows,allocated,batch,batchLines,recipients,decisions,historicalCoverage:historyProof.stats,fingerprint:hash([id(actor.id),batch.map(e=>[e.id,e.revision])])};
 }
 async function apply(db,actor,pending,now=Date.now()){
  if(now>=CLOSE_AT||!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Allocation review expired. Reopen the page.');
