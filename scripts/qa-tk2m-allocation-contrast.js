@@ -1,0 +1,68 @@
+'use strict';
+// Render the exact standalone live template with the shared theme in its actual
+// cascade order. Test all readable text and controls, not just DOM visibility.
+// Synthetic fixture only; no live requests, customer data, or credentials.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ejs=require('ejs');
+const svc=require('../src/services/tk2m-customer-package-allocation');
+const root=path.join(__dirname,'..'),read=f=>fs.readFileSync(path.join(root,f),'utf8');
+const template=read('views/tk2m-customer-package-allocation.ejs'),css=read('public/css/tk2m-blue-red-refresh.css');
+const link=/<link rel="stylesheet" href="\/public\/css\/tk2m-blue-red-refresh\.css" data-tk2m-blue-refresh>/;
+assert.match(template,link);
+const user={id:1,role:'owner'},staff=[{id:1,full_name:'Gerda',role:'owner',is_active:1,deleted_at:null},{id:4,full_name:'Synthetic staff',role:'staff',is_active:1,deleted_at:null}];
+const row=(id,account_id,package_name)=>({id,account_id,account_number:'QA-'+account_id,master_account_number:'QA-'+account_id,master_customer_key:'qa-'+account_id,master_link_state:'linked',client_name:'Synthetic customer '+account_id,customer_type:'individual',lifecycle_status:'client',line_status:'active',package_name,cell_number:'QA-phone-'+id});
+const rows=[row(11,21,'Synthetic basic'),row(12,21,'Synthetic premium'),row(13,22,'Synthetic data')],accounts=[21,22].map(id=>({id,account_number:'QA-'+id,account_number_normalised:'QA-'+id,account_status:'active',assigned_staff_id:1}));
+const data={staff,rows,accounts,assignments:rows.map(r=>({id:100+r.id,client_id:r.id,account_number:r.account_number,assigned_staff_id:1,updated_at:'2026-12-01'})),fixed:[],claims:[],open:[],cohort:{ids:[11,12,13],groupCount:2},externalLinks:[]};
+const render=locals=>ejs.render(template,{path:'/temporary/customer-package-allocation',csrf:'a'.repeat(64),...locals}).replace(link,()=>'<style data-tk2m-blue-refresh>'+css+'</style>');
+async function measure(page,width,scheme,view){
+ const result=await page.evaluate(()=>{
+  const rgb=v=>{const m=v.match(/[\d.]+/g);return m?m.map(Number):[]};
+  const lum=a=>a.slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+  const ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+  function bg(n){for(let x=n;x;x=x.parentElement){const c=rgb(getComputedStyle(x).backgroundColor);if(c.length===3||c[3]===1)return c;}return [255,255,255];}
+  const seen=[],bad=[];
+  for(const n of document.querySelectorAll('body *')){
+   if(!n.getClientRects().length||getComputedStyle(n).visibility==='hidden'||n.matches('input[type=hidden],input[type=checkbox],option'))continue;
+   const hasText=[...n.childNodes].some(x=>x.nodeType===3&&x.textContent.trim())||n.matches('select,input[type=text],button,a.button');
+   if(!hasText)continue;
+   const style=getComputedStyle(n),fg=rgb(style.color),back=bg(n),contrast=ratio(fg,back);seen.push(contrast);
+   if(contrast<4.5||Number(style.opacity)<.99)bad.push({tag:n.tagName,className:n.className,contrast,fg,back,opacity:style.opacity,text:(n.textContent||'').trim().slice(0,50)});
+  }
+  const surfaces=[...document.querySelectorAll('.panel,.stat')].map(n=>getComputedStyle(n).backgroundColor);
+  return {seen:seen.length,min:Math.min(...seen),bad,surfaces,scheme:getComputedStyle(document.documentElement).colorScheme,scroll:document.documentElement.scrollWidth,viewport:innerWidth};
+ });
+ const context=scheme+' '+width+'px '+view;
+ assert.ok(result.seen>=5,context+' meaningful text checked');
+ assert.deepEqual(result.bad,[],context+' contrast failures');
+ assert.equal(result.scheme,'light',context+' native controls must use the approved light scheme');
+ assert.ok(result.surfaces.every(c=>c==='rgb(255, 255, 255)'),context+' panels must be white, not dark-mode cards');
+ assert.ok(result.scroll<=width+2,context+' horizontal overflow '+result.scroll);
+ console.log(context+' min text contrast '+result.min.toFixed(2)+':1 ('+result.seen+' elements)');
+}
+async function main(){
+ if(!process.env.QA_PLAYWRIGHT||!process.env.QA_CHROME)throw Error('Disposable synthetic Chromium only');
+ const browser=await require(process.env.QA_PLAYWRIGHT).chromium.launch({headless:true,executablePath:process.env.QA_CHROME,args:['--no-sandbox']});
+ try{
+  for(const scheme of ['light','dark']){
+   const ctx=await browser.newContext({colorScheme:scheme});await ctx.route('**/*',route=>route.abort());const page=await ctx.newPage();
+   for(const width of [320,390,600,768,1280]){
+    await page.setViewportSize({width,height:900});
+    const model=svc.list(data,{source:1});
+    await page.setContent(render({...model,view:'list',receipt:{customers:1,lines:1,recipient:'Synthetic staff'}}));
+    await page.locator('details').evaluateAll(nodes=>nodes.forEach(n=>n.open=true));
+    await measure(page,width,scheme,'list/expanded');
+    // Disabled controls, warning state, and empty results are also readable.
+    const all=svc.list(data,{source:'all'});
+    await page.setContent(render({...all,view:'list',receipt:null}));
+    await measure(page,width,scheme,'view only');
+    for(const mode of ['whole','lines']){
+     const plan=svc.selection(data,user,{mode,source:1,target:4,ids:[11]});
+     await page.setContent(render({view:'review',key:'b'.repeat(64),plan}));
+     await measure(page,width,scheme,'review/'+mode);
+    }
+   }
+   await ctx.close();
+  }
+ }finally{await browser.close();}
+ console.log('TK2M_ALLOCATION_CONTRAST_ALL_SURFACES_LIGHT_DARK_RESPONSIVE_PASS');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});
