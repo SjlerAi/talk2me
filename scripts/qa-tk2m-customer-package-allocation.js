@@ -360,3 +360,19 @@ test('historical reconciliation uses latest meaningful actor, keeps contradictor
  const old=consultantFixture();old.activity.ownership.push({id:1,entity_type:'clients',entity_id:11,action_type:'client_assignment_changed',occurred_at:'2026-12-10',scope:'client',assigned_staff_id:5},{id:2,entity_type:'clients',entity_id:11,action_type:'client_assignment_changed',occurred_at:'2026-12-11',scope:'client',assigned_staff_id:1});assert.equal(consultantAllocation.plan(old,owner).batchLines,0);
  const mixed=consultantFixture();mixed.activity.ownership.push({id:10,entity_type:'customer_accounts',entity_id:21,action_type:'account_reassigned',occurred_at:'2026-12-11',target_staff_id:5,client_ids:'[11,999]'});assert.equal(consultantAllocation.plan(mixed,owner).batchLines,0);
 });
+
+test('historical ownership includes verified immediate claims and previously approved claim audit, not idempotent or inconsistent claims',()=>{
+ const when='2026-12-11T12:00:00Z',d=consultantFixture();
+ const direct={id:7,entity_type:'clients',entity_id:11,action_type:'client_claim_applied',staff_id:5,assigned_staff_id:5,client_ids:'[11,12]',account_id:21,occurred_at:when};
+ d.activity.ownership.push(direct);
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,3);
+ d.activity.ownership[0]={...direct,action_type:'client_claim_idempotent'};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+ d.activity.ownership[0]={...direct,client_ids:'[11,999]'};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+ const approved={id:8,entity_type:'data_change_requests',entity_id:9,action_type:'legacy_client_claim_approved',request_type:'claim_client',request_client_id:11,request_record_id:11,requested_by:5,target_staff_id:5,client_ids:'[11,12]',account_id:21,occurred_at:when};
+ d.activity.ownership[0]=approved;
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,3);
+ d.activity.ownership[0]={...approved,target_staff_id:4};
+ assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
+});

@@ -180,7 +180,13 @@ async function run(){
   assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],beforeHistorical);
   assert.deepEqual((await db.query('SELECT * FROM tk2m_upgrade_worklist_events'))[0],beforeHistoricalEvents);
   assert.equal((await consultPreview()).batchLines,0);
-  console.log('TK2M_HISTORICAL_CONSULTANT_EVIDENCE_PASS all_five_sources=true exact_scope=true stale_rollback=true history_preserved=true');
+  // The immediate-claim audit and the verified legacy approval also count
+  // as explicit historical assignments, not merely old holding ownership.
+  await db.query("UPDATE client_assignments SET updated_at='2026-12-12 10:00:00' WHERE client_id BETWEEN 29 AND 32; INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json,created_at) VALUES(5,'client_claim_applied','clients',29,'Synthetic prior claim','{}','{\"assigned_staff_id\":5,\"client_ids\":[29,30],\"account_id\":15}','2026-12-11 09:00:00'); INSERT INTO data_change_requests(id,request_type,record_id,client_id,account_number,status,requested_by,proposed_data_json,reviewed_by,reviewed_at,applied_at) VALUES(301,'claim_client',31,31,'QA-16','applied',5,'{}',1,'2026-12-11 09:00:00','2026-12-11 09:00:00'); INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json,created_at) VALUES(1,'legacy_client_claim_approved','data_change_requests',301,'Synthetic prior approval','{}','{\"resulting_assignment\":{\"staff_id\":5,\"client_ids\":[31,32],\"account_id\":16}}','2026-12-11 09:00:00')");
+  const claimHistory=await consultPreview();assert.equal(claimHistory.batchLines,4);assert.equal(claimHistory.historicalCoverage.ownership.lines,4);
+  assert.equal((await consultants.apply(db,owner,{...consultPending,fingerprint:claimHistory.fingerprint},applyAt)).lines,4);
+  assert.equal((await consultPreview()).batchLines,0);
+  console.log('TK2M_HISTORICAL_CONSULTANT_EVIDENCE_PASS all_five_sources=true exact_scope=true stale_rollback=true history_preserved=true approved_claim_history=true');
   await db.query("UPDATE clients SET account_id=2,account_number='QA-2',master_account_number='QA-2' WHERE id=900");
   await assert.rejects(()=>preview({mode:'whole',source:1,target:4,ids:[3]}),/unresolved ownership/);
   console.log('TK2M_ORIGINAL_712_COHORT_MARIADB_PASS partial_line_scope=true reunification=true outsider_denied=true stale_rollback=true preserved=true');

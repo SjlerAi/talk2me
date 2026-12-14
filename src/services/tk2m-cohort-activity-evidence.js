@@ -20,8 +20,11 @@ async function load(c,d){
  const contacts=await bounded(c,"SELECT id,client_id,staff_id,assigned_staff_id,completed_by,status,created_at,updated_at,completed_at,COALESCE(completed_at,updated_at,created_at) occurred_at,(LENGTH(TRIM(COALESCE(action_taken,'')))>0) has_action FROM inquiries WHERE client_id IN (?) AND status IN ('open','resolved','follow_up','waiting_customer','waiting_network','waiting_supplier') ORDER BY id",[ids]);
  const tasks=await bounded(c,"SELECT t.id,t.related_client_id client_id,t.assigned_to,w.completed_by staff_id,w.completed_at occurred_at FROM staff_tasks t JOIN staff_task_workflow w ON w.task_id=t.id WHERE t.related_client_id IN (?) AND t.type='task' AND t.status='completed' AND w.workflow_state IN ('accepted','awaiting_sender_ack') AND w.completed_by IS NOT NULL AND w.completed_at IS NOT NULL ORDER BY t.id",[ids]);
  const updates=await bounded(c,"SELECT id,entity_id client_id,staff_id,created_at occurred_at,JSON_EXTRACT(after_json,'$.changed_fields') changed_fields,JSON_EXTRACT(after_json,'$.email_updated') email_updated FROM audit_log WHERE entity_type='clients' AND entity_id IN (?) AND action_type='customer_details_updated' ORDER BY id",[ids]);
- const ownership=await bounded(c,"SELECT id,entity_type,entity_id,staff_id,action_type,created_at occurred_at,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.assigned_staff_id')) assigned_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.staff_id')) target_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.scope')) scope,JSON_EXTRACT(after_json,'$.client_ids') client_ids,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.cohort')) cohort,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.account_id')) account_id FROM audit_log WHERE ((entity_type='clients' AND entity_id IN (?) AND action_type='client_assignment_changed') OR (entity_type='customer_accounts' AND entity_id IN (?) AND action_type IN ('account_reassigned','account_ownership_reconciled'))) AND created_at<'2026-12-13 00:00:00' ORDER BY id",[ids,accounts.length?accounts:[0]]);
- return {upgrades,contacts,tasks,updates,ownership};
+ const ownership=await bounded(c,"SELECT id,entity_type,entity_id,staff_id,action_type,created_at occurred_at,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.assigned_staff_id')) assigned_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.staff_id')) target_staff_id,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.scope')) scope,JSON_EXTRACT(after_json,'$.client_ids') client_ids,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.cohort')) cohort,JSON_UNQUOTE(JSON_EXTRACT(after_json,'$.account_id')) account_id FROM audit_log WHERE ((entity_type='clients' AND entity_id IN (?) AND action_type IN ('client_assignment_changed','client_claim_applied')) OR (entity_type='customer_accounts' AND entity_id IN (?) AND action_type IN ('account_reassigned','account_ownership_reconciled'))) AND created_at<'2026-12-13 00:00:00' ORDER BY id",[ids,accounts.length?accounts:[0]]);
+ // Historical legacy approvals are authoritative only if the applied
+ // request and the server's verified resulting assignment agree.
+ const approved=await bounded(c,"SELECT a.id,a.entity_type,a.entity_id,a.action_type,a.staff_id,a.created_at occurred_at,r.client_id request_client_id,r.record_id request_record_id,r.request_type,r.requested_by,JSON_UNQUOTE(JSON_EXTRACT(a.after_json,'$.resulting_assignment.staff_id')) target_staff_id,JSON_EXTRACT(a.after_json,'$.resulting_assignment.client_ids') client_ids,JSON_UNQUOTE(JSON_EXTRACT(a.after_json,'$.resulting_assignment.account_id')) account_id FROM audit_log a JOIN data_change_requests r ON r.id=a.entity_id WHERE a.entity_type='data_change_requests' AND a.action_type IN ('legacy_client_claim_approved','legacy_client_claim_satisfied') AND r.status='applied' AND r.request_type IN ('claim_client','claim_account') AND (r.client_id IN (?) OR (r.request_type='claim_account' AND r.record_id IN (?))) AND a.created_at<'2026-12-13 00:00:00' ORDER BY a.id",[ids,accounts.length?accounts:[0]]);
+ return {upgrades,contacts,tasks,updates,ownership:[...ownership,...approved]};
 }
 function collect(d,consultants){
  if(!(consultants instanceof Set))throw fail();
@@ -78,6 +81,15 @@ function collect(d,consultants){
   let lines=[],target=null;
   if(r.entity_type==='clients'&&r.action_type==='client_assignment_changed'&&r.scope==='client'){
    lines=[id(r.entity_id)];target=id(r.assigned_staff_id);
+  }else if(r.entity_type==='clients'&&r.action_type==='client_claim_applied'){
+   const raw=json(r.client_ids),cid=id(r.entity_id),aid=id(r.account_id),claimant=id(r.assigned_staff_id);
+   if(!Array.isArray(raw)||!raw.length||!raw.map(id).includes(cid)||!claimant||id(r.staff_id)!==claimant||raw.some(x=>!cohort.has(id(x))||!byClient.has(id(x))||(aid?id(byClient.get(id(x))?.account_id)!==aid:id(x)!==cid)))continue;
+   lines=unique(raw.map(id));target=claimant;
+  }else if(r.entity_type==='data_change_requests'&&['legacy_client_claim_approved','legacy_client_claim_satisfied'].includes(r.action_type)){
+   const raw=json(r.client_ids),aid=id(r.account_id),claimant=id(r.requested_by),anchor=id(r.request_client_id||r.request_record_id);
+   if(!Array.isArray(raw)||!raw.length||!claimant||claimant!==id(r.target_staff_id)||raw.some(x=>!cohort.has(id(x))||!byClient.has(id(x))||(aid?id(byClient.get(id(x))?.account_id)!==aid:id(x)!==anchor)))continue;
+   if(r.request_type==='claim_account'?(!aid||id(r.request_record_id)!==aid||r.request_client_id&&!raw.map(id).includes(id(r.request_client_id))):r.request_type!=='claim_client'||!raw.map(id).includes(anchor))continue;
+   lines=unique(raw.map(id));target=claimant;
   }else if(r.entity_type==='customer_accounts'&&['account_reassigned','account_ownership_reconciled'].includes(r.action_type)){
    const raw=json(r.client_ids),aid=id(r.entity_id);
    if(!Array.isArray(raw)||!raw.length||raw.some(x=>!id(x)||!cohort.has(id(x))||id(byClient.get(id(x))?.account_id)!==aid)||r.account_id&&id(r.account_id)!==aid)continue;
