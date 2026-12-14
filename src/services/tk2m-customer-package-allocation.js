@@ -46,10 +46,10 @@ function parseCohort(audits,{expectedLines=ORIGINAL_LINES,expectedGroups=ORIGINA
  const lines=new Set(),groups=new Set(),auditIds=new Set();
  const invalid=()=>fail(503,'The original 12 December transfer batch could not be verified exactly. No customer records or transfers are available.');
  const parse=v=>typeof v==='string'?JSON.parse(v):v;
- const ids=v=>Array.isArray(v)&&v.length&&v.every(x=>id(x))&&new Set(v.map(id)).size===v.length?sortIds(v.map(id)):null;
+ const ids=(v,allowEmpty=false)=>Array.isArray(v)&&(allowEmpty||v.length>0)&&v.every(x=>id(x))&&new Set(v.map(id)).size===v.length?sortIds(v.map(id)):null;
  for(const r of audits){
   let before,after;try{before=parse(r.before_json);after=parse(r.after_json);}catch(e){throw invalid();}
-  const b=ids(before?.client_ids),a=ids(after?.client_ids),ba=ids(before?.account_ids),aa=ids(after?.account_ids);
+  const b=ids(before?.client_ids),a=ids(after?.client_ids),ba=ids(before?.account_ids,true),aa=ids(after?.account_ids,true);
   const g=id(r.entity_id),audit=id(r.id);
   if(!audit||auditIds.has(audit)||!g||groups.has(g)||r.action_type!==ORIGINAL_ACTION||r.entity_type!=='clients'||![1,9].includes(id(r.staff_id))||
     id(before?.source_staff_id)!==4||id(after?.target_staff_id)!==1||!b||!a||!same(a,b)||g!==a[0]||!ba||!aa||!same(ba,aa)||a.some(x=>lines.has(x)))throw invalid();

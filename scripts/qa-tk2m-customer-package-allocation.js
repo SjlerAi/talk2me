@@ -73,6 +73,7 @@ test('original cohort is recovered only from the exact historical source and tar
  const ev=(entity_id,client_ids,account_ids=[21])=>({id:entity_id+1000,staff_id:9,action_type:'temporary_johnny_individual_reassigned',entity_type:'clients',entity_id,before_json:JSON.stringify({source_staff_id:4,client_ids,account_ids}),after_json:JSON.stringify({target_staff_id:1,client_ids,account_ids})});
  const a=ev(11,[11,12]),b=ev(13,[13],[22]),opt={expectedLines:3,expectedGroups:2};
  assert.deepEqual(svc.parseCohort([a,b],opt),{ids:[11,12,13],groupCount:2});
+ assert.deepEqual(svc.parseCohort([a,ev(13,[13],[])],opt),{ids:[11,12,13],groupCount:2}); // Original audit may record no canonical account; later ownership checks still refuse transfer.
  assert.throws(()=>svc.parseCohort([a,b]),/could not be verified exactly/);
  for(const change of [
  v=>v.after_json=JSON.stringify({target_staff_id:5,client_ids:[13],account_ids:[22]}),
