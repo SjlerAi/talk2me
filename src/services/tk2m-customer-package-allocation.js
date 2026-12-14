@@ -218,15 +218,9 @@ function selection(data,actor,raw){
  const fingerprint=digest({actor:id(actor.id),source,target,mode,ids:sortIds(ids),groups:selected.map(g=>[g.id,g.revision,g.lines.map(l=>l.id)]),accounts:[...accounts].map(([k,a])=>[k,a.revision])});
  return {ids:sortIds(ids),mode,source,target,person,recipient,groups:selected,accounts:[...accounts.values()],count,fingerprint};
 }
-async function apply(db,actor,pending,now=Date.now()){
- if(!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
- const c=await db.getConnection();
- try{
-  await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();
-  const staffIds=sortIds(uniq([id(actor.id),pending.source,pending.target]));
-  await c.query('SELECT id FROM staff_users WHERE id IN ('+marks(staffIds)+') ORDER BY id FOR UPDATE',staffIds);
-  const p=selection(await load(c),actor,pending);
-  if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or customer identity changed after review. No changes were saved.');
+// Internal writer: the caller must hold a serializable transaction and have
+// just rebuilt and verified the selection and its evidence fingerprint.
+async function persistPlan(c,actor,p,reconciliation=null){
   for(const a of p.accounts){
    const [changed]=await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(a.selectedIds)+') AND assigned_staff_id=?',[p.target,id(actor.id),...a.selectedIds,p.source]);
    if(Number(changed.affectedRows)!==a.selectedIds.length)throw fail(409,'Assignment update count changed. Nothing was saved.');
@@ -239,10 +233,21 @@ async function apply(db,actor,pending,now=Date.now()){
    if(!same(lineScope.mapping(proof),a.nextAssignments)||id(account?.assigned_staff_id)!==a.nextCanonical)throw fail(409,'Assignment verification failed. Nothing was saved.');
    const action=a.split||a.marker?lineScope.ACTION:'account_reassigned';
    const before={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.canonicalOwner,line_assignments:lineScope.mapping(a.assignments),client_ids:a.selectedIds,staff_id:p.source};
-   const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.nextCanonical,line_assignments:a.nextAssignments,client_ids:a.selectedIds,staff_id:p.target,mode:p.mode,split:a.split,batch:p.fingerprint};
-   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),action,'customer_accounts',a.id,a.split?'Owner-confirmed original batch individual line allocation':'Standalone customer package allocation',JSON.stringify(before),JSON.stringify(after)]);
+   const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.nextCanonical,line_assignments:a.nextAssignments,client_ids:a.selectedIds,staff_id:p.target,mode:p.mode,split:a.split,batch:p.fingerprint,...(reconciliation?{reconciliation}: {})};
+   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),action,'customer_accounts',a.id,reconciliation?'Owner-authorised original cohort existing consultant reconciliation':a.split?'Owner-confirmed original batch individual line allocation':'Standalone customer package allocation',JSON.stringify(before),JSON.stringify(after)]);
   }
+}
+async function apply(db,actor,pending,now=Date.now()){
+ if(!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
+ const c=await db.getConnection();
+ try{
+  await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();
+  const staffIds=sortIds(uniq([id(actor.id),pending.source,pending.target]));
+  await c.query('SELECT id FROM staff_users WHERE id IN ('+marks(staffIds)+') ORDER BY id FOR UPDATE',staffIds);
+  const p=selection(await load(c),actor,pending);
+  if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or customer identity changed after review. No changes were saved.');
+  await persistPlan(c,actor,p);
   await c.commit();return {customers:p.groups.length,lines:p.count,recipient:p.recipient.name};
  }catch(e){await c.rollback();throw e;}finally{c.release();}
 }
-module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,MAX_LINES,MAX_GROUPS};
+module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,persistPlan,MAX_LINES,MAX_GROUPS};

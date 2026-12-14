@@ -106,6 +106,13 @@ async function main(){
    await measure(page,390,scheme,'direct single-customer transfer');
    await page.setContent(render({...svc.list(data,{source:'all'}),view:'list',receipt:null}));
    assert.equal(await page.locator('.quick-transfer').count(),0);
+   const report={active:712,original:712,eligibleGroups:2,eligibleLines:5,batchLines:5,batchGroups:2,buckets:{eligible:{label:'Verified match ready to transfer',groups:2,lines:5},protected:{label:'Protected ownership, worklist, fixed service or claim',groups:1,lines:2}},summary:[{name:'Synthetic recipient',groups:2,lines:5}],allRecipients:[{name:'Synthetic recipient',groups:2,lines:5}]};
+   for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:850});
+    await page.setContent(render({view:'reconcile',key:'b'.repeat(64),report,receipt:{groups:1,lines:2,recipients:[{name:'Synthetic recipient',groups:1,lines:2}]}}));
+    await measure(page,width,scheme,'reconciliation preview');
+    assert.equal(await page.getByRole('button',{name:'Confirm automatic transfer of 5 lines'}).count(),1);
+   }
    await ctx.close();
   }
  }finally{await browser.close();}

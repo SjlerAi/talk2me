@@ -1,6 +1,7 @@
 'use strict';
 const express=require('express'),crypto=require('node:crypto');
 const svc=require('../services/tk2m-customer-package-allocation');
+const reconcile=require('../services/tk2m-original-cohort-reconciliation');
 const PATH='/temporary/customer-package-allocation';
 const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
@@ -25,10 +26,32 @@ function createRouter({db,requireAuth,now=Date.now}){
   try{
    const data=await svc.snapshot(db,d=>{if(!svc.allowed(req.session.user,d.staff))throw Object.assign(new Error('Access denied.'),{status:403,expose:true});return svc.list(d,raw);});
    const receipt=req.session.packageAllocationReceipt||null;delete req.session.packageAllocationReceipt;
-   show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,selectionNotice:notice,selectionState:selection});
+   show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,reconciliationAvailable:now()<reconcile.CLOSE_AT,selectionNotice:notice,selectionState:selection});
   }catch(e){handle(res,e,next);}
  }
  router.get(PATH,(req,res,next)=>renderList(req,res,next,{}));
+ router.get(PATH+'/reconcile',async(req,res,next)=>{
+  if(now()>=reconcile.CLOSE_AT)return res.redirect(303,PATH);
+  delete req.session.packageReconciliationPending;
+  try{
+   const p=await reconcile.snapshot(db,d=>reconcile.plan(d,req.session.user));
+   const key=token();
+   if(p.batchLines)req.session.packageReconciliationPending={key,actor:Number(req.session.user.id),fingerprint:p.fingerprint,expires:now()+600000};
+   const receipt=req.session.packageReconciliationReceipt||null;delete req.session.packageReconciliationReceipt;
+   // Do not render identity evidence, outside records, or internal plans.
+   const {plans,fingerprint,...report}=p;
+   show(res,{view:'reconcile',csrf:req.session.packageAllocationCsrf,key,report,receipt});
+  }catch(e){handle(res,e,next);}
+ });
+ router.post(PATH+'/reconcile/confirm',async(req,res,next)=>{
+  const p=req.session.packageReconciliationPending;
+  if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key)||now()>=reconcile.CLOSE_AT)return deny(res,409,'Invalid or expired reconciliation. Reopen the allocation page.');
+  delete req.session.packageReconciliationPending;
+  try{
+   req.session.packageReconciliationReceipt=await reconcile.apply(db,req.session.user,p,now());
+   res.redirect(303,PATH+'/reconcile');
+  }catch(e){if(e.expose)return renderList(req,res,next,{}, {notice:e.message,status:e.status});handle(res,e,next);}
+ });
  router.post(PATH+'/filter',(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   return renderList(req,res,next,req.body);
