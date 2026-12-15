@@ -1471,6 +1471,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/tk2m-staff-client-portfolio.ejs",
+      "group": "administration and other",
+      "kind": "screen-or-state",
+      "route": "/backoffice/staff-client-portfolio",
+      "purpose": "Permanent staff portfolio distribution, recorded gains, package and customer drill-down",
+      "scope": "Whole active CRM, read-only; separate from temporary allocation",
+      "roles": "Owner, Manager and existing Admin management role; live staff record verified",
+      "disposition": "Canonical Administration reporting screen; retain temporary allocation separately",
+      "evidence": "Source developed, exact CI and HP live acceptance pending",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/uat-deals.ejs",
       "group": "administration and other",
       "kind": "screen-or-state",
