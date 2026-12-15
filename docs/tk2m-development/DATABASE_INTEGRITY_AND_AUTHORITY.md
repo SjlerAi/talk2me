@@ -1,0 +1,82 @@
+# TK2M database integrity and authority register — phase 1
+
+15 December 2026, Lenovo workstream, issue #457. Production/integration observed: `3cdb3b22ea2c40af01328b21828431460fee10ed`; authenticated owner release receipt 15:02 SAST, acknowledged HOLD `560404c07a2bc187e77de08dcd74a9fd4baff472`. The original 712-line customer redistribution is complete. This register concerns the whole operational CRM, not a second redistribution. HP is developing Staff Client Portfolio and is the exclusive production release operator.
+
+## First verified findings
+
+Read-only consistent snapshots on the authoritative production database `talk_crm_stage` (historical name), exact deployed source; aggregate outputs only. 3,208 active CRM client rows. The deployed ownership preview's 937 missing direct assignments across 358 account groups and exact fingerprint `df5a8bdb665a649719dfb0f6c09673bfc593e75d2f962dc32b18933d4f8b4388` are unchanged.
+
+| Preview category | Missing rows | Current sibling fallback matches recorded canonical owner | Different | No canonical owner | 90-day next upgrade date |
+|---|---:|---:|---:|---:|---:|
+| Proposed insert only | 331 | 331 | 0 | 0 | 25 |
+| Canonical consistent, master corroboration needed | 294 | 294 | 0 | 0 | 47 |
+| Technical follow-up | 197 | 197 | 0 | 0 | 21 |
+| Exception | 115 | 104 | 7 | 4 | 14 |
+| Total | 937 | 926 | 7 | 4 | 107 |
+
+Both legacy most-recent sibling and scope-guarded sibling lookups gave the same aggregate result in this snapshot; no original-cohort line-scope marker among the 937. One of the seven different-owner lines has a next upgrade date within 90 days; one has a populated birthday field (possibly the same line). No inference about birthday due dates or real UI access failures. Matching a canonical owner does not establish that the owner is correct or prove that all consumers use the same policy. No inserts, updates, migrations or release control changes performed.
+
+| Referential check | Exceptions |
+|---|---:|
+| Active client with non-null canonical account reference missing target | 0 |
+| Active assignment missing client | 0 |
+| Fixed account non-null canonical reference missing target | 0 |
+| Fixed service missing fixed-account target | 0 |
+| Active assignment pointing to unavailable staff | 4 |
+| Active canonical account pointing to unavailable staff | 1 |
+| Active assignment linked to inactive client | 3 |
+
+The four unavailable-owner assignments all refer to active lines; zero have next upgrade dates within 90 days or open upgrade items. The one unavailable canonical owner has one active mobile line, zero active fixed accounts. Of three inactive lines with active assignment rows, two have next upgrade dates in 90 days, zero have open upgrade items; preserve their lifecycle and dates, investigate provenance. Counts may overlap.
+
+| Work scope | Total | Null recipient | Unavailable recipient | Missing referenced customer | Inactive customer |
+|---|---:|---:|---:|---:|---:|
+| Tasks unread/seen/in_progress | 261 | 0 | 4 | 0 | 3 |
+| Followups open | 1 | 0 | 0 | 0 | 0 |
+| Upgrade items not upgraded/declined | 738 | 0 | 0 | 0 | 0 |
+
+These checks are bounded by the exact statuses and joins. They do not constitute a full database integrity certification. Unavailable staff means referenced staff missing, inactive or deleted. Preserve all valid customer/service records, history and work. The prior four legacy-profile customer records must not be deleted or deactivated as test data without specific proof.
+
+## Core data dictionary — working authority map
+
+Field authority must be proven from live schema, existing write paths, supplier provenance and owner business rules. This is the initial register, not a migration specification.
+
+| Entity | Role and key fields | Authority / caveat |
+|---|---|---|
+| clients | id, account_id, account_number, is_active, lifecycle_status, line_status, cell_number(_normalised), package_name, previous/next_upgrade_date, contract_term_months, source_system | Operational mobile CRM record; retain individual contract and service lifecycle. Never merge by phone/name alone. Supplier evidence can disagree. |
+| customer_accounts | id, account_number(_normalised), assigned_staff_id, assignment_confirmed_at, account_status | Canonical customer/account grouping and account ownership evidence; not universal authority over explicitly allocated individual lines. |
+| client_assignments | client_id, account_number, assigned_staff_id, is_active, updated_at | Exact mobile assignment evidence; existing unique client key and historical rows must be preserved. Missing row does not mean customer has no owner. |
+| fixed_accounts | id, account_id, linked_client_id, linked_mobile_account_number, account_status, assigned_staff_id | Fixed-service account identity and ownership; preserve distinct verified links. |
+| fixed_services | id, fixed_account_id, service_status, solution_id, package_name | Individual fixed service. Do not count fixed accounts as services. |
+| staff_users | id, role, is_active, deleted_at | Staff availability and role; not proof of ownership. |
+| crm_master_active / crm_master_runs | current run pointer and readiness | Published master snapshot selector; retain provenance. |
+| crm_master_customers / crm_master_services / crm_master_service_sources | customer_key/service_key and CRM/supplier/fixed references, link_state and verification_state | Evidence and cross-source link register; absence is not a proven contradiction, conflicting links must remain reviewable. |
+| mobile_base_current | supplier phone and account core, CRM references | Supplier evidence, not permission to transfer ownership. |
+| crm_v_master_clients / crm_v_master_actionable_upgrades | CRM fields plus master links | Derived operational read models, not independent records to edit. |
+| data_change_requests | request type, target scope, decision/status | Approval history and pending ownership evidence. |
+| audit_log | action_type, entity_type, entity_id, before/after evidence, timestamp | Preserve history, explicit allocation scope and chronology. Not every historical consultant event establishes current ownership. |
+| staff_tasks / customer_followups | assigned_to, related client, status | Work responsibility independent of account ownership; do not silently transfer. |
+| tk2m_upgrade_worklists / tk2m_upgrade_worklist_items | recipient_staff_id and per-client outcome | Upgrade work responsibility and completion history; protected transactional handover only. |
+
+## Consumer matrix — first source review
+
+| Consumer | Current source behavior | Investigation |
+|---|---|---|
+| Account Assignments / ownership preview | Grouped ownership evidence via customer-ownership-evidence; canonical, exact line, fixed and pending evidence | Reference verified group scope and exception classification. |
+| Master customer search | master-customer-search; canonical account owner, exact scoped lines, sibling evidence and management policy | Compare visibility/search/detail by role with synthetic mixed, conflict and canonical-only examples; never widen access. |
+| Customer 360 / note default | customer-360-safe; exact assignment first, otherwise most recent matching-account assignment; canonical account queried separately | Reproduce conflicting default and displayed ownership; do not choose a winner solely by recency. |
+| Zippy owner queries | zippy-owner-queries; scope-guarded matching-account fallback for birthdays and staff-filtered upgrades | Compare reporting results and ambiguity handling. Preserve owner-only bridge. |
+| Upgrade reporting/worklists | master-derived operational views plus current staff ownership and worklist recipients | Complete exact query-path review; date eligibility is not a work assignment. |
+| Staff Client Portfolio (HP) | New separate read-only implementation | Share canonical-only, exact direct, mixed scope and conflict distinctions, without changing HP files. |
+| Tasks/reminders/communications and other CRM routes | Not fully audited yet | Map all actual ownership consumers, then test role-specific behavior. |
+
+Source reviewed at exact baseline in `src/services/customer-ownership-evidence.js`, `src/services/tk2m-cohort-line-scope.js`, `src/services/master-customer-search.js`, `src/routes/customer-360-safe.js`, `src/services/zippy-owner-queries.js`, `src/routes/client-assignment-centre.js`, and initial upgrade reporting paths. This is not a claim of completed source-wide coverage.
+
+## Next execution order
+
+1. Reproduce actual consumer discrepancies on synthetic data; prioritize seven different-owner cases and unavailable staff/work. Confirm required policy with owner only where evidence cannot establish authority.
+2. Define common, conservative ownership resolution states (verified exact, verified account-level, intentional line-scoped, missing, conflicting, unavailable). Do not flatten mixed ownership, widen access, or silently route work to a guessed owner.
+3. Add targeted regression tests to the affected existing readers and writers, then reconcile exact focused code with HP under V4.2. No redundant cleanup centre.
+4. Decide which of the 331, 110 and further records genuinely need direct assignment creation only after consumer requirements are proven. Any actual production correction requires separate explicit approval, fresh locked scope, verified backup/recovery, transactional proof and preservation checks.
+5. Continue duplicate/inactive cleanup under #421/#416, permanent reassignment and work handover under #445, search/performance and role-specific QA. Retire temporary facilities only through separately reviewed change.
+
+No production correction, release or role modification is authorised by this document.
