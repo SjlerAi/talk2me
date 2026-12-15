@@ -211,8 +211,8 @@ async function run(){
   await assert.rejects(()=>completeConfirm(complete,staff),/restricted/);
   await db.query("UPDATE clients SET package_name='Synthetic changed outside' WHERE id=901");
   await assert.rejects(()=>completeConfirm(complete),/changed after review/);
-  const fresh=await completePreview(),beforeComplete=(await db.query('SELECT * FROM clients ORDER BY id'))[0],unrelatedBefore=(await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0];
-  const outcome=await completeConfirm(fresh);assert.equal(outcome.lines,3);assert.equal(outcome.fixedCount,1);
+  const freshComplete=await completePreview(),beforeComplete=(await db.query('SELECT * FROM clients ORDER BY id'))[0],unrelatedBefore=(await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0];
+  const outcome=await completeConfirm(freshComplete);assert.equal(outcome.lines,3);assert.equal(outcome.fixedCount,1);
   const [completedLines]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,901,902) ORDER BY client_id');
   assert.deepEqual(scope.mapping(completedLines),[[33,5],[34,5],[901,5],[902,4]]);
   const [completedAccounts]=await db.query('SELECT id,assigned_staff_id FROM customer_accounts WHERE id IN (17,901,902) ORDER BY id');
@@ -221,7 +221,7 @@ async function run(){
   const [[completedWork]]=await db.query('SELECT i.status,w.recipient_staff_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE i.id=901');assert.equal(completedWork.status,'pending');assert.equal(Number(completedWork.recipient_staff_id),5);
   assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],beforeComplete);
   assert.deepEqual((await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0],unrelatedBefore);
-  await assert.rejects(()=>completeConfirm(fresh),/changed after review/);
+  await assert.rejects(()=>completeConfirm(freshComplete),/changed after review/);
   console.log('TK2M_COMPLETE_CUSTOMER_TRANSFER_PASS split=true verified_outside=true fixed=true non_owner_worklist=true unrelated_preserved=true stale_rejected=true');
  }finally{await db.end();}
 }
