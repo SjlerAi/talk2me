@@ -9,6 +9,11 @@ const activeAccount=a=>a&&['active','provisional'].includes(key(a.account_status
 const fail=(status,message)=>Object.assign(Error(message),{status,expose:true});
 const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&!isNaN(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
 const addDays=(x,n)=>new Date(Date.parse(x+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+function packageSelection(raw){
+ const values=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];
+ if(values.length>200||values.some(v=>typeof v!=='string'||v.length>255))throw fail(400,'Choose valid package filters.');
+ return [...new Set(values.map(key).filter(Boolean))];
+}
 function filters(raw,today){
  const rolling={today:1,d7:7,d30:30,d60:60,d90:90};
  const period=raw.period==='week'?'d7':raw.period==='month'?'d30':Object.hasOwn(rolling,raw.period)||raw.period==='custom'?raw.period:'d30';
@@ -17,7 +22,7 @@ function filters(raw,today){
  const staff=raw.staff==null||raw.staff===''?'':raw.staff==='review'?'review':id(raw.staff);
  if(staff===null)throw fail(400,'Choose a valid staff member.');
  const status=['all','current','historical','prospect'].includes(raw.status)?raw.status:'all';
- return {period,from,to,staff,status,q:typeof raw.q==='string'?key(raw.q).slice(0,100):'',pkg:typeof raw.pkg==='string'?key(raw.pkg).slice(0,255):'',page:Math.max(1,Math.min(10000,Math.floor(Number(raw.page)||1)))};
+ return {period,from,to,staff,status,q:typeof raw.q==='string'?key(raw.q).slice(0,100):'',packages:packageSelection(raw.packages??raw.pkg),page:Math.max(1,Math.min(10000,Math.floor(Number(raw.page)||1)))};
 }
 const mapRows=(rows,f)=>{const m=new Map();for(const r of rows){const k=f(r);if(k==null||k==='')continue;if(!m.has(k))m.set(k,[]);m.get(k).push(r);}return m;};
 const uniq=x=>[...new Set(x.filter(Boolean))];
@@ -25,6 +30,8 @@ const json=x=>{try{return typeof x==='string'?JSON.parse(x):x;}catch{return null
 const mask=x=>clean(x)?'…'+clean(x).slice(-4):'—';
 const packageName=x=>clean(x)||'Package not recorded';
 function build(data,f){
+ const chosen=packageSelection(f.packages?.length?f.packages:f.pkg),chosenSet=new Set(chosen);
+ f={...f,packages:chosen};delete f.pkg;
  const staff=data.staff.filter(activeStaff).map(u=>({id:id(u.id),name:clean(u.full_name)})).sort((a,b)=>a.name.localeCompare(b.name));
  const staffById=new Map(staff.map(u=>[u.id,u]));
  if(f.staff!==''&&f.staff!=='review'&&!staffById.has(f.staff))throw fail(404,'Staff member not found.');
@@ -98,20 +105,25 @@ function build(data,f){
  function summarize(services){
   const ids=new Set(services.map(s=>s.group)),newServices=services.filter(s=>gains.has(s.key));
   const newGroups=[...ids].filter(i=>groups.get(i).services.every(s=>gains.has(s.key))).length;
-  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,unknownStatus:services.filter(s=>s.type==='Mobile'&&s.status==='unknown').length,current:services.filter(s=>s.current).length,historical:services.filter(s=>!s.current&&s.lifecycle!=='prospect').length,prospects:services.filter(s=>s.lifecycle==='prospect').length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
+  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,unknownStatus:services.filter(s=>s.type==='Mobile'&&s.status==='unknown').length,activeMobile:services.filter(s=>s.type==='Mobile'&&s.current).length,inactiveMobile:services.filter(s=>s.type==='Mobile'&&!s.current&&s.lifecycle!=='prospect'&&s.status!=='cancelled').length,cancelledMobile:services.filter(s=>s.type==='Mobile'&&s.lifecycle!=='prospect'&&s.status==='cancelled').length,current:services.filter(s=>s.current).length,historical:services.filter(s=>!s.current&&s.lifecycle!=='prospect').length,prospects:services.filter(s=>s.lifecycle==='prospect').length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
  }
  const rows=staff.map(u=>({...u,...summarize(items.filter(s=>s.staffId===u.id)),transferIn:moves.get(u.id)?.in||0,transferOut:moves.get(u.id)?.out||0}));
  rows.push({id:'review',name:'Unallocated / review',...summarize(items.filter(s=>!s.staffId)),transferIn:null,transferOut:null});
  const total=summarize(items),staffScope=f.staff===''?items:items.filter(s=>f.staff==='review'?!s.staffId:s.staffId===f.staff),scope=staffScope.filter(s=>f.status==='current'?s.current:f.status==='historical'?!s.current&&s.lifecycle!=='prospect':f.status==='prospect'?s.lifecycle==='prospect':true);
+ const catalog=new Map(items.map(s=>[key(s.package),s.package]));
+ for(const k of chosen)if(!catalog.has(k))catalog.set(k,k);
+ const searchGroups=f.q?new Set(scope.filter(s=>s.search.includes(f.q)).map(s=>s.group)):null;
+ const searched=scope.filter(s=>!searchGroups||searchGroups.has(s.group));
  const packages=new Map();
- for(const s of scope){const k=key(s.package);if(!packages.has(k))packages.set(k,[]);packages.get(k).push(s);}
- const breakdown=[...packages].map(([key,ss])=>({key,label:ss[0].package,...summarize(ss)})).sort((a,b)=>b.total-a.total||a.label.localeCompare(b.label));
- const matches=scope.filter(s=>(!f.pkg||key(s.package)===f.pkg)&&(!f.q||groups.get(s.group).services.some(t=>t.search.includes(f.q))));
+ for(const s of searched){const k=key(s.package);if(!packages.has(k))packages.set(k,[]);packages.get(k).push(s);}
+ const packageOptions=[...catalog].map(([key,label])=>({key,label,...summarize(packages.get(key)||[])})).sort((a,b)=>a.label.localeCompare(b.label));
+ const breakdown=packageOptions.filter(p=>chosenSet.size?chosenSet.has(p.key):p.total>0);
+ const matches=searched.filter(s=>!chosenSet.size||chosenSet.has(key(s.package)));
  const selectedIds=new Set(matches.map(s=>s.group)),selected=[...groups.values()].filter(g=>selectedIds.has(g.id)).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
  const pageSize=25,pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(f.page,pages);
- const scopeSet=new Set(scope),matchSet=new Set(matches);
- const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,status:s.status,lifecycle:s.lifecycle,current:s.current,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
- return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,scopeTotal:summarize(scope),breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
+ const matchSet=new Set(matches);
+ const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>matchSet.has(s)).map(s=>({type:s.type,status:s.status,lifecycle:s.lifecycle,current:s.current,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
+ return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,scopeTotal:summarize(matches),packageOptions,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
 }
 async function load(db,f,actor){
  const c=await db.getConnection();
