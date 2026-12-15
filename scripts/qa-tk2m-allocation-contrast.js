@@ -137,9 +137,9 @@ async function main(){
     await page.setViewportSize({width,height:850});await page.goto(origin+pp);
     assert.equal(await page.getByRole('heading',{name:'Staff Client Portfolio'}).count(),1);
     await page.getByRole('link',{name:'Synthetic staff',exact:true}).click();
-    assert.match(page.url(),/staff=4/);assert.equal(await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).count(),1);
+    assert.match(page.url(),/staff=4/);await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).waitFor({state:'visible',timeout:10000});
     await page.getByRole('link',{name:'Synthetic data',exact:true}).click();
-    assert.match(page.url(),/pkg=synthetic\+data/);
+    assert.match(page.url(),/pkg=synthetic\+data/);await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).waitFor({state:'visible',timeout:10000});
     await page.locator('.scp details summary').last().click();assert.equal(await page.locator('.scp .service').count(),1);
     assert.ok(await page.locator('.scp .service').first().isVisible());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Portfolio horizontal overflow '+width);
