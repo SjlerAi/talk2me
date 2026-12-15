@@ -203,7 +203,7 @@ async function run(){
   await db.query("INSERT INTO fixed_accounts(id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id) VALUES(901,17,'QA-fixed-901','QA-FIXED-901',33,'QA-17','active',1)");
   await db.query("INSERT INTO staff_tasks(id,type,title,message,status,assigned_to,created_by) VALUES(901,'task','Upgrade worklist','Synthetic open work','unread',4,1); INSERT INTO staff_task_workflow(task_id,workflow_state) VALUES(901,'active'); INSERT INTO tk2m_upgrade_worklists(id,recipient_staff_id,task_id,created_by) VALUES(901,4,901,1); INSERT INTO tk2m_upgrade_worklist_items(id,client_id,status,worklist_id) VALUES(901,33,'pending',901)");
   const completePreview=(ids=[33])=>svc.snapshot(db,d=>svc.completeSelection(d,owner,{mode:'complete',target:5,ids,packages:'Premium'}),{complete:true});
-  const completeConfirm=(p,actor=owner)=>svc.applyComplete(db,actor,{actor:actor.id,ids:p.ids,mode:p.mode,target:p.target,fingerprint:p.fingerprint,expires:Date.now()+60000});
+  const completeConfirm=(p,actor=owner)=>svc.applyComplete(db,actor,{actor:actor.id,ids:p.ids,mode:p.mode,target:p.target,destinations:p.destinations,fingerprint:p.fingerprint,expires:Date.now()+60000});
   const complete=await completePreview();
   assert.equal(complete.count,3);assert.equal(complete.fixedCount,1);
   assert.deepEqual(complete.groups[0].lines.map(l=>l.id),[33,34,901]);
@@ -230,6 +230,23 @@ async function run(){
   const batch=await completePreview([33,35]);assert.equal(batch.count,5);assert.equal(batch.fixedCount,1);assert.equal(batch.movedLines,2);assert.equal(batch.movedFixed,0);
   const batchResult=await completeConfirm(batch);assert.equal(batchResult.movedLines,2);
   const [batchProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,35,36,901,902) ORDER BY client_id');assert.deepEqual(scope.mapping(batchProof),[[33,5],[34,5],[35,5],[36,5],[901,5],[902,4]]);
+  // Mixed recipients must commit as one transaction, including rollback
+  // of the first recipient if a later selected fixed service is refused.
+  const mixedPreview=()=>svc.snapshot(db,d=>svc.completeSelection(d,owner,{mode:'mixed',destinations:[[33,4],[35,1]]}),{complete:true});
+  const mixed=await mixedPreview();assert.equal(mixed.groups.length,2);assert.equal(mixed.count,5);assert.equal(mixed.fixedCount,1);
+  assert.deepEqual(mixed.groups.map(g=>[g.id,g.target]),[[33,4],[35,1]]);
+  const beforeMixed=(await db.query('SELECT * FROM client_assignments ORDER BY id'))[0];
+  const beforeMixedAccounts=(await db.query('SELECT * FROM customer_accounts ORDER BY id'))[0];
+  await db.query("CREATE TRIGGER qa_refuse_second_recipient BEFORE UPDATE ON client_assignments FOR EACH ROW BEGIN IF OLD.client_id=35 AND NEW.assigned_staff_id=1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic second recipient refused'; END IF; END");
+  try{await assert.rejects(()=>completeConfirm(mixed),/Synthetic second recipient refused/);}finally{await db.query('DROP TRIGGER qa_refuse_second_recipient');}
+  assert.deepEqual((await db.query('SELECT * FROM client_assignments ORDER BY id'))[0],beforeMixed);
+  assert.deepEqual((await db.query('SELECT * FROM customer_accounts ORDER BY id'))[0],beforeMixedAccounts);
+  const [[fixedAfterRollback]]=await db.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=901');assert.equal(Number(fixedAfterRollback.assigned_staff_id),5);
+  const resultMixed=await completeConfirm(mixed);assert.equal(resultMixed.customers,2);assert.equal(resultMixed.recipients.length,2);
+  const [mixedProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,35,36,901,902) ORDER BY client_id');assert.deepEqual(scope.mapping(mixedProof),[[33,4],[34,4],[35,1],[36,1],[901,4],[902,4]]);
+  const [[mixedFixed]]=await db.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=901');assert.equal(Number(mixedFixed.assigned_staff_id),4);
+  await assert.rejects(()=>completeConfirm(mixed),/changed after review/);
+  console.log('TK2M_MIXED_RECIPIENT_BATCH_PASS distinct_recipients=true whole_customer=true atomic_rollback=true fixed=true');
   console.log('TK2M_COMPLETE_CUSTOMER_TRANSFER_PASS split=true verified_outside=true fixed=true non_owner_worklist=true unrelated_preserved=true stale_rejected=true');
  }finally{await db.end();}
 }
