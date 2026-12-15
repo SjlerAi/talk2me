@@ -60,8 +60,11 @@ function parseCohort(audits,{expectedLines=ORIGINAL_LINES,expectedGroups=ORIGINA
  if(groups.size!==expectedGroups||lines.size!==expectedLines)throw invalid();
  return {ids:sortIds([...lines]),groupCount:groups.size};
 }
-async function bounded(conn,sql,limit,params=[]){
- const [rows]=await conn.query('SET STATEMENT max_statement_time=4 FOR '+sql+' LIMIT '+(limit+1),params);
+// Keep finite per-statement budgets. The outside-cohort relationship scan joins
+// the master view for every active outside line and is measurably more expensive.
+// Do not omit that scan or weaken the relationship/ownership guards.
+async function bounded(conn,sql,limit,params=[],seconds=4){
+ const [rows]=await conn.query('SET STATEMENT max_statement_time='+seconds+' FOR '+sql+' LIMIT '+(limit+1),params);
  if(!Array.isArray(rows)||rows.length>limit)throw fail(503,'The inventory is too large to verify completely. No partial result or transfer is allowed.');
  return rows;
 }
@@ -72,7 +75,7 @@ async function load(conn){
  const rows=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id IN (?) ORDER BY c.id",10000,[cohort.ids]);
  // Outside-batch records are read only as account-link safety evidence. No name,
  // phone, ID, package or current owner is requested or rendered for them.
- const externalLinks=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,v.master_account_number FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id NOT IN (?) ORDER BY c.id",10000,[cohort.ids]);
+ const externalLinks=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,v.master_account_number FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id NOT IN (?) ORDER BY c.id",10000,[cohort.ids],12);
  const accounts=await bounded(conn,'SELECT id,account_number,account_number_normalised,display_name,account_status,assigned_staff_id,assignment_confirmed_at FROM customer_accounts ORDER BY id',15000);
  const assignments=await bounded(conn,'SELECT id,client_id,account_number,assigned_staff_id,updated_at FROM client_assignments WHERE is_active=1 ORDER BY id',20000);
  const fixed=await bounded(conn,'SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts ORDER BY id',10000);
@@ -243,14 +246,22 @@ async function persistPlan(c,actor,p,reconciliation=null,{deferHandover=false}={
 async function apply(db,actor,pending,now=Date.now()){
  if(!pending||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
  const c=await db.getConnection();
+ let preflight=true;
  try{
   await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();
   const staffIds=sortIds(uniq([id(actor.id),pending.source,pending.target]));
   await c.query('SELECT id FROM staff_users WHERE id IN ('+marks(staffIds)+') ORDER BY id FOR UPDATE',staffIds);
   const p=selection(await load(c),actor,pending);
   if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or customer identity changed after review. No changes were saved.');
+  preflight=false; // Never offer an automatic replay once a write or commit may have started.
   await persistPlan(c,actor,p);
   await c.commit();return {customers:p.groups.length,lines:p.count,recipient:p.recipient.name};
- }catch(e){await c.rollback();throw e;}finally{c.release();}
+ }catch(e){
+  await c.rollback();
+  if(preflight&&(Number(e?.errno)===1969||e?.code==='ER_STATEMENT_TIMEOUT')){
+   throw Object.assign(fail(503,'The database took too long to verify linked accounts. No transfer was saved.'),{retryablePreflight:true});
+  }
+  throw e;
+ }finally{c.release();}
 }
 module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,persistPlan,MAX_LINES,MAX_GROUPS};
