@@ -11,7 +11,7 @@ const chosenIds=value=>(Array.isArray(value)?value:[value]).filter(v=>typeof v==
 function reviewState(body){
  return {target:chosenIds(body.target)[0]||null,groups:body.quick==='1'?[]:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:body.quick==='1'?[]:chosenIds(body.line).slice(0,svc.MAX_LINES),quickGroup:body.quick==='1'&&chosenIds(body.group).length===1?chosenIds(body.group)[0]:null};
 }
-const guidance=mode=>mode==='whole'?'Tick at least one entire customer portfolio below, then choose Review entire customer transfer.':'Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead.';
+const guidance=mode=>['whole','complete'].includes(mode)?'Tick at least one entire customer portfolio below, then choose Review entire customer transfer.':'Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead.';
 function createRouter({db,requireAuth,now=Date.now}){
  const router=express.Router(),show=(res,data)=>res.render('tk2m-customer-package-allocation',{layout:false,path:PATH,...data});
  const deny=(res,status,message)=>res.status(status).type('text/plain').send(message);
@@ -71,17 +71,17 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   delete req.session.packageAllocationPending;
   try{
-   const mode=req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:mode==='whole'?req.body.group:req.body.line};
-   if(req.body.quick==='1'&&(mode!=='whole'||typeof req.body.group!=='string'||chosenIds(req.body.group).length!==1||req.body.line!=null))return renderList(req,res,next,req.body,{notice:'Choose exactly one customer and a consultant for this transfer. Nothing was transferred.',selection:reviewState(req.body),status:400});
-   if(!['whole','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
+   const mode=req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:['whole','complete'].includes(mode)?req.body.group:req.body.line};
+   if(req.body.quick==='1'&&(!['whole','complete'].includes(mode)||typeof req.body.group!=='string'||chosenIds(req.body.group).length!==1||req.body.line!=null))return renderList(req,res,next,req.body,{notice:'Choose exactly one customer and a consultant for this transfer. Nothing was transferred.',selection:reviewState(req.body),status:400});
+   if(!['whole','complete','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
    if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
-   const p=await svc.snapshot(db,d=>svc.selection(d,req.session.user,raw));
+   const p=await svc.snapshot(db,d=>mode==='complete'?svc.completeSelection(d,req.session.user,raw):svc.selection(d,req.session.user,raw),{complete:mode==='complete'});
    const key=token();
    req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,fingerprint:p.fingerprint,expires:now()+600000};
    show(res,{view:'review',csrf:req.session.packageAllocationCsrf,key,plan:p});
   }catch(e){
    if(e.expose&&[400,409].includes(e.status)){
-    const notice=e.message==='Choose a valid, bounded set of customers or lines.'?'Choose a valid selection of up to '+(req.body.mode==='whole'?svc.MAX_GROUPS+' customer groups':svc.MAX_LINES+' individual lines')+' per review. Nothing was transferred.':e.message;
+    const notice=e.message==='Choose a valid, bounded set of customers or lines.'?'Choose a valid selection of up to '+(['whole','complete'].includes(req.body.mode)?svc.MAX_GROUPS+' customer groups':svc.MAX_LINES+' individual lines')+' per review. Nothing was transferred.':e.message;
     return renderList(req,res,next,req.body,{notice,selection:reviewState(req.body),status:e.status});
    }
    handle(res,e,next);
@@ -92,7 +92,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key))return deny(res,409,'Invalid or expired review. Reopen the page.');
   delete req.session.packageAllocationPending;
   try{
-   const r=await svc.apply(db,req.session.user,p,now());
+   const r=await (p.mode==='complete'?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
    req.session.packageAllocationReceipt=r;res.redirect(303,PATH);
   }catch(e){
    // Only a confirmed rollback before any writes permits the same reviewed
