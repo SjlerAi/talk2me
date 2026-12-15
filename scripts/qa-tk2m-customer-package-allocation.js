@@ -376,3 +376,40 @@ test('historical ownership includes verified immediate claims and previously app
  d.activity.ownership[0]={...approved,target_staff_id:4};
  assert.equal(consultantAllocation.plan(d,owner).batchLines,0);
 });
+
+test('confirmation timeout during complete outside-cohort verification rolls back before writes',async()=>{
+ const original=[];let cid=1;
+ for(let i=0;i<476;i++){
+  const client_ids=i<236?[cid++,cid++]:[cid++],account_ids=[i+1000];
+  original.push({id:i+1000,entity_id:client_ids[0],entity_type:'clients',action_type:'temporary_johnny_individual_reassigned',staff_id:9,before_json:JSON.stringify({source_staff_id:4,client_ids,account_ids}),after_json:JSON.stringify({target_staff_id:1,client_ids,account_ids})});
+ }
+ let rolled=0,released=0,writes=0,scanned=0;
+ const c={beginTransaction:async()=>{},rollback:async()=>{rolled++;},release:()=>{released++;},commit:async()=>{writes++;},execute:async()=>{writes++;throw Error('Unexpected write');},
+ query:async(sql)=>{
+  if(sql.includes('SELECT id,full_name,username'))return [staff];
+  if(sql.includes('SELECT id,staff_id,action_type,entity_type'))return [original];
+  if(sql.includes('c.id NOT IN (?)')){scanned++;assert.match(sql,/max_statement_time=12 FOR/);throw Object.assign(new Error('Query execution was interrupted'),{errno:1969});}
+  if(sql.includes('c.id IN (?)'))return [[]];
+  if(sql.startsWith('SET TRANSACTION')||sql.startsWith('SELECT id FROM staff_users'))return [[]];
+  throw Error('Unexpected SQL: '+sql);
+ }};
+ await assert.rejects(svc.apply({getConnection:async()=>c},owner,{actor:1,source:1,target:4,expires:Date.now()+60000}),e=>e.status===503&&e.retryablePreflight===true);
+ assert.equal(scanned,1);assert.equal(rolled,1);assert.equal(released,1);assert.equal(writes,0);
+});
+test('only a proven pre-write rollback retains the same selection for a new one-use confirmation',async t=>{
+ const app=express();app.use(express.urlencoded({extended:true}));const now=1000,csrf='a'.repeat(64),key='b'.repeat(64),pending={actor:1,source:1,target:4,mode:'whole',ids:[11],fingerprint:'original',expires:10000,key};
+ const session={user:owner,packageAllocationCsrf:csrf,packageAllocationPending:pending};
+ app.use((req,res,next)=>{req.session=session;next();});
+ const old=svc.apply;let calls=0;
+ svc.apply=async(_db,_actor,p)=>{calls++;assert.deepEqual(p.ids,[11]);assert.equal(p.fingerprint,'original');assert.equal(p.expires,10000);if(calls===1)throw Object.assign(new Error('timeout'),{status:503,expose:true,retryablePreflight:true});return {customers:1,lines:3,recipient:'Synthetic staff'};};
+ t.after(()=>{svc.apply=old;});
+ app.use(createRouter({db:{query:async()=>[staff]},requireAuth:(_req,_res,next)=>next(),now:()=>now}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+ const url='http://127.0.0.1:'+server.address().port+PATH+'/confirm';
+ const post=k=>fetch(url,{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,key:k})});
+ const failed=await post(key);assert.equal(failed.status,503);assert.match(await failed.text(),/Retry verified transfer/);
+ const newKey=session.packageAllocationPending.key;assert.notEqual(newKey,key);
+ assert.equal((await post(key)).status,409);assert.equal(calls,1);
+ assert.equal((await post(newKey)).status,303);assert.equal(calls,2);
+ assert.equal((await post(newKey)).status,409);assert.equal(calls,2);
+});
