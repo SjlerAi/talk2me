@@ -11,7 +11,7 @@ function fixture(){
  const rows=[row(11,21,'Basic'),row(12,21,'Premium'),row(13,22,'Other'),row(14,23,'Premium'),row(15,24,'Basic',{id_number:different,client_name:'Synthetic A'})];
  const accounts=[account(21),account(22),account(23,5),account(24)];
  const assignments=rows.map((r,i)=>({id:100+i,client_id:r.id,account_number:r.account_number,assigned_staff_id:r.id===14?5:1,updated_at:'2026-12-01'}));
- return {staff,rows,accounts,assignments,fixed:[],claims:[],open:[],cohort:{ids:rows.map(r=>r.id),groupCount:accounts.length},externalLinks:[]};
+ return {staff,rows,completeRows:rows,accounts,assignments,fixed:[],claims:[],open:[],cohort:{ids:rows.map(r=>r.id),groupCount:accounts.length},externalLinks:[]};
 }
 test('verified identity groups all accounts and packages, never joins matching surname alone',()=>{
  const d=fixture(),v=svc.inventory(d);assert.equal(v.groups.length,2);
@@ -20,6 +20,20 @@ test('verified identity groups all accounts and packages, never joins matching s
  const r=svc.list(d,{source:'1',packages:'Premium'});assert.equal(r.customerCount,1);assert.equal(r.groups[0].lines.length,4);
  assert.doesNotMatch(JSON.stringify(r),new RegExp(personal));
  assert.equal(svc.list(d,{source:'all',q:different}).customerCount,1);
+});
+test('complete customer selection includes every verified package, current consultant, outside linked line and fixed service',()=>{
+ const d=fixture(),outside=row(99,25,'Outside fibre-linked mobile',{client_name:'Synthetic same verified person'});
+ d.completeRows=[...d.rows,outside];d.externalLinks=[outside];d.accounts.push(account(25,5));d.assignments.push({id:199,client_id:99,account_number:outside.account_number,assigned_staff_id:5});
+ d.fixed.push({id:90,account_id:21,account_number:'QA-fixed',linked_client_id:11,linked_mobile_account_number:'QA-21',account_status:'active',assigned_staff_id:1});
+ const raw={mode:'complete',target:4,ids:[11],packages:'Premium'};
+ const p=svc.completeSelection(d,owner,raw);assert.equal(p.count,5);assert.equal(p.fixedCount,1);
+ assert.deepEqual(p.groups[0].lines.map(l=>l.id),[11,12,13,14,99]);assert.deepEqual(p.groups[0].fixed.map(f=>f.id),[90]);
+ assert.ok(p.accounts.every(a=>a.nextCanonical===4&&a.nextAssignments.every(x=>x[1]===4)));
+ assert.throws(()=>svc.completeSelection(d,owner,{...raw,ids:[99]}),/Original customer selection/);
+ assert.throws(()=>svc.completeSelection(d,{id:4,role:'staff'},raw),/restricted/);
+ assert.notEqual(svc.completeSelection(d,owner,{...raw,target:5}).fingerprint,p.fingerprint);
+ outside.package_name='Changed';assert.notEqual(svc.completeSelection(d,owner,raw).fingerprint,p.fingerprint);
+ d.claims.push({id:123,request_type:'claim_client',client_id:99,status:'pending_owner',requested_by:5});assert.throws(()=>svc.completeSelection(d,owner,raw),/Pending ownership request/);
 });
 test('whole transfer ignores package filters and retains different staff portfolio',()=>{
  const p=svc.selection(fixture(),owner,{mode:'whole',source:1,target:4,ids:[11],packages:'Premium'});
@@ -160,7 +174,7 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  assert.equal(writes,0);
 });
 
-test('single customer transfer preview isolates one customer, includes all their source packages and preserves other staff',async t=>{
+test('single customer transfer preview isolates one customer and includes all packages across staff',async t=>{
  const app=express();app.use(express.urlencoded({extended:true}));app.set('views',path.join(__dirname,'../views'));app.set('view engine','ejs');
  const session={user:owner};app.use((req,res,next)=>{req.session=session;next();});
  const oldSnapshot=svc.snapshot,oldApply=svc.apply;let writes=0;
@@ -172,16 +186,16 @@ test('single customer transfer preview isolates one customer, includes all their
  const url='http://127.0.0.1:'+server.address().port+PATH;
  const initial=await (await fetch(url)).text();
  assert.match(initial,/class="quick-transfer" id="quick-transfer-11"/);
- assert.match(initial,/Transfer entire customer — 3 lines from Gerda/);
+ assert.match(initial,/Transfer entire customer — all verified services/);
  assert.match(initial,/1 other staff member line\(s\) will remain unchanged/);
  const csrf=session.packageAllocationCsrf;
- const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,quick:'1',source:'1',target:'4',packages:'premium',sort:'lines',page:'1',mode:'whole',group:'11',...params})});
+ const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,quick:'1',source:'all',target:'4',packages:'premium',sort:'lines',page:'1',mode:'complete',group:'11',...params})});
  const ok=await post({});assert.equal(ok.status,200);const review=await ok.text();
- assert.match(review,/Confirm transfer of 3 lines/);assert.match(review,/1 other line\(s\) not included/);assert.match(review,/>Basic</);assert.match(review,/>Other</);assert.deepEqual(session.packageAllocationPending.ids,[11]);
+ assert.match(review,/Confirm transfer of 4 lines/);assert.match(review,/0 other line\(s\) not included/);assert.match(review,/>Basic</);assert.match(review,/>Other</);assert.deepEqual(session.packageAllocationPending.ids,[11]);
  const wrong=await post({group:'999999'});assert.equal(wrong.status,409);assert.match(await wrong.text(),/Nothing was transferred|Selection changed/);assert.equal(session.packageAllocationPending,undefined);
  const mixed=await post({line:'12'});assert.equal(mixed.status,400);assert.match(await mixed.text(),/Choose exactly one customer/);
  const wrongMode=await post({mode:'lines'});assert.equal(wrongMode.status,400);
- const multiple=await fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams([['csrf',csrf],['quick','1'],['source','1'],['target','4'],['mode','whole'],['group','11'],['group','15']])});
+ const multiple=await fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams([['csrf',csrf],['quick','1'],['source','all'],['target','4'],['mode','complete'],['group','11'],['group','15']])});
  assert.equal(multiple.status,400);assert.equal(session.packageAllocationPending,undefined);
  const noTarget=await post({target:''});assert.equal(noTarget.status,400);assert.match(await noTarget.text(),/Choose a current staff member/);
  assert.equal(writes,0);
