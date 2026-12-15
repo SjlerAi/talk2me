@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr456-staff-portfolio-20261215-01",
-  "release_branch": "release/tk2m-pr456-staff-portfolio-20261215",
-  "release_sha": "2e4cd31e38fcc370bf31cb1bba71972a3554b92a",
+  "request_id": "tk2m-pr459-complete-portfolio-20261215-01",
+  "release_branch": "release/tk2m-pr459-complete-portfolio-20261215",
+  "release_sha": "d2870bc554e35ded9e5dec09c2bcdc40e6bf4f0f",
   "expected_previous_sha": "2e4cd31e38fcc370bf31cb1bba71972a3554b92a",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
