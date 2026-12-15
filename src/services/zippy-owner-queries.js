@@ -2,6 +2,7 @@
 // Bounded, read-only CRM answers for Zippy, never arbitrary SQL.
 // All access is still checked at the signed owner-only bridge.
 const cohortLineScope=require('./tk2m-cohort-line-scope');
+const {readUpgradeReport}=require('./tk2m-zippy-upgrade-report');
 const pad=n=>String(n).padStart(2,'0');
 function todaySA(now=new Date()){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Johannesburg',
@@ -14,7 +15,7 @@ function monthBounds(month,now=new Date()){
  return {month:choice,from:choice+'-01',to:m===12?(year+1)+'-01-01':year+'-'+pad(m+1)+'-01'};
 }
 const clean=s=>String(s||'').trim().slice(0,160);
-async function lookupOwnerCrm(db,{intent,month,staff,language}={},now=new Date()){
+async function lookupOwnerCrm(db,{intent,month,window,staff,language}={},now=new Date()){
  const af=language==='af-ZA',date=todaySA(now),source='Talk2Me CRM';
  if(intent==='birthdays'){
   const sql=[
@@ -56,33 +57,7 @@ async function lookupOwnerCrm(db,{intent,month,staff,language}={},now=new Date()
   return {intent,source,asOf:date,count:shown.length,withoutEvidence:missing,more,
    text:intro+(details?'\n'+details:'')+qualifier};
  }
- if(intent==='upgrades'){
-  const range=monthBounds(month,now);
-  const name=String(staff||'').toLowerCase().replace(/[^a-z]/g,'').slice(0,30);
-  const params={from:range.from,to:range.to};
-  let staffWhere='';
-  if(name){
-   params.staff=name;
-   staffWhere=[
-    ' AND EXISTS (SELECT 1 FROM client_assignments a JOIN staff_users su ON su.id=a.assigned_staff_id',
-    `WHERE a.is_active=1 AND (a.client_id=c.id OR (a.account_number IS NOT NULL AND a.account_number<>'' AND a.account_number=c.account_number AND ${cohortLineScope.fallbackGuard('a')}))`,
-    'AND LOWER(su.first_name)=:staff)'
-   ].join(' ');
-  }
-  const sql=[
-   'SELECT c.id,c.client_name,c.cell_number,c.account_number,c.next_upgrade_date',
-   "FROM clients c WHERE c.is_active=1 AND COALESCE(c.line_status,'active')<>'cancelled'",
-   'AND c.next_upgrade_date>=:from AND c.next_upgrade_date<:to'
-  ].join(' ')+staffWhere+' ORDER BY c.next_upgrade_date ASC,c.client_name ASC LIMIT 31';
-  const [rows]=await db.execute(sql,params);
-  const more=rows.length>30,shown=rows.slice(0,30);
-  const details=shown.map(r=>clean(r.client_name)+' · '+String(r.next_upgrade_date).slice(0,10)+
-   (r.account_number?' · '+clean(r.account_number):'')).join('\n');
-  const head=af?'Talk2Me-opgraderings vir '+range.month+': ':'Talk2Me upgrades for '+range.month+': ';
-  return {intent,source,asOf:date,month:range.month,count:shown.length,more,
-   text:head+shown.length+(name?' · '+clean(name):'')+(details?'\n'+details:'')+
-    (more?(af?'\nMeer resultate is beskikbaar in die CRM.':'\nMore results are available in the CRM.'):'')};
- }
+ if(intent==='upgrades')return readUpgradeReport(db,{month,window,staff,language});
  throw Object.assign(Error('Unsupported CRM question'),{status:400});
 }
 module.exports={lookupOwnerCrm,todaySA,monthBounds};
