@@ -15,10 +15,18 @@ function fixture(){
 }
 test('permanent portfolio counts whole CRM, split clients once, every fixed service, audit-backed gains separately from transfers',()=>{
  const portfolio=require('../src/services/tk2m-staff-client-portfolio'),base=fixture();
- const mobile=base.rows.map(r=>({...r,upgrade_day:'2027-03-01'}));
+ const mobile=base.rows.map(r=>({...r,upgrade_day:'2027-03-01',line_status:r.id===11?'unknown':'active'}));
  const data={staff:base.staff,mobile,accounts:base.accounts,assignments:base.assignments.filter(a=>a.client_id!==13),fixedAccounts:[{id:90,account_id:21,account_number:'QA-FIXED',linked_mobile_account_number:'QA-21',linked_client_id:11,account_status:'active',assigned_staff_id:4,customer_name:'Synthetic linked customer'},{id:91,account_number:'QA-STANDALONE',account_status:'active',assigned_staff_id:5,customer_name:'Fixed-only customer'}],fixed:[{id:100,fixed_account_id:90,package_name:'Fibre'},{id:101,fixed_account_id:90,package_name:'Fibre'},{id:102,fixed_account_id:91,package_name:'Fixed LTE'}],events:[{action_type:'mobile_line_approved',entity_type:'clients',entity_id:11},{action_type:'mobile_line_approved',entity_type:'clients',entity_id:11},{action_type:'fixed_service_approved',entity_type:'fixed_services',entity_id:102},{action_type:'account_reassigned',entity_type:'customer_accounts',before_json:JSON.stringify({line_assignments:[[14,1]]}),after_json:JSON.stringify({line_assignments:[[14,5]]})}]};
  const f=portfolio.filters({},'2026-12-15'),v=portfolio.build(data,f);
- assert.equal(v.total.customers,3);assert.equal(v.total.mobile,5);assert.equal(v.total.fixed,3);assert.equal(v.total.total,8);
+ assert.equal(v.total.customers,3);assert.equal(v.total.mobile,5);assert.equal(v.total.fixed,3);assert.equal(v.total.total,8);assert.equal(v.total.unknownStatus,1);
+ for(const [period,from] of [['today','2026-12-15'],['d7','2026-12-09'],['d30','2026-11-16'],['d60','2026-10-17'],['d90','2026-09-17']]){
+   const range=portfolio.filters({period},'2026-12-15');assert.equal(range.from,from);assert.equal(range.to,'2026-12-15');assert.equal(portfolio.build(data,range).total.total,8);
+ }
+ const full={...data,mobile:data.mobile.map(r=>({...r,is_active:r.id===11?0:1,lifecycle_status:r.id===15?'prospect':'client'})),fixed:data.fixed.map(r=>({...r,service_status:r.id===101?'cancelled':'active'}))};
+ const complete=portfolio.build(full,f);assert.equal(complete.total.total,8);assert.equal(complete.total.current+complete.total.historical+complete.total.prospects,8);
+ assert.equal(complete.total.prospects,1);assert.equal(complete.total.historical,2);
+ for(const status of ['all','current','historical','prospect']){const view=portfolio.build(full,{...f,status});assert.equal(view.total.total,8);assert.equal(view.matchingServices,status==='all'?8:complete.total[status==='prospect'?'prospects':status]);}
+
  assert.equal(v.shared,1);assert.equal(v.total.newServices,2);assert.equal(v.total.newGroups,1);assert.equal(v.total.accountOnly,1);
  assert.equal(v.rows.find(x=>x.id===1).transferOut,1);assert.equal(v.rows.find(x=>x.id===5).transferIn,1);
  assert.equal(v.rows.reduce((n,r)=>n+r.total,0),8);assert.ok(v.rows.reduce((n,r)=>n+r.customers,0)>v.total.customers);

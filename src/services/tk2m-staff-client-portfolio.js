@@ -10,12 +10,14 @@ const fail=(status,message)=>Object.assign(Error(message),{status,expose:true});
 const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&!isNaN(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
 const addDays=(x,n)=>new Date(Date.parse(x+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 function filters(raw,today){
- const period=['today','week','month','custom'].includes(raw.period)?raw.period:'month';
- let from=period==='today'?today:period==='week'?addDays(today,-((new Date(today+'T00:00:00Z').getUTCDay()+6)%7)):today.slice(0,7)+'-01',to=today;
+ const rolling={today:1,d7:7,d30:30,d60:60,d90:90};
+ const period=raw.period==='week'?'d7':raw.period==='month'?'d30':Object.hasOwn(rolling,raw.period)||raw.period==='custom'?raw.period:'d30';
+ let from=addDays(today,-((rolling[period]||30)-1)),to=today;
  if(period==='custom'){from=raw.from;to=raw.to;if(!day(from)||!day(to)||from>to||to>today||Date.parse(to)-Date.parse(from)>365*86400000)throw fail(400,'Choose a valid date range of at most 366 days, ending today or earlier.');}
  const staff=raw.staff==null||raw.staff===''?'':raw.staff==='review'?'review':id(raw.staff);
  if(staff===null)throw fail(400,'Choose a valid staff member.');
- return {period,from,to,staff,q:typeof raw.q==='string'?key(raw.q).slice(0,100):'',pkg:typeof raw.pkg==='string'?key(raw.pkg).slice(0,255):'',page:Math.max(1,Math.min(10000,Math.floor(Number(raw.page)||1)))};
+ const status=['all','current','historical','prospect'].includes(raw.status)?raw.status:'all';
+ return {period,from,to,staff,status,q:typeof raw.q==='string'?key(raw.q).slice(0,100):'',pkg:typeof raw.pkg==='string'?key(raw.pkg).slice(0,255):'',page:Math.max(1,Math.min(10000,Math.floor(Number(raw.page)||1)))};
 }
 const mapRows=(rows,f)=>{const m=new Map();for(const r of rows){const k=f(r);if(k==null||k==='')continue;if(!m.has(k))m.set(k,[]);m.get(k).push(r);}return m;};
 const uniq=x=>[...new Set(x.filter(Boolean))];
@@ -55,7 +57,8 @@ function build(data,f){
   const master=clean(r.master_customer_key)&&!/conflict|unlinked|missing|ambiguous/i.test(clean(r.master_link_state))&&(!number(r.master_account_number)||number(r.master_account_number)===number(r.account_number))?clean(r.master_customer_key):'';
   const keys=[a?'account:'+a.id:'',person?'person:'+person:'',master?'master:'+master:''];
   if(!keys.some(Boolean))issue=true;
-  const o={key:'m:'+i,id:i,type:'Mobile',name:clean(r.client_name)||'Unnamed customer',package:packageName(r.effective_package||r.package_name),staffId,evidence,issue,identityIssue:resolved.conflict||/conflict/i.test(clean(r.master_link_state))||!keys.some(Boolean),keys,person,ref:mask(r.cell_number),upgrade:clean(r.upgrade_day),search:key([r.client_name,r.cell_number,r.account_number,r.id_number].join(' '))};
+  const lifecycle=key(r.lifecycle_status)||'client',status=key(r.line_status)||'unknown',current=Number(r.is_active??1)===1&&lifecycle==='client'&&['active','unknown'].includes(status);
+  const o={key:'m:'+i,id:i,type:'Mobile',status,lifecycle,current,name:clean(r.client_name)||'Unnamed customer',package:packageName(r.effective_package||r.package_name),staffId,evidence,issue,identityIssue:resolved.conflict||/conflict/i.test(clean(r.master_link_state))||!keys.some(Boolean),keys,person,ref:mask(r.cell_number),upgrade:clean(r.upgrade_day),search:key([r.client_name,r.cell_number,r.account_number,r.id_number].join(' '))};
   push(o);mobileById.set(i,o);
  }
  for(const r of data.fixed){
@@ -67,7 +70,7 @@ function build(data,f){
   const staffId=valid?id(fa.assigned_staff_id):null;
   const keys=[fa?'fixed-account:'+fa.id:'',a&&!linkConflict?'account:'+a.id:'',link&&!linkConflict?link.key:''];
   const issue=Boolean(!fa||!activeAccount(fa)||resolved.conflict||linkConflict||fa&&id(fa.assigned_staff_id)&&!valid);
-  push({key:'f:'+i,id:i,type:'Fixed',name:clean(fa?.customer_name)||'Fixed service customer',package:packageName(r.package_name),staffId,evidence:valid?'Fixed account':issue?'Fixed ownership needs review':'Unassigned',issue,identityIssue:!fa||resolved.conflict||linkConflict,keys,person:'',ref:mask(fa?.account_number),upgrade:'',search:key([fa?.customer_name,fa?.account_number,fa?.linked_mobile_account_number].join(' '))});
+  push({key:'f:'+i,id:i,type:'Fixed',status:key(r.service_status)||'active',lifecycle:'client',current:key(r.service_status||'active')==='active'&&!!fa&&activeAccount(fa),name:clean(fa?.customer_name)||'Fixed service customer',package:packageName(r.package_name),staffId,evidence:valid?'Fixed account':issue?'Fixed ownership needs review':'Unassigned',issue,identityIssue:!fa||resolved.conflict||linkConflict,keys,person:'',ref:mask(fa?.account_number),upgrade:'',search:key([fa?.customer_name,fa?.account_number,fa?.linked_mobile_account_number].join(' '))});
  }
  const parent=new Map(items.map(o=>[o.key,o.key])),byKey=new Map();
  function root(i){let j=i;while(parent.get(j)!==j)j=parent.get(j);while(parent.get(i)!==i){const n=parent.get(i);parent.set(i,j);i=n;}return j;}
@@ -95,11 +98,11 @@ function build(data,f){
  function summarize(services){
   const ids=new Set(services.map(s=>s.group)),newServices=services.filter(s=>gains.has(s.key));
   const newGroups=[...ids].filter(i=>groups.get(i).services.every(s=>gains.has(s.key))).length;
-  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
+  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,unknownStatus:services.filter(s=>s.type==='Mobile'&&s.status==='unknown').length,current:services.filter(s=>s.current).length,historical:services.filter(s=>!s.current&&s.lifecycle!=='prospect').length,prospects:services.filter(s=>s.lifecycle==='prospect').length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
  }
  const rows=staff.map(u=>({...u,...summarize(items.filter(s=>s.staffId===u.id)),transferIn:moves.get(u.id)?.in||0,transferOut:moves.get(u.id)?.out||0}));
  rows.push({id:'review',name:'Unallocated / review',...summarize(items.filter(s=>!s.staffId)),transferIn:null,transferOut:null});
- const total=summarize(items),scope=f.staff===''?items:items.filter(s=>f.staff==='review'?!s.staffId:s.staffId===f.staff);
+ const total=summarize(items),staffScope=f.staff===''?items:items.filter(s=>f.staff==='review'?!s.staffId:s.staffId===f.staff),scope=staffScope.filter(s=>f.status==='current'?s.current:f.status==='historical'?!s.current&&s.lifecycle!=='prospect':f.status==='prospect'?s.lifecycle==='prospect':true);
  const packages=new Map();
  for(const s of scope){const k=key(s.package);if(!packages.has(k))packages.set(k,[]);packages.get(k).push(s);}
  const breakdown=[...packages].map(([key,ss])=>({key,label:ss[0].package,...summarize(ss)})).sort((a,b)=>b.total-a.total||a.label.localeCompare(b.label));
@@ -107,8 +110,8 @@ function build(data,f){
  const selectedIds=new Set(matches.map(s=>s.group)),selected=[...groups.values()].filter(g=>selectedIds.has(g.id)).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
  const pageSize=25,pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(f.page,pages);
  const scopeSet=new Set(scope),matchSet=new Set(matches);
- const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
- return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
+ const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,status:s.status,lifecycle:s.lifecycle,current:s.current,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
+ return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,scopeTotal:summarize(scope),breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
 }
 async function load(db,f,actor){
  const c=await db.getConnection();
@@ -117,12 +120,12 @@ async function load(db,f,actor){
   async function read(sql,limit,params=[],seconds=5){const [rows]=await c.query('SET STATEMENT max_statement_time='+seconds+' FOR '+sql+' LIMIT '+(limit+1),params);if(rows.length>limit)throw fail(503,'Portfolio data exceeds the safe reporting limit. No partial totals are displayed.');return rows;}
   const staff=await read('SELECT id,full_name,username,role,is_active,deleted_at FROM staff_users ORDER BY id',1000);
   if(!staff.some(s=>id(s.id)===id(actor?.id)&&activeStaff(s)&&s.role===actor.role&&['owner','manager','admin'].includes(s.role)))throw fail(403,'Management access required.');
-  const mobile=await read("SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.package_name,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') upgrade_day,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.lifecycle_status='client' AND c.line_status='active' ORDER BY c.id",20000,[],12);
-  const excluded=await read("SELECT COALESCE(lifecycle_status,'not recorded') lifecycle,COALESCE(line_status,'not recorded') status,COUNT(*) count FROM clients WHERE is_active=1 AND (COALESCE(lifecycle_status,'')<>'client' OR COALESCE(line_status,'')<>'active') GROUP BY lifecycle_status,line_status ORDER BY lifecycle_status,line_status",100);
+  const mobile=await read("SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.is_active,c.lifecycle_status,c.line_status,c.package_name,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') upgrade_day,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id ORDER BY c.id",20000,[],12);
+  const excluded=[];
   const accounts=await read('SELECT id,account_number,account_number_normalised,account_status,assigned_staff_id FROM customer_accounts ORDER BY id',20000);
   const assignments=await read('SELECT client_id,account_number,assigned_staff_id FROM client_assignments WHERE is_active=1 ORDER BY client_id,id',30000);
   const fixedAccounts=await read('SELECT id,account_id,account_number,linked_mobile_account_number,linked_client_id,account_status,assigned_staff_id,customer_name FROM fixed_accounts ORDER BY id',15000);
-  const fixed=await read("SELECT id,fixed_account_id,package_name FROM fixed_services WHERE service_status='active' ORDER BY id",20000);
+  const fixed=await read("SELECT id,fixed_account_id,package_name,service_status FROM fixed_services ORDER BY id",20000);
   const events=await read("SELECT action_type,entity_type,entity_id,before_json,after_json FROM audit_log WHERE created_at>=? AND created_at<DATE_ADD(?,INTERVAL 1 DAY) AND action_type IN ('client_created','mobile_line_approved','fixed_service_approved','prospect_converted_to_client','account_reassigned','tk2m_cohort_line_allocated','temporary_johnny_individual_reassigned') ORDER BY id",50000,[f.from,f.to]);
   return build({staff,mobile,accounts,assignments,fixedAccounts,fixed,events,excluded},f);
  }finally{try{await c.rollback();}finally{c.release();}}
