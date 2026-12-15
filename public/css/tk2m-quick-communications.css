@@ -122,17 +122,20 @@
 .tk2m-brief-action-items .tk2m-brief-type{max-width:95px;overflow-wrap:anywhere}
 @media(max-width:620px){.tk2m-brief-accountability{padding:0 12px 10px}.tk2m-brief-action-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-/* All daily work/priority briefs use charcoal, never the red alert accent. */
-.tk2m-brief-card{border-color:#344054!important}
-.tk2m-brief-red{background:#344054!important;color:#fff!important}
-.tk2m-brief-numbers strong,.tk2m-brief-type,.tk2m-brief-action-count strong{color:#344054!important}
-.tk2m-brief-actions button.primary{background:#344054!important;border-color:#344054!important;color:#fff!important}
-.tk2m-brief-person summary:focus-visible{outline-color:#344054}
-.tk2m-brief-numbers article,.tk2m-brief-action-count{background:#f2f4f7!important}
-.tk2m-brief-card :focus-visible{outline-color:#344054}
+/* All daily work/priority briefs use teal, never the red alert accent. */
+.tk2m-brief-card{border-color:#17656a!important}
+.tk2m-brief-red{background:#38a8ae!important;color:#17202b!important}
+.tk2m-brief-numbers strong,.tk2m-brief-type,.tk2m-brief-action-count strong{color:#17656a!important}
+.tk2m-brief-actions button.primary{background:#38a8ae!important;border-color:#17656a!important;color:#17202b!important}
+.tk2m-brief-person summary:focus-visible{outline-color:#38a8ae}
+.tk2m-brief-numbers article,.tk2m-brief-action-count{background:#edf7f7!important}
+.tk2m-brief-card :focus-visible{outline-color:#38a8ae}
 
 /* Desktop work review: 85% of the actual viewport; compact gutters on smaller screens. */
 @media(min-width:900px){.tk2m-brief-overlay{padding:12px!important}.tk2m-brief-card{width:85vw!important;max-height:95dvh!important}.tk2m-brief-action-counts{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}.tk2m-brief-list{max-height:280px!important}}
 
 /* Keep the close control within reach when the work list is long. */
 .tk2m-brief-actions{position:sticky!important;bottom:0!important;z-index:2!important;background:#fff!important}
+
+.tk2m-brief-red h2,.tk2m-brief-red span{color:#17202b!important}
+.tk2m-brief-red span{opacity:1!important}

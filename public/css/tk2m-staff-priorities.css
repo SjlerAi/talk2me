@@ -1,4 +1,4 @@
-/* My Day right rail and charcoal work briefing: one personal priority view. */
+/* My Day right rail and teal work briefing: one personal priority view. */
 .tk2m-prio-panel,.tk2m-prio-brief,.tk2m-prio-team{box-sizing:border-box;min-width:0;max-width:100%;color:#17202b;background:#fff;border:1px solid #d8dee8;border-radius:10px;padding:10px;overflow-wrap:anywhere}
 .tk2m-prio-panel{margin-bottom:8px}
 .tk2m-prio-brief{margin:0 22px 12px}
@@ -6,7 +6,7 @@
 .tk2m-prio-team{margin:0 9px 9px}
 .tk2m-prio-header,.tk2m-prio-actions{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .tk2m-prio-panel h3,.tk2m-prio-brief h3,.tk2m-prio-team h4{margin:0 0 8px!important;font-size:15px!important;line-height:1.35!important;color:#17202b!important}
-.tk2m-prio-summary{font-weight:850;color:#344054!important;font-size:13px;margin:5px 0 8px}
+.tk2m-prio-summary{font-weight:850;color:#17656a!important;font-size:13px;margin:5px 0 8px}
 .tk2m-prio-scroll{max-height:360px;overflow:auto;overscroll-behavior:contain;padding:2px 4px 4px 1px;min-width:0}
 .tk2m-prio-scroll.compact{max-height:280px}
 .tk2m-prio-group{margin:0 0 8px}
@@ -14,7 +14,7 @@
 .tk2m-prio-item{border:1px solid #d8dee8;background:#fff;color:#17202b!important;border-radius:7px;margin:0 0 6px;min-width:0}
 .tk2m-prio-item-head{cursor:pointer;padding:8px;min-height:32px;color:#17202b!important}
 .tk2m-prio-item-head strong{font-size:13px;color:#17202b!important;line-height:1.35;overflow-wrap:anywhere}
-.tk2m-prio-state{display:block;margin:4px 0 0 11px;color:#344054!important;font-size:11px;font-weight:800}
+.tk2m-prio-state{display:block;margin:4px 0 0 11px;color:#17656a!important;font-size:11px;font-weight:800}
 .tk2m-prio-state.completed{color:#17653d!important}
 .tk2m-prio-state.cancelled{color:#475569!important}
 .tk2m-prio-state.awaiting_acceptance,.tk2m-prio-state.needs_review{color:#854d0e!important}
@@ -29,26 +29,30 @@
 .tk2m-prio-plan-form label,.tk2m-prio-resolve label{display:grid;gap:3px;font-weight:800;font-size:12px;color:#24364b!important;min-width:0}
 .tk2m-prio-panel input,.tk2m-prio-panel select,.tk2m-prio-panel textarea,.tk2m-prio-brief input,.tk2m-prio-brief select,.tk2m-prio-brief textarea,.tk2m-prio-team textarea{box-sizing:border-box!important;max-width:100%!important;width:100%!important;padding:8px!important;min-height:36px!important;border:1px solid #aebdcc!important;border-radius:6px!important;background:#fff!important;color:#17202b!important;font:inherit!important}
 .tk2m-prio-button{min-height:34px!important;max-width:100%!important;border:1px solid #9dafc0!important;background:#fff!important;color:#22384e!important;padding:6px 9px!important;border-radius:7px!important;font-size:12px!important;font-weight:800!important;cursor:pointer;white-space:normal!important;overflow-wrap:anywhere}
-.tk2m-prio-button.primary{background:#344054!important;border-color:#344054!important;color:#fff!important}
+.tk2m-prio-button.primary{background:#38a8ae!important;border-color:#17656a!important;color:#17202b!important}
 .tk2m-prio-button:disabled{opacity:.6;cursor:wait}
-.tk2m-prio-panel :focus-visible,.tk2m-prio-brief :focus-visible,.tk2m-prio-team :focus-visible{outline:2px solid #344054!important;outline-offset:2px}
+.tk2m-prio-panel :focus-visible,.tk2m-prio-brief :focus-visible,.tk2m-prio-team :focus-visible{outline:2px solid #17656a!important;outline-offset:2px}
 .tk2m-prio-panel [hidden],.tk2m-prio-brief [hidden],.tk2m-prio-team [hidden],.tk2m-prio-planner [hidden]{display:none!important}
-.tk2m-prio-early-recipient{display:flex!important;align-items:center;gap:8px;min-height:36px}.tk2m-prio-panel input[type=checkbox]{width:18px!important;min-height:18px!important;height:18px!important;padding:0!important;flex:0 0 18px;accent-color:#344054}
+.tk2m-prio-early-recipient{display:flex!important;align-items:center;gap:8px;min-height:36px}.tk2m-prio-panel input[type=checkbox]{width:18px!important;min-height:18px!important;height:18px!important;padding:0!important;flex:0 0 18px;accent-color:#38a8ae}
 .tk2m-prio-history summary{font-size:12px;color:#22384e;font-weight:800;cursor:pointer}
 @media(max-width:620px){.tk2m-prio-brief{margin:0 12px 10px;padding:8px}.tk2m-prio-scroll.compact{max-height:230px}.tk2m-prio-panel{padding:8px}.tk2m-prio-plan-form select,.tk2m-prio-plan-form input{font-size:16px!important}}
 
-.tk2m-prio-button.current-list{background:#344054!important;border-color:#344054!important;color:#fff!important}
+.tk2m-prio-button.current-list{background:#38a8ae!important;border-color:#17656a!important;color:#17202b!important}
 
 /* Priority-specific visual identity, independent of red communications. */
 .tk2m-prio-panel,.tk2m-prio-brief,.tk2m-prio-team{border-color:#c8cdd4;background:#fff}
 .tk2m-prio-header{border-bottom:1px solid #d8dde4;padding-bottom:6px}
 .tk2m-prio-group h4{color:#475569!important}
-.tk2m-prio-button:not(.primary):not(.current-list){color:#344054!important;border-color:#aab2bf!important}
+.tk2m-prio-button:not(.primary):not(.current-list){color:#17656a!important;border-color:#aab2bf!important}
 
-/* A charcoal title band makes the primary list action easy to find. */
-.tk2m-prio-panel>.tk2m-prio-header{background:#344054!important;color:#faf0e6!important;margin:-10px -10px 8px!important;padding:10px!important;border:0!important;border-radius:9px 9px 0 0;gap:6px}
-.tk2m-prio-panel>.tk2m-prio-header h3{color:#faf0e6!important;margin:0!important}
-.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button.current-list{background:#faf0e6!important;color:#344054!important;border-color:#faf0e6!important}
-.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button:not(.current-list){background:transparent!important;color:#faf0e6!important;border-color:#faf0e6!important}
-.tk2m-prio-panel>.tk2m-prio-header :focus-visible{outline-color:#faf0e6!important}
+/* A teal title band makes the primary list action easy to find. */
+.tk2m-prio-panel>.tk2m-prio-header{background:#38a8ae!important;color:#17202b!important;margin:-10px -10px 8px!important;padding:10px!important;border:0!important;border-radius:9px 9px 0 0;gap:6px}
+.tk2m-prio-panel>.tk2m-prio-header h3{color:#17202b!important;margin:0!important}
+.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button.current-list{background:#faf0e6!important;color:#17656a!important;border-color:#17202b!important}
+.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button:not(.current-list){background:transparent!important;color:#17202b!important;border-color:#17202b!important}
+.tk2m-prio-panel>.tk2m-prio-header :focus-visible{outline-color:#17202b!important}
 @media(max-width:620px){.tk2m-prio-panel>.tk2m-prio-header{margin:-8px -8px 8px!important;padding:8px!important}}
+
+/* Approved priority teal; darker companion ink keeps small labels legible. */
+.tk2m-prio-group h4{color:#17656a!important}
+.tk2m-prio-panel,.tk2m-prio-brief,.tk2m-prio-team{border-color:#a3d5d8}
