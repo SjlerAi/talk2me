@@ -101,7 +101,8 @@ function build(data,f){
  const matches=scope.filter(s=>(!f.pkg||key(s.package)===f.pkg)&&(!f.q||groups.get(s.group).services.some(t=>t.search.includes(f.q))));
  const selectedIds=new Set(matches.map(s=>s.group)),selected=[...groups.values()].filter(g=>selectedIds.has(g.id)).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
  const pageSize=25,pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(f.page,pages);
- const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scope.includes(s)).map(s=>({type:s.type,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matches.includes(s)}))}));
+ const scopeSet=new Set(scope),matchSet=new Set(matches);
+ const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
  return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage};
 }
 async function load(db,f,actor){
