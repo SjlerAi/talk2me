@@ -31,6 +31,18 @@ test('permanent portfolio counts whole CRM, split clients once, every fixed serv
  assert.equal(v.rows.find(x=>x.id===1).transferOut,1);assert.equal(v.rows.find(x=>x.id===5).transferIn,1);
  assert.equal(v.rows.reduce((n,r)=>n+r.total,0),8);assert.ok(v.rows.reduce((n,r)=>n+r.customers,0)>v.total.customers);
  const staffView=portfolio.build(data,{...f,staff:4,pkg:'fibre'});assert.equal(staffView.matchingCustomers,1);assert.equal(staffView.matchingServices,2);assert.equal(staffView.detail[0].services.length,2);
+ const multi=portfolio.filters({staff:'4',packages:['Fibre','Fixed LTE','fibre'],period:'d7'},'2026-12-15');
+ assert.deepEqual(multi.packages,['fibre','fixed lte']);
+ const first=portfolio.build(data,multi),second=portfolio.build(data,{...multi,staff:5});
+ assert.equal(first.scopeTotal.total,2);assert.equal(first.breakdown.find(p=>p.key==='fixed lte').total,0);
+ assert.equal(second.scopeTotal.total,1);assert.equal(second.breakdown.find(p=>p.key==='fibre').total,0);
+ assert.equal(second.total.total,8);assert.equal(first.total.total,8);
+ assert.deepEqual(second.filters.packages,multi.packages);assert.equal(second.filters.period,'d7');
+ assert.equal(second.detail.flatMap(g=>g.services).length,1);assert.ok(second.detail.flatMap(g=>g.services).every(x=>x.package==='Fixed LTE'));
+ assert.equal(portfolio.build(data,{...multi,staff:5,packages:['fibre']}).matchingServices,0);
+ assert.equal(complete.total.activeMobile+complete.total.inactiveMobile+complete.total.cancelledMobile+complete.total.prospects,complete.total.mobile);
+ assert.equal(complete.total.inactiveMobile,1);
+ assert.throws(()=>portfolio.filters({packages:Array(201).fill('x')},'2026-12-15'),/valid package filters/);
  const all=portfolio.build(data,{...f,staff:5});assert.equal(all.selectedStaff.customers,2);assert.equal(all.selectedStaff.fixed,1);assert.equal(all.selectedStaff.mobile,1);
  assert.doesNotMatch(JSON.stringify(v),new RegExp(personal));
  const conflicting={...data,assignments:[...data.assignments,{id:999,client_id:999,account_number:'QA-22',assigned_staff_id:5}]};
@@ -40,10 +52,29 @@ test('permanent portfolio counts whole CRM, split clients once, every fixed serv
  assert.throws(()=>portfolio.filters({period:'custom',from:'2026-02-31',to:'2026-12-15'},'2026-12-15'),/valid date/);
  assert.throws(()=>portfolio.build(data,{...f,staff:999}),/not found/);
  const html=ejs.render(fs.readFileSync(path.join(__dirname,'../views/tk2m-staff-client-portfolio.ejs'),'utf8'),{basePath:'',panelMode:false,report:v,today:'2026-12-15',url:()=>'/backoffice/staff-client-portfolio',portfolioPath:'/backoffice/staff-client-portfolio'});
- assert.match(html,/Staff Client Portfolio/);assert.match(html,/Recorded new gains/);assert.match(html,/Company total \(unique\)/);
+ assert.match(html,/Staff Client Portfolio/);assert.match(html,/Recorded new gains/);assert.match(html,/Company total \(unique\)/);assert.match(html,/FILTER — Packages/);assert.doesNotMatch(html,/status unverified/i);assert.match(html,/Active mobile/);
  const menu=fs.readFileSync(path.join(__dirname,'../views/backoffice-home.ejs'),'utf8');
  const admin=ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:owner});assert.match(admin,/\/backoffice\/staff-client-portfolio\?panel=1/);
  assert.doesNotMatch(ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:{role:'staff'}}),/staff-client-portfolio/);
+});
+test('portfolio HTTP navigation retains applied packages across consultant and period, fresh entry resets',async t=>{
+ const portfolio=require('../src/services/tk2m-staff-client-portfolio');
+ const {PATH:portfolioPath,createRouter:portfolioRouter}=require('../src/routes/tk2m-staff-client-portfolio');
+ const d=fixture();const data={staff:d.staff,mobile:d.rows,accounts:d.accounts,assignments:d.assignments,fixedAccounts:[],fixed:[],events:[]};
+ const saved=portfolio.load;portfolio.load=async(_db,f)=>portfolio.build(data,f);t.after(()=>{portfolio.load=saved;});
+ const app=express();app.use((req,res,next)=>{req.session={user:owner};res.locals.panelMode=true;next();});
+ app.use(portfolioRouter({db:{},requireAuth:(_req,_res,next)=>next(),businessDate:()=> '2026-12-15'}));
+ app.response.render=function(view,locals){return this.json({filters:locals.report.filters,matching:locals.report.matchingServices,packages:locals.report.breakdown.map(p=>[p.key,p.total]),switchStaff:locals.url({staff:5,page:1}),switchPeriod:locals.url({period:'d90',from:'',to:'',page:1}),clear:locals.url({packages:[],q:'',status:'all',page:1}),html:ejs.render(fs.readFileSync(path.join(__dirname,'../views/tk2m-staff-client-portfolio.ejs'),'utf8'),{...locals,basePath:'',panelMode:true})});};
+ const server=app.listen(0,'127.0.0.1');try{
+  await new Promise(r=>server.once('listening',r));const base='http://127.0.0.1:'+server.address().port;
+  const read=async p=>{const r=await fetch(base+p);assert.equal(r.status,200);assert.match(r.headers.get('cache-control'),/no-store/);return r.json();};
+  const first=await read(portfolioPath+'?staff=1&period=d7&packages=basic&packages=premium&panel=1');
+  assert.deepEqual(first.filters.packages,['basic','premium']);assert.match(first.html,/name="packages" value="basic" checked/);assert.match(first.html,/name="packages" value="premium" checked/);
+  const switched=await read(first.switchStaff);assert.equal(switched.filters.staff,5);assert.deepEqual(switched.filters.packages,first.filters.packages);assert.equal(switched.filters.period,'d7');assert.deepEqual(switched.packages,[['basic',0],['premium',1]]);assert.equal(switched.matching,1);
+  const later=await read(switched.switchPeriod);assert.equal(later.filters.period,'d90');assert.deepEqual(later.filters.packages,first.filters.packages);
+  const cleared=await read(later.clear);assert.deepEqual(cleared.filters.packages,[]);assert.equal(cleared.filters.staff,5);
+  const reopened=await read(portfolioPath+'?panel=1');assert.deepEqual(reopened.filters.packages,[]);assert.equal(reopened.filters.staff,'');assert.equal(reopened.filters.period,'d30');
+ }finally{await new Promise(r=>server.close(r));}
 });
 test('permanent portfolio rejects staff and unauthenticated users before any database query',async()=>{
  const {PATH:portfolioPath,createRouter:portfolioRouter}=require('../src/routes/tk2m-staff-client-portfolio');

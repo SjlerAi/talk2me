@@ -262,7 +262,12 @@ async function run(){
   assert.equal(overview.total.unknownStatus,3);assert.equal(overview.total.fixed,3);assert.equal(overview.total.total,overview.total.mobile+3);assert.equal(overview.total.current,Number(currentMobile.n)+2);assert.equal(overview.total.current+overview.total.historical+overview.total.prospects,overview.total.total);assert.equal(overview.total.newServices,2);
   assert.equal(overview.rows.reduce((n,r)=>n+r.total,0),overview.total.total);
   const detail=await portfolio.load(db,{...pf,staff:4,pkg:'fibre'},owner);assert.equal(detail.matchingCustomers,1);assert.equal(detail.matchingServices,2);
-  assert.equal(detail.selectedStaff.fixed,3);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,3);
+  assert.equal(detail.selectedStaff.fixed,3);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,2);
+  const multi=await portfolio.load(db,portfolio.filters({staff:'4',packages:['fibre','cancelled fibre'],period:'d7'},'2026-12-15'),owner);
+  assert.equal(multi.matchingServices,3);assert.equal(multi.scopeTotal.total,3);assert.equal(multi.total.total,overview.total.total);
+  const other=await portfolio.load(db,{...multi.filters,staff:5},owner);
+  assert.equal(other.matchingServices,0);assert.equal(other.scopeTotal.total,0);assert.equal(other.breakdown.length,2);assert.ok(other.breakdown.every(p=>p.total===0));
+  assert.equal(overview.total.activeMobile,Number(currentMobile.n));assert.ok(overview.total.cancelledMobile>=1);
   const historical=await portfolio.load(db,{...pf,staff:4,status:'historical',pkg:'cancelled fibre'},owner);assert.equal(historical.matchingServices,1);assert.equal(historical.total.total,overview.total.total);
   const today=await portfolio.load(db,portfolio.filters({period:'today'},'2026-12-15'),owner);assert.equal(today.total.total,overview.total.total);assert.equal(today.total.newServices,2);
   await assert.rejects(()=>portfolio.load(db,pf,staff),/Management access required/);
