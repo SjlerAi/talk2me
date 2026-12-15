@@ -216,7 +216,11 @@ async function exercise(db,browser){
   await db.query("INSERT INTO staff_tasks VALUES (901,'task','Current list new instruction','normal','unread',20,10,CONCAT(?,' 07:01:00'),CONCAT(?,' 12:00:00'),NULL)",[today,today]);
   currentBriefTime=new Date('2026-12-15T05:01:00Z');
   const currentButton=morningPage.getByRole('button',{name:'View My List',exact:true});
-  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(52, 64, 84)');
+  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(250, 240, 230)');
+  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).color),'rgb(52, 64, 84)');
+  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b.parentElement).backgroundColor),'rgb(52, 64, 84)');
+  const refreshButton=currentButton.locator('..').getByRole('button',{name:'Refresh',exact:true});
+  assert.equal(await refreshButton.evaluate(b=>getComputedStyle(b).color),'rgb(250, 240, 230)');
   await currentButton.click();
   await dialog.getByRole('heading',{name:'MY CURRENT OUTSTANDING WORK'}).waitFor({state:'visible'});
   assert.equal(await dialog.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
@@ -227,8 +231,11 @@ async function exercise(db,browser){
   assert.ok(mobileBounds.x>=0&&mobileBounds.x+mobileBounds.width<=391,'Mobile card fits viewport');
   await morningPage.setViewportSize({width:1440,height:900});
   const desktopBounds=await card.boundingBox();
-  assert.ok(desktopBounds.width>=884&&desktopBounds.width<=890,'Desktop popup 30% wider');
-  assert.ok(desktopBounds.height<=900,'Desktop popup fits viewport height');
+  assert.ok(Math.abs(desktopBounds.width-1440*.85)<=2,'Desktop popup fills 85% of viewport');
+  assert.ok(desktopBounds.height<=900*.95+2,'Desktop popup fits 95% of viewport height');
+  await morningPage.setViewportSize({width:1920,height:1080});
+  const wideBounds=await card.boundingBox();
+  assert.ok(Math.abs(wideBounds.width-1920*.85)<=2,'Full HD desktop scales with viewport');
   assert.equal(await dialog.locator('.tk2m-brief-actions').evaluate(e=>getComputedStyle(e).position),'sticky');
   await morningPage.setViewportSize({width:390,height:850});
   await dialog.locator('[data-tk2m-brief-list]').getByText('Current list new instruction',{exact:true}).waitFor();

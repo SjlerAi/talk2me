@@ -39,7 +39,7 @@
 .tk2m-communications-toast{position:fixed!important;z-index:2147483800!important;right:20px!important;bottom:25px!important;
  background:#164b34!important;color:#fff!important;padding:12px 17px!important;border-radius:10px!important;font:700 14px Arial,sans-serif!important;
  box-shadow:0 12px 50px rgba(0,0,0,.25)!important}
-.tk2m-brief-card{width:min(884px,100%)!important}
+.tk2m-brief-card{box-sizing:border-box!important;width:95vw!important;max-width:100%!important}
 .tk2m-brief-red{padding:19px 22px!important}
 .tk2m-brief-red span{display:block!important;font-size:11px!important;font-weight:900!important;opacity:.9!important;margin-bottom:6px!important;letter-spacing:.12em!important}
 .tk2m-brief-red h2{font-size:21px!important}
@@ -131,8 +131,8 @@
 .tk2m-brief-numbers article,.tk2m-brief-action-count{background:#f2f4f7!important}
 .tk2m-brief-card :focus-visible{outline-color:#344054}
 
-/* Desktop work review: 30% wider; retain the existing mobile viewport fit. */
-@media(min-width:900px){.tk2m-brief-overlay{padding:12px!important}.tk2m-brief-card{max-height:calc(100dvh - 24px)!important}.tk2m-brief-action-counts{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}.tk2m-brief-list{max-height:280px!important}}
+/* Desktop work review: 85% of the actual viewport; compact gutters on smaller screens. */
+@media(min-width:900px){.tk2m-brief-overlay{padding:12px!important}.tk2m-brief-card{width:85vw!important;max-height:95dvh!important}.tk2m-brief-action-counts{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}.tk2m-brief-list{max-height:280px!important}}
 
 /* Keep the close control within reach when the work list is long. */
 .tk2m-brief-actions{position:sticky!important;bottom:0!important;z-index:2!important;background:#fff!important}
