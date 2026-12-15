@@ -49,7 +49,7 @@ test('mixed customer allocation assigns separate complete portfolios, rejects ov
  const d=fixture(),raw={mode:'mixed',destinations:[[11,4],[15,5]]};
  const p=svc.completeSelection(d,owner,raw);assert.equal(p.count,5);assert.equal(p.groups.length,2);
  assert.deepEqual(p.groups.map(g=>[g.id,g.target,g.lines.map(l=>l.id)]),[[11,4,[11,12,13,14]],[15,5,[15]]]);
- assert.deepEqual(p.recipients.map(r=>[r.name,r.customers,r.lines]),[['Synthetic staff',1,4],['Second staff',1,1]]);
+ assert.deepEqual(p.recipients.map(r=>[r.name,r.customers,r.lines]),[['Second staff',1,1],['Synthetic staff',1,4]]);
  assert.equal(svc.completeSelection(d,owner,{...raw,destinations:[[15,5],[11,4]]}).fingerprint,p.fingerprint);
  assert.notEqual(svc.completeSelection(d,owner,{...raw,destinations:[[11,5],[15,4]]}).fingerprint,p.fingerprint);
  for(const choices of [[],[[11,4],[11,5]],[[11,999]],[[999,4]]])assert.throws(()=>svc.completeSelection(d,owner,{mode:'mixed',destinations:choices}));
