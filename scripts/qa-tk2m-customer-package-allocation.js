@@ -187,7 +187,7 @@ test('single customer transfer preview isolates one customer and includes all pa
  const initial=await (await fetch(url)).text();
  assert.match(initial,/class="quick-transfer" id="quick-transfer-11"/);
  assert.match(initial,/Transfer entire customer — all verified services/);
- assert.match(initial,/1 other staff member line\(s\) will remain unchanged/);
+ assert.match(initial,/Includes all verified linked mobile and fixed services, regardless of package or current consultant/);
  const csrf=session.packageAllocationCsrf;
  const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,quick:'1',source:'all',target:'4',packages:'premium',sort:'lines',page:'1',mode:'complete',group:'11',...params})});
  const ok=await post({});assert.equal(ok.status,200);const review=await ok.text();
