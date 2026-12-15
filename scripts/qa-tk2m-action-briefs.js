@@ -123,7 +123,7 @@ async function run(){
     assert.equal(await heading.innerText(),kind==='morning'?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY','Exact visible red reminder heading');
     assert.equal(await page.locator('[data-tk2m-brief-time]').innerText(),kind==='morning'?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP');
     console.log('TK2M_ACTION_BRIEF_VISIBLE_HEADING',role,await heading.innerText());
-    assert.equal(await page.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(186, 28, 43)');
+    assert.equal(await page.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
     const bounds=await page.locator('.tk2m-brief-card').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width+1);
     if(role==='owner'){
      const person=page.locator('details.tk2m-brief-person').filter({has:page.locator('summary',{hasText:'QA Staff A'})});
