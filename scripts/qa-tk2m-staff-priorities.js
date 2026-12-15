@@ -222,6 +222,15 @@ async function exercise(db,browser){
   assert.equal(await dialog.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
   assert.equal(await dialog.getByRole('button',{name:'Close My List',exact:true}).evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
   await dialog.getByText('CURRENT WORK — '+today+' 07:01 SAST',{exact:true}).waitFor();
+  const card=dialog.locator('.tk2m-brief-card');
+  const mobileBounds=await card.boundingBox();
+  assert.ok(mobileBounds.x>=0&&mobileBounds.x+mobileBounds.width<=391,'Mobile card fits viewport');
+  await morningPage.setViewportSize({width:1440,height:900});
+  const desktopBounds=await card.boundingBox();
+  assert.ok(desktopBounds.width>=884&&desktopBounds.width<=890,'Desktop popup 30% wider');
+  assert.ok(desktopBounds.height<=900,'Desktop popup fits viewport height');
+  assert.equal(await dialog.locator('.tk2m-brief-actions').evaluate(e=>getComputedStyle(e).position),'sticky');
+  await morningPage.setViewportSize({width:390,height:850});
   await dialog.locator('[data-tk2m-brief-list]').getByText('Current list new instruction',{exact:true}).waitFor();
   await dialog.locator('[data-tk2m-brief-accountability]').getByText('Current list new instruction',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Your work and upgrades'}).waitFor();
