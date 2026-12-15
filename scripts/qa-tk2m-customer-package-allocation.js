@@ -129,6 +129,11 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  const url='http://127.0.0.1:'+server.address().port+PATH;
  const initial=await (await fetch(url)).text();
  assert.match(initial,/class="panel package-filter"/);
+ assert.match(initial,/value="all" selected>All staff/);
+ assert.match(initial,/Current staff member \(optional filter\)/);
+ const filtered=await fetch(url+'/filter',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:session.packageAllocationCsrf,packages:'premium'})});
+ assert.equal(filtered.status,200);
+ const filteredHtml=await filtered.text();assert.match(filteredHtml,/value="all" selected>All staff/);assert.match(filteredHtml,/4 linked lines/);assert.match(filteredHtml,/value="premium" checked/);assert.equal(writes,0);
  assert.match(initial,/tk2m-allocation-review-selection\.js/);
  const csrf=session.packageAllocationCsrf;
  const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,source:'1',target:'4',packages:'premium',sort:'lines',page:'1',...params})});
