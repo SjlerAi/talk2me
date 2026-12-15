@@ -83,27 +83,24 @@ async function main(){
    // A valid submission is not intercepted; prevent test navigation only here.
    await page.evaluate(()=>{document.addEventListener('submit',e=>{window.qaReviewAccepted=!e.defaultPrevented;e.preventDefault();});});
    await lineButton.click();assert.equal(await page.evaluate(()=>window.qaReviewAccepted),true);
-   // Direct card form is independent from the bulk form, even when bulk
-   // checkboxes and a different bulk recipient have already been selected.
+   // Per-card selections are staged only and distinct recipients are
+   // submitted together, independently of the legacy same-recipient form.
    await page.setContent(render({...svc.list(data,{source:1}),view:'list',receipt:null}));
    await page.addScriptTag({content:read('public/js/tk2m-allocation-review-selection.js')});
-   const quick=page.locator('#quick-transfer-11');
-   assert.equal(await quick.count(),1);
-   assert.match(await quick.locator('.quick-heading').innerText(),/all verified services/);
-   await page.locator('input[type="checkbox"][name="group"][value="13"]').check();
-   await page.locator('#target').selectOption('4');
-   await quick.locator('select').selectOption('4');
-   await page.evaluate(()=>{document.addEventListener('submit',e=>{window.qaCard={id:e.target.id,data:[...new FormData(e.target,e.submitter).entries()],prevented:e.defaultPrevented};e.preventDefault();});});
-   await quick.locator('button').click();
-   const card=await page.evaluate(()=>window.qaCard);
-   assert.equal(card.id,'quick-transfer-11');assert.equal(card.prevented,false);
-   assert.deepEqual(card.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','11'],['mode','complete'],['quick','1'],['source','1'],['target','4']].sort());
-   assert.match(await page.locator('#allocation-selection-count').innerText(),/1 customer group/);
-   await page.locator('#allocation-transfer button[value="complete"]').first().click();
-   const bulk=await page.evaluate(()=>window.qaCard);
-   assert.equal(bulk.id,'allocation-transfer');assert.equal(bulk.prevented,false);
-   assert.deepEqual(bulk.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','13'],['mode','complete'],['source','1'],['target','4']].sort());
-   await measure(page,390,scheme,'direct single-customer transfer');
+   const first=page.locator('#quick-target-11'),second=page.locator('#quick-target-13');
+   const batchButton=page.locator('#allocation-batch button[value="mixed"]');
+   await batchButton.click();assert.match(await page.locator('#allocation-batch-count').innerText(),/Choose at least one/);
+   await page.evaluate(()=>{window.qaCard=null;document.addEventListener('submit',e=>{window.qaCard={id:e.target.id,data:[...new FormData(e.target,e.submitter).entries()],prevented:e.defaultPrevented};e.preventDefault();});});
+   await first.selectOption('11:4');await second.selectOption('13:1');
+   assert.equal(await page.evaluate(()=>window.qaCard),null);
+   assert.match(await page.locator('#allocation-batch-count').innerText(),/2 customer/);
+   await batchButton.click();
+   const batch=await page.evaluate(()=>window.qaCard);
+   assert.equal(batch.id,'allocation-batch');assert.equal(batch.prevented,false);
+   assert.deepEqual(batch.data.filter(x=>['mode','destination'].includes(x[0])).sort(),[['destination','11:4'],['destination','13:1'],['mode','mixed']].sort());
+   await second.selectOption('');await page.locator('button[form="allocation-batch"][value="mixed"]').click();
+   assert.deepEqual((await page.evaluate(()=>window.qaCard)).data.filter(x=>x[0]==='destination'),[['destination','11:4'],['destination','']]);
+   await measure(page,390,scheme,'mixed consultant batch');
    await page.setContent(render({...svc.list(data,{source:'all'}),view:'list',receipt:null}));
    assert.equal(await page.locator('.quick-transfer').count(),2);assert.equal(await page.locator('#allocation-transfer button[value="complete"]').first().isEnabled(),true);assert.equal(await page.locator('#allocation-transfer button[value="lines"]').first().isEnabled(),false);
    const report={active:712,original:712,eligibleGroups:2,eligibleLines:5,batchLines:5,batchGroups:2,buckets:{eligible:{label:'Verified match ready to transfer',groups:2,lines:5},protected:{label:'Protected ownership, worklist, fixed service or claim',groups:1,lines:2}},summary:[{name:'Synthetic recipient',groups:2,lines:5}],allRecipients:[{name:'Synthetic recipient',groups:2,lines:5}]};
