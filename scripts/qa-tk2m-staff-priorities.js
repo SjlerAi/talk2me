@@ -216,9 +216,11 @@ async function exercise(db,browser){
   await db.query("INSERT INTO staff_tasks VALUES (901,'task','Current list new instruction','normal','unread',20,10,CONCAT(?,' 07:01:00'),CONCAT(?,' 12:00:00'),NULL)",[today,today]);
   currentBriefTime=new Date('2026-12-15T05:01:00Z');
   const currentButton=morningPage.getByRole('button',{name:'View My List',exact:true});
-  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(32, 93, 148)');
+  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(52, 64, 84)');
   await currentButton.click();
   await dialog.getByRole('heading',{name:'MY CURRENT OUTSTANDING WORK'}).waitFor({state:'visible'});
+  assert.equal(await dialog.locator('.tk2m-brief-red').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
+  assert.equal(await dialog.getByRole('button',{name:'Close My List',exact:true}).evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(52, 64, 84)');
   await dialog.getByText('CURRENT WORK — '+today+' 07:01 SAST',{exact:true}).waitFor();
   await dialog.locator('[data-tk2m-brief-list]').getByText('Current list new instruction',{exact:true}).waitFor();
   await dialog.locator('[data-tk2m-brief-accountability]').getByText('Current list new instruction',{exact:true}).waitFor();
