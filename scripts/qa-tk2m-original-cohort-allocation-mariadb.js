@@ -256,12 +256,15 @@ async function run(){
   const tables=['clients','client_assignments','customer_accounts','fixed_accounts','fixed_services','audit_log'];
   const snapshotRows=async()=>{const rows={};for(const t of tables)rows[t]=(await db.query('SELECT * FROM '+t+' ORDER BY id'))[0];return rows;};
   const beforePortfolio=await snapshotRows(),overview=await portfolio.load(db,pf,owner);
-  const [[countMobile]]=await db.query("SELECT COUNT(*) n FROM clients WHERE is_active=1 AND lifecycle_status='client' AND line_status IN ('active','unknown')");
+  const [[countMobile]]=await db.query('SELECT COUNT(*) n FROM clients');
+  const [[currentMobile]]=await db.query("SELECT COUNT(*) n FROM clients WHERE is_active=1 AND lifecycle_status='client' AND COALESCE(line_status,'unknown') IN ('active','unknown','')");
   assert.equal(overview.total.mobile,Number(countMobile.n));assert.ok(overview.total.mobile>712);
-  assert.equal(overview.total.unknownStatus,3);assert.equal(overview.total.fixed,2);assert.equal(overview.total.total,overview.total.mobile+2);assert.equal(overview.total.newServices,2);
+  assert.equal(overview.total.unknownStatus,3);assert.equal(overview.total.fixed,3);assert.equal(overview.total.total,overview.total.mobile+3);assert.equal(overview.total.current,Number(currentMobile.n)+2);assert.equal(overview.total.current+overview.total.historical+overview.total.prospects,overview.total.total);assert.equal(overview.total.newServices,2);
   assert.equal(overview.rows.reduce((n,r)=>n+r.total,0),overview.total.total);
   const detail=await portfolio.load(db,{...pf,staff:4,pkg:'fibre'},owner);assert.equal(detail.matchingCustomers,1);assert.equal(detail.matchingServices,2);
-  assert.equal(detail.selectedStaff.fixed,2);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,2);
+  assert.equal(detail.selectedStaff.fixed,3);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,3);
+  const historical=await portfolio.load(db,{...pf,staff:4,status:'historical',pkg:'cancelled fibre'},owner);assert.equal(historical.matchingServices,1);assert.equal(historical.total.total,overview.total.total);
+  const today=await portfolio.load(db,portfolio.filters({period:'today'},'2026-12-15'),owner);assert.equal(today.total.total,overview.total.total);assert.equal(today.total.newServices,2);
   await assert.rejects(()=>portfolio.load(db,pf,staff),/Management access required/);
   await assert.rejects(()=>portfolio.load(db,pf,{id:4,role:'manager'}),/Management access required/);
   assert.deepEqual(await snapshotRows(),beforePortfolio);
