@@ -183,15 +183,21 @@ function inventory(data){
 }
 function filters(raw={}){
  const list=Array.isArray(raw.packages)?raw.packages:raw.packages==null?[]:[raw.packages];
- return {q:typeof raw.q==='string'?raw.q.trim().toLowerCase().slice(0,100):'',packages:uniq(list.filter(x=>typeof x==='string'&&x.length<=255).map(x=>x==='__missing__'?'':packageKey(x))).concat(list.includes('__missing__')?['']:[]),source:raw.source==='all'?null:(id(raw.source)||1),type:['individual','business'].includes(raw.type)?raw.type:'all',sort:['lines','packages','name'].includes(raw.sort)?raw.sort:'name',page:Math.max(1,Math.floor(Number(raw.page)||1))};
+ return {scope:['remaining','allocated'].includes(raw.scope)?raw.scope:'all',q:typeof raw.q==='string'?raw.q.trim().toLowerCase().slice(0,100):'',packages:uniq(list.filter(x=>typeof x==='string'&&x.length<=255).map(x=>x==='__missing__'?'':packageKey(x))).concat(list.includes('__missing__')?['']:[]),source:raw.source==='all'?null:(id(raw.source)||1),type:['individual','business'].includes(raw.type)?raw.type:'all',sort:['lines','packages','name'].includes(raw.sort)?raw.sort:'name',page:Math.max(1,Math.floor(Number(raw.page)||1))};
 }
 function list(data,raw){
  const inv=inventory(data),f=filters(raw);
- const selected=inv.groups.filter(g=>(!f.q||g.search.includes(f.q))&&g.lines.some(l=>(!f.source||l.staffId===f.source)&&(f.type==='all'||l.type===f.type)&&(!f.packages.length||f.packages.includes(l.packageKey))));
+ const inScope=g=>f.scope==='remaining'?g.lines.some(l=>l.staffId===1||!l.direct||!l.staffId):f.scope==='allocated'?g.lines.every(l=>l.direct&&l.staffId&&l.staffId!==1):true;
+ const matchesScope=inv.groups.filter(inScope);
+ // Package discovery is independent of the optional staff filter; the
+ // work queue determines which customers are eligible to appear.
+ const selected=matchesScope.filter(g=>(!f.q||g.search.includes(f.q))&&(!f.source||g.lines.some(l=>l.staffId===f.source))&&g.lines.some(l=>(f.type==='all'||l.type===f.type)&&(!f.packages.length||f.packages.includes(l.packageKey))));
+ const counts=new Map();for(const g of matchesScope)for(const l of g.lines)counts.set(l.packageKey,(counts.get(l.packageKey)||0)+1);
+ const packages=inv.packages.map(p=>({...p,count:counts.get(p.key)||0}));
  selected.sort((a,b)=>(f.sort==='lines'?b.lines.length-a.lines.length:f.sort==='packages'?b.packages.length-a.packages.length:0)||a.name.localeCompare(b.name)||a.id-b.id);
  const pages=Math.max(1,Math.ceil(selected.length/PAGE_SIZE)),page=Math.min(f.page,pages);
  const staff=inv.staff.map(u=>({...u,lines:inv.groups.reduce((n,g)=>n+g.lines.filter(l=>l.staffId===u.id).length,0),customers:inv.groups.filter(g=>g.lines.some(l=>l.staffId===u.id)).length}));
- return {filters:f,staff,packages:inv.packages,groups:selected.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE).map(g=>({id:g.id,name:g.name,lines:g.lines,packages:g.packages,reasons:g.reasons})),page,pages,customerCount:selected.length,lineCount:selected.reduce((n,g)=>n+g.lines.length,0),totalCustomers:inv.groups.length,totalLines:inv.groups.reduce((n,g)=>n+g.lines.length,0),originalLines:data.cohort.ids.length,originalGroups:data.cohort.groupCount,unavailableLines:data.cohort.ids.length-inv.groups.reduce((n,g)=>n+g.lines.length,0)};
+ return {filters:f,staff,packages,remainingCustomers:inv.groups.filter(g=>g.lines.some(l=>l.staffId===1||!l.direct||!l.staffId)).length,remainingLines:inv.groups.reduce((n,g)=>n+g.lines.filter(l=>l.staffId===1||!l.direct||!l.staffId).length,0),groups:selected.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE).map(g=>({id:g.id,name:g.name,lines:g.lines,packages:g.packages,reasons:g.reasons})),page,pages,customerCount:selected.length,lineCount:selected.reduce((n,g)=>n+g.lines.length,0),totalCustomers:inv.groups.length,totalLines:inv.groups.reduce((n,g)=>n+g.lines.length,0),originalLines:data.cohort.ids.length,originalGroups:data.cohort.groupCount,unavailableLines:data.cohort.ids.length-inv.groups.reduce((n,g)=>n+g.lines.length,0)};
 }
 function selection(data,actor,raw){
  if(!allowed(actor,data.staff))throw fail(403,'This page is restricted to the authorised owners.');
