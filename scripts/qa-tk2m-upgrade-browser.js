@@ -2475,7 +2475,7 @@ async function run(){
    }
    await db.query("INSERT INTO clients(id,client_name,is_active,lifecycle_status,line_status) VALUES(990008,'Synthetic unlinked line',1,'client','active')");
    await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(990001,'QA-OWN-990001',10,1),(990005,'QA-OWN-990003',10,1),(990006,'QA-OWN-990003',20,1),(990008,NULL,10,1)");
-   await db.execute("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,after_json) VALUES(1,'tk2m_cohort_line_allocated','customer_accounts',990003,?)",[JSON.stringify({version:1,cohort:'johnny-gerda-2026-12-12',account_id:990003,canonical_owner_id:10,line_assignments:[[990005,10],[990006,20]]})]);
+   await db.execute("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,after_json) VALUES(1,'tk2m_cohort_line_allocated','customer_accounts',990003,'Synthetic intentional line allocation',?)",[JSON.stringify({version:1,cohort:'johnny-gerda-2026-12-12',account_id:990003,canonical_owner_id:10,line_assignments:[[990005,10],[990006,20]]})]);
    const read=async i=>svc.readOperationalOwnership(db,i);
    const expect=async(i,kind,ownerId)=>{const got=await read(i);assert.equal(got.kind,kind,JSON.stringify(got));assert.equal(got.ownerId,ownerId);return got;};
    const openNote=async(actor,i)=>{await goto(actor.p,'/customers/'+i+'/notes/new?panel=1');return actor.p.locator('select[name=assigned_staff_id]');};
