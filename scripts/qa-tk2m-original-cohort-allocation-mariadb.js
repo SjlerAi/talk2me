@@ -212,7 +212,12 @@ async function run(){
   await db.query("UPDATE clients SET package_name='Synthetic changed outside' WHERE id=901");
   await assert.rejects(()=>completeConfirm(complete),/changed after review/);
   const freshComplete=await completePreview(),beforeComplete=(await db.query('SELECT * FROM clients ORDER BY id'))[0],unrelatedBefore=(await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0];
-  const outcome=await completeConfirm(freshComplete);assert.equal(outcome.lines,3);assert.equal(outcome.fixedCount,1);
+  const beforeFailedWrite=(await db.query('SELECT * FROM client_assignments ORDER BY id'))[0],beforeFailedAccount=(await db.query('SELECT * FROM customer_accounts ORDER BY id'))[0];
+  await db.query("CREATE TRIGGER qa_refuse_fixed_move BEFORE UPDATE ON fixed_accounts FOR EACH ROW BEGIN IF OLD.id=901 AND NEW.assigned_staff_id=5 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic fixed transfer refused'; END IF; END");
+  try{await assert.rejects(()=>completeConfirm(freshComplete),/Synthetic fixed transfer refused/);}finally{await db.query('DROP TRIGGER qa_refuse_fixed_move');}
+  assert.deepEqual((await db.query('SELECT * FROM client_assignments ORDER BY id'))[0],beforeFailedWrite);
+  assert.deepEqual((await db.query('SELECT * FROM customer_accounts ORDER BY id'))[0],beforeFailedAccount);
+  const outcome=await completeConfirm(freshComplete);assert.equal(outcome.lines,3);assert.equal(outcome.fixedCount,1);assert.equal(outcome.movedLines,3);assert.equal(outcome.movedFixed,1);
   const [completedLines]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,901,902) ORDER BY client_id');
   assert.deepEqual(scope.mapping(completedLines),[[33,5],[34,5],[901,5],[902,4]]);
   const [completedAccounts]=await db.query('SELECT id,assigned_staff_id FROM customer_accounts WHERE id IN (17,901,902) ORDER BY id');
@@ -222,6 +227,9 @@ async function run(){
   assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],beforeComplete);
   assert.deepEqual((await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0],unrelatedBefore);
   await assert.rejects(()=>completeConfirm(freshComplete),/changed after review/);
+  const batch=await completePreview([33,35]);assert.equal(batch.count,5);assert.equal(batch.fixedCount,1);assert.equal(batch.movedLines,2);assert.equal(batch.movedFixed,0);
+  const batchResult=await completeConfirm(batch);assert.equal(batchResult.movedLines,2);
+  const [batchProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,35,36,901,902) ORDER BY client_id');assert.deepEqual(scope.mapping(batchProof),[[33,5],[34,5],[35,5],[36,5],[901,5],[902,4]]);
   console.log('TK2M_COMPLETE_CUSTOMER_TRANSFER_PASS split=true verified_outside=true fixed=true non_owner_worklist=true unrelated_preserved=true stale_rejected=true');
  }finally{await db.end();}
 }
