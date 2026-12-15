@@ -105,7 +105,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(p.mode==='whole')return deny(res,409,'The whole-customer transfer has changed. Reopen the allocation centre and review all services. Nothing was transferred.');
   try{
    const r=await (['complete','mixed'].includes(p.mode)?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
-   req.session.packageAllocationReceipt=r;req.session.packageAllocationResume=p.resume;res.redirect(303,PATH);
+   req.session.packageAllocationReceipt=r;req.session.packageAllocationResume=p.resume?{...p.resume,page:1}:undefined;res.redirect(303,PATH);
   }catch(e){
    // Only a confirmed rollback before any writes permits the same reviewed
    // selection to be retried. Keep its original expiry and fingerprint.
