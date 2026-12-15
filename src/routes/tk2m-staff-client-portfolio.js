@@ -4,7 +4,7 @@ const PATH='/backoffice/staff-client-portfolio';
 function createRouter({db,requireAuth,businessDate}){
  const router=express.Router();
  router.get(PATH,requireAuth,async(req,res,next)=>{
-  res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow'});
+  res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'});
   const actor=req.session?.user;
   if(!['owner','manager','admin'].includes(actor?.role))return res.status(403).render('error',{title:'Access denied',message:'Management access required.'});
   try{
