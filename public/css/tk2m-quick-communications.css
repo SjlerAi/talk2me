@@ -133,3 +133,6 @@
 
 /* Desktop work review: 30% wider; retain the existing mobile viewport fit. */
 @media(min-width:900px){.tk2m-brief-overlay{padding:12px!important}.tk2m-brief-card{max-height:calc(100dvh - 24px)!important}.tk2m-brief-action-counts{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}.tk2m-brief-list{max-height:280px!important}}
+
+/* Keep the close control within reach when the work list is long. */
+.tk2m-brief-actions{position:sticky!important;bottom:0!important;z-index:2!important;background:#fff!important}
