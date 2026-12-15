@@ -279,9 +279,12 @@ async function apply(db,actor,pending,now=Date.now()){
 // authorises discovery, not arbitrary writes outside it.
 function completeSelection(data,actor,raw){
  if(!allowed(actor,data.staff))throw fail(403,'This page is restricted to the authorised owners.');
- const target=id(raw.target),staff=staffOptions(data.staff),recipient=staff.find(s=>s.id===target);
- if(!recipient)throw fail(400,'Choose a receiving consultant.');
- const values=Array.isArray(raw.ids)?raw.ids:[raw.ids],ids=values.map(id);
+ const mixed=raw.mode==='mixed',staff=staffOptions(data.staff),target=id(raw.target),recipient=staff.find(s=>s.id===target);
+ const pairs=mixed?raw.destinations:null;
+ if(mixed&&(!Array.isArray(pairs)||!pairs.length||pairs.length>MAX_GROUPS||pairs.some(p=>!Array.isArray(p)||p.length!==2||!id(p[0])||!staff.some(s=>s.id===id(p[1])))))throw fail(400,'Choose a valid consultant for each selected customer.');
+ if(!mixed&&!recipient)throw fail(400,'Choose a receiving consultant.');
+ const values=mixed?pairs.map(p=>p[0]):Array.isArray(raw.ids)?raw.ids:[raw.ids],ids=values.map(id);
+ const destinations=new Map(mixed?pairs.map(p=>[id(p[0]),id(p[1])]):ids.map(i=>[i,target]));
  if(!ids.length||ids.some(x=>!x)||new Set(ids).size!==ids.length||ids.length>MAX_GROUPS)throw fail(400,'Choose a valid, bounded set of customers or lines.');
  const original=inventory(data),completeRows=data.completeRows;
  if(!Array.isArray(completeRows))throw fail(503,'Complete customer scope could not be verified.');
@@ -294,6 +297,7 @@ function completeSelection(data,actor,raw){
  const selected=[],accounts=[],seenGroups=new Set(),seenAccounts=new Set(),seenFixed=new Set();
  const knownStaff=new Map(staff.map(s=>[s.id,s.name]));
  for(const seedId of sortIds(ids)){
+  const target=destinations.get(seedId),recipient=staff.find(s=>s.id===target);
   const seed=original.groups.find(g=>g.id===seedId),g=byLine.get(seedId);
   if(!seed||!g||seed.lines.some(l=>byLine.get(l.id)!==g))throw fail(409,'Original customer selection changed. Nothing was transferred.');
   if(seenGroups.has(g.id))throw fail(409,'Two selected cards refer to the same complete customer. Select only one and review again.');
@@ -315,58 +319,63 @@ function completeSelection(data,actor,raw){
     seenFixed.add(fid);services.push({id:fid,account:clean(f.account_number),staffId:id(f.assigned_staff_id),staffName:knownStaff.get(id(f.assigned_staff_id))});
    }
    if(a.work.some(w=>!workHandover.verified(w)||id(w.recipient_staff_id)!==a.directOwners.get(id(w.client_id))))throw fail(409,'An open upgrade worklist has conflicting ownership or status. Nothing was transferred.');
-   accounts.push({...a,fixed,selectedIds:a.lineIds,nextAssignments:a.lineIds.map(i=>[i,target]),nextCanonical:target,split:false});
+   accounts.push({...a,fixed,target,selectedIds:a.lineIds,nextAssignments:a.lineIds.map(i=>[i,target]),nextCanonical:target,split:false});
   }
   if(g.lines.some(l=>!l.direct||!l.accountId||!knownStaff.has(l.staffId)))throw fail(409,'A selected customer has an unverified service. Nothing was transferred.');
-  selected.push({id:seedId,name:g.name,lines:g.lines,fixed:services,otherLines:0,revision:g.revision});
+  selected.push({id:seedId,name:g.name,lines:g.lines,fixed:services,otherLines:0,revision:g.revision,target,recipient:recipient.name});
  }
  const count=selected.reduce((n,g)=>n+g.lines.length,0),fixedCount=seenFixed.size;
- const movedLines=selected.reduce((n,g)=>n+g.lines.filter(l=>l.staffId!==target).length,0),movedFixed=selected.reduce((n,g)=>n+g.fixed.filter(f=>f.staffId!==target).length,0);
+ const movedLines=selected.reduce((n,g)=>n+g.lines.filter(l=>l.staffId!==g.target).length,0),movedFixed=selected.reduce((n,g)=>n+g.fixed.filter(f=>f.staffId!==g.target).length,0);
  if(count+fixedCount>MAX_LINES)throw fail(409,'Complete customer service count exceeds the safe batch limit. Select fewer customers.');
- const fingerprint=digest({actor:id(actor.id),target,mode:'complete',ids:sortIds(ids),groups:selected.map(g=>[g.id,g.revision,g.lines.map(l=>l.id),g.fixed]),accounts:accounts.map(a=>[a.id,a.revision])});
- return {ids:sortIds(ids),mode:'complete',source:null,target,person:{name:'All current consultants'},recipient,groups:selected,accounts,count,fixedCount,movedLines,movedFixed,fingerprint};
+ const ordered=sortIds(ids).map(i=>[i,destinations.get(i)]),mode=mixed?'mixed':'complete';
+ const fingerprint=digest({actor:id(actor.id),target,mode,ids:sortIds(ids),destinations:ordered,groups:selected.map(g=>[g.id,g.revision,g.lines.map(l=>l.id),g.fixed]),accounts:accounts.map(a=>[a.id,a.revision])});
+ const recipients=staff.filter(s=>selected.some(g=>g.target===s.id)).map(s=>{const gs=selected.filter(g=>g.target===s.id);return {name:s.name,customers:gs.length,lines:gs.reduce((n,g)=>n+g.lines.length,0),fixedCount:gs.reduce((n,g)=>n+g.fixed.length,0)};});
+ return {ids:sortIds(ids),mode,source:null,target,destinations:ordered,person:{name:'All current consultants'},recipient:recipient||{name:'the selected consultants'},recipients,groups:selected,accounts,count,fixedCount,movedLines,movedFixed,fingerprint};
 }
 async function persistComplete(c,actor,p){
  const handovers=new Map();
  for(const a of p.accounts){
+  const target=a.target;
   const byOwner=new Map();
-  for(const i of a.lineIds){const old=a.directOwners.get(i);if(old===p.target)continue;if(!byOwner.has(old))byOwner.set(old,[]);byOwner.get(old).push(i);}
+  for(const i of a.lineIds){const old=a.directOwners.get(i);if(old===target)continue;if(!byOwner.has(old))byOwner.set(old,[]);byOwner.get(old).push(i);}
   for(const [old,ids] of byOwner){
-   const [changed]=await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(ids)+') AND assigned_staff_id=?',[p.target,id(actor.id),...ids,old]);
+   const [changed]=await c.query('UPDATE client_assignments SET assigned_staff_id=?,assigned_by=?,assigned_at=NOW(),updated_at=NOW() WHERE is_active=1 AND client_id IN ('+marks(ids)+') AND assigned_staff_id=?',[target,id(actor.id),...ids,old]);
    if(Number(changed.affectedRows)!==ids.length)throw fail(409,'Assignment update count changed. Nothing was saved.');
-   if(!handovers.has(old))handovers.set(old,{source:old,target:p.target,fingerprint:p.fingerprint,completeCustomer:true,accounts:[]});
-   handovers.get(old).accounts.push({...a,selectedIds:ids});
+   const handoverKey=old+':'+target;
+   if(!handovers.has(handoverKey))handovers.set(handoverKey,{source:old,target,fingerprint:p.fingerprint,completeCustomer:true,accounts:[]});
+   handovers.get(handoverKey).accounts.push({...a,selectedIds:ids});
   }
-  if(a.canonicalOwner!==p.target){
-   const [changed]=await c.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=? AND assigned_staff_id=?',[p.target,id(actor.id),a.id,a.canonicalOwner]);
+  if(a.canonicalOwner!==target){
+   const [changed]=await c.execute('UPDATE customer_accounts SET assigned_staff_id=?,assigned_by=?,assignment_confirmed_at=NOW() WHERE id=? AND assigned_staff_id=?',[target,id(actor.id),a.id,a.canonicalOwner]);
    if(Number(changed.affectedRows)!==1)throw fail(409,'Account ownership changed. Nothing was saved.');
   }
-  for(const f of a.fixed)if(id(f.assigned_staff_id)!==p.target){
-   const [changed]=await c.execute('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id=? AND assigned_staff_id=?',[p.target,id(f.id),id(f.assigned_staff_id)]);
+  for(const f of a.fixed)if(id(f.assigned_staff_id)!==target){
+   const [changed]=await c.execute('UPDATE fixed_accounts SET assigned_staff_id=?,updated_at=NOW() WHERE id=? AND assigned_staff_id=?',[target,id(f.id),id(f.assigned_staff_id)]);
    if(Number(changed.affectedRows)!==1)throw fail(409,'Fixed service ownership changed. Nothing was saved.');
   }
   const [proof]=await c.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE is_active=1 AND client_id IN ('+marks(a.lineIds)+') ORDER BY client_id,id FOR UPDATE',a.lineIds);
   const [[account]]=await c.execute('SELECT assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[a.id]);
   const fixedIds=sortIds(a.fixed.map(f=>id(f.id))),[fixedProof]=fixedIds.length?await c.query('SELECT id,assigned_staff_id FROM fixed_accounts WHERE id IN ('+marks(fixedIds)+') ORDER BY id FOR UPDATE',fixedIds):[[]];
-  if(!same(lineScope.mapping(proof),a.nextAssignments)||id(account?.assigned_staff_id)!==p.target||!same(fixedProof.map(f=>[id(f.id),id(f.assigned_staff_id)]),fixedIds.map(i=>[i,p.target])))throw fail(409,'Complete service ownership verification failed. Nothing was saved.');
-  if(!byOwner.size&&a.canonicalOwner===p.target&&a.fixed.every(f=>id(f.assigned_staff_id)===p.target))continue;
+  if(!same(lineScope.mapping(proof),a.nextAssignments)||id(account?.assigned_staff_id)!==target||!same(fixedProof.map(f=>[id(f.id),id(f.assigned_staff_id)]),fixedIds.map(i=>[i,target])))throw fail(409,'Complete service ownership verification failed. Nothing was saved.');
+  if(!byOwner.size&&a.canonicalOwner===target&&a.fixed.every(f=>id(f.assigned_staff_id)===target))continue;
   const before={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.canonicalOwner,line_assignments:lineScope.mapping(a.assignments),fixed_assignments:a.fixed.map(f=>[id(f.id),id(f.assigned_staff_id)]),client_ids:a.lineIds};
-  const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:p.target,line_assignments:a.nextAssignments,fixed_assignments:fixedIds.map(i=>[i,p.target]),client_ids:a.lineIds,staff_id:p.target,mode:'complete',split:false,batch:p.fingerprint};
+  const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:target,line_assignments:a.nextAssignments,fixed_assignments:fixedIds.map(i=>[i,target]),client_ids:a.lineIds,staff_id:target,mode:'complete',split:false,batch:p.fingerprint};
   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),a.marker?lineScope.ACTION:'account_reassigned','customer_accounts',a.id,'Owner-confirmed complete customer portfolio allocation',JSON.stringify(before),JSON.stringify(after)]);
  }
  await workHandover.move(c,actor,[...handovers.values()]);
 }
 async function applyComplete(db,actor,pending,now=Date.now()){
- if(!pending||pending.mode!=='complete'||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
+ if(!pending||!['complete','mixed'].includes(pending.mode)||id(actor?.id)!==pending.actor||now>=pending.expires)throw fail(409,'Review expired. Reopen the page.');
  const c=await db.getConnection();let preflight=true;
  try{
   await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');await c.beginTransaction();
-  const staffIds=sortIds(uniq([id(actor.id),pending.target]));
+  const targets=pending.mode==='mixed'?pending.destinations.map(p=>id(p[1])):[pending.target];
+  const staffIds=sortIds(uniq([id(actor.id),...targets]));
   await c.query('SELECT id FROM staff_users WHERE id IN ('+marks(staffIds)+') ORDER BY id FOR UPDATE',staffIds);
   const p=completeSelection(await load(c,{complete:true}),actor,pending);
   if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or complete customer scope changed after review. No changes were saved.');
   preflight=false;await persistComplete(c,actor,p);await c.commit();
-  return {customers:p.groups.length,lines:p.count,fixedCount:p.fixedCount,movedLines:p.movedLines,movedFixed:p.movedFixed,recipient:p.recipient.name};
+  return {customers:p.groups.length,lines:p.count,fixedCount:p.fixedCount,movedLines:p.movedLines,movedFixed:p.movedFixed,recipient:p.recipient.name,recipients:p.mode==='mixed'?p.recipients:undefined};
  }catch(e){await c.rollback();if(preflight&&(Number(e?.errno)===1969||e?.code==='ER_STATEMENT_TIMEOUT'))throw Object.assign(fail(503,'The database took too long to verify linked accounts. No transfer was saved.'),{retryablePreflight:true});throw e;}finally{c.release();}
 }
 module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,persistPlan,completeSelection,applyComplete,MAX_LINES,MAX_GROUPS};

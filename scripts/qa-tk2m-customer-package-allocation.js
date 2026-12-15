@@ -45,6 +45,16 @@ test('complete customer selection includes every verified package, current consu
  outside.package_name='Changed';assert.notEqual(svc.completeSelection(d,owner,raw).fingerprint,p.fingerprint);
  d.claims.push({id:123,request_type:'claim_client',client_id:99,status:'pending_owner',requested_by:5});assert.throws(()=>svc.completeSelection(d,owner,raw),/Pending ownership request/);
 });
+test('mixed customer allocation assigns separate complete portfolios, rejects overlap and fingerprints destinations',()=>{
+ const d=fixture(),raw={mode:'mixed',destinations:[[11,4],[15,5]]};
+ const p=svc.completeSelection(d,owner,raw);assert.equal(p.count,5);assert.equal(p.groups.length,2);
+ assert.deepEqual(p.groups.map(g=>[g.id,g.target,g.lines.map(l=>l.id)]),[[11,4,[11,12,13,14]],[15,5,[15]]]);
+ assert.deepEqual(p.recipients.map(r=>[r.name,r.customers,r.lines]),[['Second staff',1,1],['Synthetic staff',1,4]]);
+ assert.equal(svc.completeSelection(d,owner,{...raw,destinations:[[15,5],[11,4]]}).fingerprint,p.fingerprint);
+ assert.notEqual(svc.completeSelection(d,owner,{...raw,destinations:[[11,5],[15,4]]}).fingerprint,p.fingerprint);
+ for(const choices of [[],[[11,4],[11,5]],[[11,999]],[[999,4]]])assert.throws(()=>svc.completeSelection(d,owner,{mode:'mixed',destinations:choices}));
+ assert.throws(()=>svc.completeSelection(d,{id:4,role:'staff'},raw),/restricted/);
+});
 test('whole transfer ignores package filters and retains different staff portfolio',()=>{
  const p=svc.selection(fixture(),owner,{mode:'whole',source:1,target:4,ids:[11],packages:'Premium'});
  assert.equal(p.count,3);assert.deepEqual(p.groups[0].lines.map(x=>x.id),[11,12,13]);assert.equal(p.groups[0].otherLines,1);
@@ -182,6 +192,10 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  assert.match(await whole.text(),/Confirm transfer of 4 lines/);assert.equal(session.packageAllocationPending.mode,'complete');
  const cancelled=await fetch(url+'/cancel');assert.equal(cancelled.status,200);const resumed=await cancelled.text();
  assert.match(resumed,/value="remaining" selected>Remaining to allocate/);assert.match(resumed,/value="premium" checked/);assert.equal(session.packageAllocationPending,undefined);
+ const mixed=await fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams([['csrf',csrf],['scope','remaining'],['source','all'],['mode','mixed'],['destination','11:4'],['destination','15:5'],['destination','']])});
+ assert.equal(mixed.status,200);const mixedHtml=await mixed.text();assert.match(mixedHtml,/Allocation by consultant/);assert.match(mixedHtml,/Confirm transfer of 5 lines/);assert.deepEqual(session.packageAllocationPending.destinations,[[11,4],[15,5]]);
+ const mixedCancel=await (await fetch(url+'/cancel')).text();assert.match(mixedCancel,/value="11:4" selected/);assert.match(mixedCancel,/value="15:5" selected/);assert.equal(session.packageAllocationPending,undefined);
+ const empty=await post({mode:'mixed',target:'',destination:''});assert.equal(empty.status,400);assert.equal(session.packageAllocationPending,undefined);
  const bookmark=await fetch(url+'/review',{redirect:'manual'});assert.equal(bookmark.status,303);assert.equal(bookmark.headers.get('location'),PATH);
  assert.equal(writes,0);
 });
@@ -198,8 +212,8 @@ test('single customer transfer preview isolates one customer and includes all pa
  const url='http://127.0.0.1:'+server.address().port+PATH;
  const initial=await (await fetch(url)).text();
  assert.match(initial,/class="quick-transfer" id="quick-transfer-11"/);
- assert.match(initial,/Transfer entire customer — all verified services/);
- assert.match(initial,/Includes all verified linked mobile and fixed services, regardless of package or current consultant/);
+ assert.match(initial,/Choose consultant — all verified services/);
+ assert.match(initial,/Selection only. All verified linked mobile and fixed services move together after batch review and confirmation/);
  const csrf=session.packageAllocationCsrf;
  const post=async params=>fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,quick:'1',source:'all',target:'4',packages:'premium',sort:'lines',page:'1',mode:'complete',group:'11',...params})});
  const ok=await post({});assert.equal(ok.status,200);const review=await ok.text();
