@@ -8,8 +8,13 @@ const PATH='/temporary/customer-package-allocation';
 const token=()=>crypto.randomBytes(32).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const chosenIds=value=>(Array.isArray(value)?value:[value]).filter(v=>typeof v==='string'&&/^[1-9]\d{0,14}$/.test(v)).map(Number);
+function destinations(value){
+ const values=(Array.isArray(value)?value:[value]).filter(v=>v!=null&&v!=='');
+ if(values.length>svc.MAX_GROUPS||values.some(v=>typeof v!=='string'||! /^[1-9]\d{0,14}:[1-9]\d{0,14}$/.test(v)))throw Object.assign(new Error('Choose a valid consultant for each customer. Nothing was transferred.'),{status:400,expose:true});
+ return values.map(v=>v.split(':').map(Number));
+}
 function reviewState(body){
- return {target:chosenIds(body.target)[0]||null,groups:body.quick==='1'?[]:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:body.quick==='1'?[]:chosenIds(body.line).slice(0,svc.MAX_LINES),quickGroup:body.quick==='1'&&chosenIds(body.group).length===1?chosenIds(body.group)[0]:null};
+ let choices=[];try{choices=destinations(body.destination)}catch{};return {choices,target:chosenIds(body.target)[0]||null,groups:body.quick==='1'?[]:chosenIds(body.group).slice(0,svc.MAX_GROUPS),lines:body.quick==='1'?[]:chosenIds(body.line).slice(0,svc.MAX_LINES),quickGroup:body.quick==='1'&&chosenIds(body.group).length===1?chosenIds(body.group)[0]:null};
 }
 const guidance=mode=>['whole','complete'].includes(mode)?'Tick at least one entire customer portfolio below, then choose Review entire customer transfer.':'Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead.';
 function createRouter({db,requireAuth,now=Date.now}){
@@ -28,7 +33,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   try{
    const data=await svc.snapshot(db,d=>{if(!svc.allowed(req.session.user,d.staff))throw Object.assign(new Error('Access denied.'),{status:403,expose:true});return svc.list(d,raw);});
    const receipt=req.session.packageAllocationReceipt||null;delete req.session.packageAllocationReceipt;
-   show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,reconciliationAvailable:now()<reconcile.CLOSE_AT,selectionNotice:notice,selectionState:selection});
+   show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,reconciliationAvailable:now()<reconcile.CLOSE_AT,selectionNotice:notice,selectionState:selection|| (raw.destination?reviewState(raw):null)});
   }catch(e){handle(res,e,next);}
  }
  router.get(PATH,(req,res,next)=>{
@@ -70,19 +75,20 @@ function createRouter({db,requireAuth,now=Date.now}){
   return renderList(req,res,next,{...req.body,source:req.body.source||'all',scope:req.body.scope||'remaining'});
  });
  router.get(PATH+'/review',(req,res)=>res.redirect(303,PATH));
- router.get(PATH+'/cancel',(req,res)=>{const pending=req.session.packageAllocationPending;delete req.session.packageAllocationPending;req.session.packageAllocationResume=pending?.resume;res.redirect(303,PATH);});
+ router.get(PATH+'/cancel',(req,res)=>{const pending=req.session.packageAllocationPending;delete req.session.packageAllocationPending;req.session.packageAllocationResume=pending?.resume?{...pending.resume,destination:pending.mode==='mixed'?pending.destinations.map(p=>p.join(':')):undefined}:undefined;res.redirect(303,PATH);});
  router.post(PATH+'/review',async(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   delete req.session.packageAllocationPending;
   try{
    const mode=req.body.mode==='whole'?'complete':req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:['whole','complete'].includes(mode)?req.body.group:req.body.line};
+   if(mode==='mixed'){if(req.body.quick!=null||req.body.group!=null||req.body.line!=null||req.body.target!=null)throw Object.assign(new Error('Review only the per-customer consultant selections in this batch. Nothing was transferred.'),{status:400,expose:true});raw.destinations=destinations(req.body.destination);}
    if(req.body.quick==='1'&&(!['whole','complete'].includes(mode)||typeof req.body.group!=='string'||chosenIds(req.body.group).length!==1||req.body.line!=null))return renderList(req,res,next,req.body,{notice:'Choose exactly one customer and a consultant for this transfer. Nothing was transferred.',selection:reviewState(req.body),status:400});
-   if(!['whole','complete','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
-   if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
-   const p=await svc.snapshot(db,d=>mode==='complete'?svc.completeSelection(d,req.session.user,raw):svc.selection(d,req.session.user,raw),{complete:mode==='complete'});
+   if(!['whole','complete','lines','mixed'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
+   if(mode!=='mixed'&&(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length)))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
+   const p=await svc.snapshot(db,d=>['complete','mixed'].includes(mode)?svc.completeSelection(d,req.session.user,raw):svc.selection(d,req.session.user,raw),{complete:['complete','mixed'].includes(mode)});
    const key=token();
-   const resume={scope:['remaining','allocated','all'].includes(req.body.scope)?req.body.scope:'remaining',source:req.body.source||'all',q:typeof req.body.q==='string'?req.body.q.slice(0,100):'',packages:(Array.isArray(req.body.packages)?req.body.packages:[req.body.packages]).filter(v=>typeof v==='string'&&v.length<=255).slice(0,200),sort:req.body.sort,type:req.body.type,page:1};
-   req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,fingerprint:p.fingerprint,expires:now()+600000,resume};
+   const resume={scope:['remaining','allocated','all'].includes(req.body.scope)?req.body.scope:'remaining',source:req.body.source||'all',q:typeof req.body.q==='string'?req.body.q.slice(0,100):'',packages:(Array.isArray(req.body.packages)?req.body.packages:[req.body.packages]).filter(v=>typeof v==='string'&&v.length<=255).slice(0,200),sort:req.body.sort,type:req.body.type,page:mode==='mixed'?(Number(req.body.page)||1):1};
+   req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,destinations:p.destinations,fingerprint:p.fingerprint,expires:now()+600000,resume};
    show(res,{view:'review',csrf:req.session.packageAllocationCsrf,key,plan:p});
   }catch(e){
    if(e.expose&&[400,409].includes(e.status)){
@@ -98,7 +104,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   delete req.session.packageAllocationPending;
   if(p.mode==='whole')return deny(res,409,'The whole-customer transfer has changed. Reopen the allocation centre and review all services. Nothing was transferred.');
   try{
-   const r=await (p.mode==='complete'?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
+   const r=await (['complete','mixed'].includes(p.mode)?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
    req.session.packageAllocationReceipt=r;req.session.packageAllocationResume=p.resume;res.redirect(303,PATH);
   }catch(e){
    // Only a confirmed rollback before any writes permits the same reviewed
