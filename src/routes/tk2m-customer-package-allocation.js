@@ -31,7 +31,10 @@ function createRouter({db,requireAuth,now=Date.now}){
    show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,reconciliationAvailable:now()<reconcile.CLOSE_AT,selectionNotice:notice,selectionState:selection});
   }catch(e){handle(res,e,next);}
  }
- router.get(PATH,(req,res,next)=>renderList(req,res,next,{source:'all'}));
+ router.get(PATH,(req,res,next)=>{
+  const resume=req.session.packageAllocationResume;delete req.session.packageAllocationResume;
+  return renderList(req,res,next,resume||{source:'all',scope:'remaining'});
+ });
  // The previous reconciliation methods remain available as tested services
  // for historical verification, not as alternative customer allocation forms.
  for(const previous of ['/reconcile','/operational']){
@@ -64,9 +67,10 @@ function createRouter({db,requireAuth,now=Date.now}){
  });
  router.post(PATH+'/filter',(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
-  return renderList(req,res,next,{...req.body,source:req.body.source||'all'});
+  return renderList(req,res,next,{...req.body,source:req.body.source||'all',scope:req.body.scope||'remaining'});
  });
  router.get(PATH+'/review',(req,res)=>res.redirect(303,PATH));
+ router.get(PATH+'/cancel',(req,res)=>{const pending=req.session.packageAllocationPending;delete req.session.packageAllocationPending;req.session.packageAllocationResume=pending?.resume;res.redirect(303,PATH);});
  router.post(PATH+'/review',async(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   delete req.session.packageAllocationPending;
@@ -77,7 +81,8 @@ function createRouter({db,requireAuth,now=Date.now}){
    if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
    const p=await svc.snapshot(db,d=>mode==='complete'?svc.completeSelection(d,req.session.user,raw):svc.selection(d,req.session.user,raw),{complete:mode==='complete'});
    const key=token();
-   req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,fingerprint:p.fingerprint,expires:now()+600000};
+   const resume={scope:['remaining','allocated','all'].includes(req.body.scope)?req.body.scope:'remaining',source:req.body.source||'all',q:typeof req.body.q==='string'?req.body.q.slice(0,100):'',packages:(Array.isArray(req.body.packages)?req.body.packages:[req.body.packages]).filter(v=>typeof v==='string'&&v.length<=255).slice(0,200),sort:req.body.sort,type:req.body.type,page:1};
+   req.session.packageAllocationPending={key,actor:Number(req.session.user.id),ids:p.ids,mode:p.mode,source:p.source,target:p.target,fingerprint:p.fingerprint,expires:now()+600000,resume};
    show(res,{view:'review',csrf:req.session.packageAllocationCsrf,key,plan:p});
   }catch(e){
    if(e.expose&&[400,409].includes(e.status)){
@@ -94,7 +99,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(p.mode==='whole')return deny(res,409,'The whole-customer transfer has changed. Reopen the allocation centre and review all services. Nothing was transferred.');
   try{
    const r=await (p.mode==='complete'?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
-   req.session.packageAllocationReceipt=r;res.redirect(303,PATH);
+   req.session.packageAllocationReceipt=r;req.session.packageAllocationResume=p.resume;res.redirect(303,PATH);
   }catch(e){
    // Only a confirmed rollback before any writes permits the same reviewed
    // selection to be retried. Keep its original expiry and fingerprint.
