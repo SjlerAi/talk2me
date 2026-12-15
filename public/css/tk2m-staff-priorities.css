@@ -44,3 +44,11 @@
 .tk2m-prio-header{border-bottom:1px solid #d8dde4;padding-bottom:6px}
 .tk2m-prio-group h4{color:#475569!important}
 .tk2m-prio-button:not(.primary):not(.current-list){color:#344054!important;border-color:#aab2bf!important}
+
+/* A charcoal title band makes the primary list action easy to find. */
+.tk2m-prio-panel>.tk2m-prio-header{background:#344054!important;color:#faf0e6!important;margin:-10px -10px 8px!important;padding:10px!important;border:0!important;border-radius:9px 9px 0 0;gap:6px}
+.tk2m-prio-panel>.tk2m-prio-header h3{color:#faf0e6!important;margin:0!important}
+.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button.current-list{background:#faf0e6!important;color:#344054!important;border-color:#faf0e6!important}
+.tk2m-prio-panel>.tk2m-prio-header .tk2m-prio-button:not(.current-list){background:transparent!important;color:#faf0e6!important;border-color:#faf0e6!important}
+.tk2m-prio-panel>.tk2m-prio-header :focus-visible{outline-color:#faf0e6!important}
+@media(max-width:620px){.tk2m-prio-panel>.tk2m-prio-header{margin:-8px -8px 8px!important;padding:8px!important}}
