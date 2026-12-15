@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr444-morning-list-20261215-01",
-  "release_branch": "release/tk2m-pr444-morning-list-20261215",
-  "release_sha": "35860d7a1e53a64e8261ac7f0cab5312f4dfc766",
+  "request_id": "tk2m-pr446-current-my-list-20261215-01",
+  "release_branch": "release/tk2m-pr446-current-my-list-20261215",
+  "release_sha": "5f95fced3bb8be7de6b3711cc1062ae3823bc96e",
   "expected_previous_sha": "35860d7a1e53a64e8261ac7f0cab5312f4dfc766",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
