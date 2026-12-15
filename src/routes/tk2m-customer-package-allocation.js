@@ -31,7 +31,7 @@ function createRouter({db,requireAuth,now=Date.now}){
    show(res.status(status),{view:'list',csrf:req.session.packageAllocationCsrf,receipt,...data,reconciliationAvailable:now()<reconcile.CLOSE_AT,selectionNotice:notice,selectionState:selection});
   }catch(e){handle(res,e,next);}
  }
- router.get(PATH,(req,res,next)=>renderList(req,res,next,{}));
+ router.get(PATH,(req,res,next)=>renderList(req,res,next,{source:'all'}));
  // The previous reconciliation methods remain available as tested services
  // for historical verification, not as alternative customer allocation forms.
  for(const previous of ['/reconcile','/operational']){
@@ -64,7 +64,7 @@ function createRouter({db,requireAuth,now=Date.now}){
  });
  router.post(PATH+'/filter',(req,res,next)=>{
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
-  return renderList(req,res,next,req.body);
+  return renderList(req,res,next,{...req.body,source:req.body.source||'all'});
  });
  router.get(PATH+'/review',(req,res)=>res.redirect(303,PATH));
  router.post(PATH+'/review',async(req,res,next)=>{
