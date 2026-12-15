@@ -176,6 +176,7 @@ async function exercise(db,browser){
  const firstPlan=plan(today,[manual('QA morning order stationery'),manual('QA morning inspect supplies'),manual('QA morning prepare briefing')]);
  assert.equal((await svc.getMine(db,other,firstMorning)).summary.today.length,0);
  await assert.rejects(svc.submitPlan(db,other,firstPlan,firstAfternoon),/planning date changed/i);
+ let currentBriefTime=firstMorning;
  const morningContext=await browser.newContext({viewport:{width:390,height:850}}),morningPage=await morningContext.newPage(),morningErrors=[];
  morningPage.on('pageerror',e=>morningErrors.push(e.message));
  await morningContext.route('**/*',async route=>{
@@ -183,7 +184,7 @@ async function exercise(db,browser){
   if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
-   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true,reopenMorning:url.searchParams.get('reopen')==='morning'})});
+   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,currentBriefTime,{includeActions:true,includePriorities:true,currentList:url.searchParams.get('view')==='current'})});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,firstMorning),csrf:'synthetic-csrf'}});
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,firstMorning)});
@@ -212,14 +213,34 @@ async function exercise(db,browser){
   await dialog.waitFor({state:'hidden'});
   const [[beforeReopen]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND business_day=? AND context_kind='morning' AND event_type='dismissed'",[today]);
   assert.equal(Number(beforeReopen.n),1);
-  await morningPage.getByRole('button',{name:'View morning list',exact:true}).click();
-  await dialog.getByRole('heading',{name:'TODAY’S WORK & OUTSTANDING INSTRUCTIONS'}).waitFor({state:'visible'});
-  await dialog.getByText('DAILY START-UP REVIEW — REOPENED',{exact:true}).waitFor();
+  await db.query("INSERT INTO staff_tasks VALUES (901,'task','Current list new instruction','normal','unread',20,10,CONCAT(?,' 07:01:00'),CONCAT(?,' 12:00:00'),NULL)",[today,today]);
+  currentBriefTime=new Date('2026-12-15T05:01:00Z');
+  const currentButton=morningPage.getByRole('button',{name:'View My List',exact:true});
+  assert.equal(await currentButton.evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(32, 93, 148)');
+  await currentButton.click();
+  await dialog.getByRole('heading',{name:'MY CURRENT OUTSTANDING WORK'}).waitFor({state:'visible'});
+  await dialog.getByText('CURRENT WORK — '+today+' 07:01 SAST',{exact:true}).waitFor();
+  await dialog.locator('[data-tk2m-brief-list]').getByText('Current list new instruction',{exact:true}).waitFor();
+  await dialog.locator('[data-tk2m-brief-accountability]').getByText('Current list new instruction',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Your work and upgrades'}).waitFor();
   await dialog.getByRole('heading',{name:'My Priorities',exact:true}).waitFor();
   assert.equal(await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).count(),0);
-  await dialog.getByRole('button',{name:'Close morning list',exact:true}).click();
+  await dialog.getByRole('button',{name:'Close My List',exact:true}).click();
   await dialog.waitFor({state:'hidden'});
+  const currentPriority=(await svc.getMine(db,other,firstMorning)).summary.today[0];
+  await svc.resolvePriority(db,other,{id:currentPriority.id,outcome:'completed',note:'Synthetic completion after opening list'},firstMorning);
+  await db.query("UPDATE staff_tasks SET status='completed',completed_at=CONCAT(?,' 07:02:00') WHERE id=901",[today]);
+  await db.query("INSERT INTO staff_tasks VALUES (902,'task','Current list later instruction','normal','unread',20,10,CONCAT(?,' 07:03:00'),CONCAT(?,' 12:00:00'),NULL)",[today,today]);
+  currentBriefTime=new Date('2026-12-15T05:03:00Z');
+  await currentButton.click();
+  await dialog.getByRole('heading',{name:'MY CURRENT OUTSTANDING WORK'}).waitFor();
+  await dialog.getByText('CURRENT WORK — '+today+' 07:03 SAST',{exact:true}).waitFor();
+  await dialog.locator('[data-tk2m-brief-list]').getByText('Current list later instruction',{exact:true}).waitFor();
+  assert.equal(await dialog.getByText('Current list new instruction',{exact:true}).count(),0);
+  assert.equal(await dialog.getByText(currentPriority.title,{exact:true}).count(),0);
+  await dialog.getByRole('button',{name:'Close My List',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  await db.query('DELETE FROM staff_tasks WHERE id IN (901,902)');
   const [[afterReopen]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND business_day=? AND context_kind='morning' AND event_type='dismissed'",[today]);
   assert.equal(Number(afterReopen.n),1,'Voluntary view cannot create a duplicate morning acknowledgment');
   assert.equal((await svc.getMine(db,other,firstMorning)).summary.today.length,3);

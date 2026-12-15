@@ -170,9 +170,9 @@
  function mount(root){
   if(!root||root.dataset.priorityMounted==='1')return;root.dataset.priorityMounted='1';root.classList.add('tk2m-prio-panel');
   const header=el('div','tk2m-prio-header');header.append(el('h3','','My Priorities'));
-  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(button('View morning list','tk2m-prio-button',()=>{
-   if(window.Talk2MeCommunications?.reopenMorning)void window.Talk2MeCommunications.reopenMorning();
-   else banner(feedback,'Morning list unavailable. Refresh the CRM and try again.',true);
+  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(button('View My List','tk2m-prio-button current-list',()=>{
+   if(window.Talk2MeCommunications?.openMyList)void window.Talk2MeCommunications.openMyList();
+   else banner(feedback,'My List unavailable. Refresh the CRM and try again.',true);
   }),refresh);root.append(header);
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
   const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
@@ -202,10 +202,10 @@
   if(!host||!summary)return null;
   host.replaceChildren();host.classList.add('tk2m-prio-brief');
   // A voluntary reopen is ordinary My Day activity, not a second scheduled reminder receipt.
-  const o=observer(kind==='reopened_morning'?'my_day':kind,root,manual,onSuperseded);
+  const o=observer(kind==='current_list'?'my_day':kind,root,manual,onSuperseded);
   const heading=el('h3','','My Priorities');host.append(heading);
   const list=el('div');host.append(list);
-  const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));
+  const renderSummary=s=>{const current=kind==='current_list'?{...s,...Object.fromEntries(['today','older','next','future'].map(k=>[k,(s[k]||[]).filter(p=>!['completed','cancelled'].includes(p.status))]))}:s;list.replaceChildren(groups(current,{own:true,observe:o,compact:true}));};
   renderSummary(summary);
   const forToday=kind==='morning'||kind==='manual_morning';
   const forTomorrow=kind==='afternoon'||kind==='early_afternoon'||kind==='manual_afternoon';
