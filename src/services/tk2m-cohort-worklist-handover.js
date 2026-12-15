@@ -21,7 +21,8 @@ function collect(plans){
   for(const w of a.work||[]){
    if(!selected.has(id(w.client_id)))continue;
    if(id(w.recipient_staff_id)===p.target)continue;
-   if(p.source!==OWNER||(!safe(w)&&!(p.conflictDecision===true&&verified(w))))throw fail('An open worklist requires a verified handover');
+   const complete=p.completeCustomer===true&&verified(w)&&id(w.recipient_staff_id)===p.source&&a.directOwners?.get(id(w.client_id))===p.source;
+   if(!complete&&(p.source!==OWNER||(!safe(w)&&!(p.conflictDecision===true&&verified(w)))))throw fail('An open worklist requires a verified handover');
    const item=id(w.id);if(seen.has(item))throw fail('Worklist item scope overlaps');seen.add(item);
    const k=id(w.worklist_id)+':'+p.target;
    if(!groups.has(k))groups.set(k,{old:id(w.worklist_id),oldRecipient:id(w.recipient_staff_id),target:p.target,items:[]});

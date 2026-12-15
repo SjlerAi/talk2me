@@ -11,11 +11,11 @@
  });
  form.addEventListener('submit',e=>{
   const mode=e.submitter?.value;
-  if(mode==='whole'&&checked('group')===0){
+  if(['whole','complete'].includes(mode)&&checked('group')===0){
    e.preventDefault();inform('Tick at least one entire customer portfolio below, then choose Review entire customer transfer. Nothing was transferred.');
   }else if(mode==='lines'&&checked('line')===0){
    e.preventDefault();inform('Open View and select individual lines below a customer and tick at least one line, then choose Review selected lines. To move a whole customer, use the entire-customer checkbox and button instead. Nothing was transferred.');
-  }else if(mode!=='whole'&&mode!=='lines'){
+  }else if(!['whole','complete','lines'].includes(mode)){
    e.preventDefault();inform('Choose whether to review entire customers or individual lines. Nothing was transferred.');
   }
  });
