@@ -437,10 +437,9 @@
    briefPolling=true;
    try{
      const data=await api('/api/tk2m/communications/brief');
-     // Keep any genuinely pending scheduled review ahead of a voluntary reopen.
-     if(data.prompts?.earlyAfternoon?.pending)showBrief('early_afternoon',data);
-     else if(data.prompts?.morning?.pending)showBrief('morning',data);
-     else if(data.prompts?.afternoon?.pending)showBrief('afternoon',data);
+     // A requested morning list remains a morning list, even after 16:30.
+     // Normal scheduled polling resumes on close; it remains independently tracked.
+     if(data.prompts?.morning?.pending)showBrief('morning',data);
      else showBrief('reopened_morning',data);
    }catch(e){say('Could not open morning list: '+e.message);}
    finally{briefPolling=false;}
