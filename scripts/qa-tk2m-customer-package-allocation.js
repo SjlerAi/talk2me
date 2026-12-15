@@ -169,7 +169,7 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  const valid=await post({mode:'lines',line:'12'});assert.equal(valid.status,200);
  assert.match(await valid.text(),/Confirm transfer of 1 lines/);assert.deepEqual(session.packageAllocationPending.ids,[12]);
  const whole=await post({mode:'whole',group:'11'});assert.equal(whole.status,200);
- assert.match(await whole.text(),/Confirm transfer of 3 lines/);
+ assert.match(await whole.text(),/Confirm transfer of 4 lines/);assert.equal(session.packageAllocationPending.mode,'complete');
  const bookmark=await fetch(url+'/review',{redirect:'manual'});assert.equal(bookmark.status,303);assert.equal(bookmark.headers.get('location'),PATH);
  assert.equal(writes,0);
 });
@@ -416,7 +416,7 @@ test('confirmation timeout during complete outside-cohort verification rolls bac
  assert.equal(scanned,1);assert.equal(rolled,1);assert.equal(released,1);assert.equal(writes,0);
 });
 test('only a proven pre-write rollback retains the same selection for a new one-use confirmation',async t=>{
- const app=express();app.use(express.urlencoded({extended:true}));const now=1000,csrf='a'.repeat(64),key='b'.repeat(64),pending={actor:1,source:1,target:4,mode:'whole',ids:[11],fingerprint:'original',expires:10000,key};
+ const app=express();app.use(express.urlencoded({extended:true}));const now=1000,csrf='a'.repeat(64),key='b'.repeat(64),pending={actor:1,source:1,target:4,mode:'lines',ids:[11],fingerprint:'original',expires:10000,key};
  const session={user:owner,packageAllocationCsrf:csrf,packageAllocationPending:pending};
  app.use((req,res,next)=>{req.session=session;next();});
  const old=svc.apply;let calls=0;
