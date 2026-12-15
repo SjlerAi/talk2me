@@ -600,6 +600,7 @@ async function run(){
     assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id IN (74,75) ORDER BY id'))[0].map(x=>Number(x.assigned_staff_id)),[3,5]);
     console.log('TK2M_HISTORICAL_CLAIM_EXACT_LINKED_SCOPE_MARIADB_PASS');
 
+    {
     // Actual owner preview against disposable MariaDB, using the same group
     // loader and EJS as the production screen. No application mutation.
     await fixture.query("ALTER TABLE staff_users ADD first_name VARCHAR(80), ADD surname VARCHAR(80); ALTER TABLE clients ADD last_upgrade_consultant VARCHAR(100), ADD previous_upgrade_date DATE; ALTER TABLE tk2m_upgrade_worklists ADD recipient_staff_id BIGINT NULL");
@@ -647,6 +648,7 @@ async function run(){
     assert.equal((await fixture.query('SELECT COUNT(*) n FROM client_assignments WHERE client_id=801'))[0][0].n,0);
     await setKeys(reviewer,[]);
     console.log('TK2M_OWNERSHIP_PREVIEW_REAL_MARIADB_PASS: actual owner GET and EJS, unique scope, master proof, stable fingerprint, manager/staff/admin/delegated denial, unchanged business tables');
+    }
 
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
