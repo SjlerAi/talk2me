@@ -65,7 +65,7 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
    WHERE (t.assigned_to=:staffId OR t.created_by=:staffId)
      AND ${activeSql} AND t.type='task'
      AND t.created_at>=:cutover
-   ORDER BY t.created_at DESC,t.id DESC LIMIT 8`,params);
+   ORDER BY t.created_at DESC,t.id DESC ${options.currentList?'LIMIT 200':'LIMIT 8'}`,params);
  const [messageRows]=await db.execute(
   `SELECT m.id,m.body,m.created_at,s.full_name sender
    FROM staff_chat_messages m
@@ -78,7 +78,7 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
          AND hidden.source_id=m.id)
      AND m.id>:archivedChatId
      AND m.created_at>=DATE_SUB(NOW(),INTERVAL 2 DAY)
-   ORDER BY m.created_at DESC,m.id DESC LIMIT 6`,params);
+   ORDER BY m.created_at DESC,m.id DESC ${options.currentList?'LIMIT 200':'LIMIT 6'}`,params);
  // Use the same single-slot lookup as observed dismissal. Avoid UNION
  // between legacy VARCHAR and the priority-audit ENUM: these tables can
  // legitimately have different MariaDB collations.
@@ -104,7 +104,7 @@ async function dailyBrief(db,staff,now=new Date(),options={}){
  const slot=clock.minutes<16*60+30?'morning':'afternoon';
  const early=Boolean(options.includeEarly&&options.includeTeam&&!acknowledged.has('afternoon')&&await require('./tk2m-early-priority-review').pendingEarlyReview(db,staffId,now));
  let actionSummary=null,teamActionSummaries=[];
- if(options.includeActions&&(options.manual||options.reopenMorning||early||!acknowledged.has(slot))){
+ if(options.includeActions&&(options.manual||options.reopenMorning||options.currentList||early||!acknowledged.has(slot))){
    const team=options.includeTeam?await operationalStaff(db):[];
    const all=await loadActionBriefs(db,[staffId,...team.map(s=>s.id)],now,{includePriorities:Boolean(options.includePriorities),includeAudit:Boolean(options.includePriorities&&options.includeTeam)});
    actionSummary=all.get(staffId);
