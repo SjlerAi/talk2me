@@ -183,7 +183,7 @@ async function exercise(db,browser){
   if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
-   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true})});
+   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true,reopenMorning:url.searchParams.get('reopen')==='morning'})});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,firstMorning),csrf:'synthetic-csrf'}});
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,firstMorning)});
@@ -215,6 +215,8 @@ async function exercise(db,browser){
   await morningPage.getByRole('button',{name:'View morning list',exact:true}).click();
   await dialog.getByRole('heading',{name:'TODAY’S WORK & OUTSTANDING INSTRUCTIONS'}).waitFor({state:'visible'});
   await dialog.getByText('DAILY START-UP REVIEW — REOPENED',{exact:true}).waitFor();
+  await dialog.getByRole('heading',{name:'Your work and upgrades'}).waitFor();
+  await dialog.getByRole('heading',{name:'My Priorities',exact:true}).waitFor();
   assert.equal(await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).count(),0);
   await dialog.getByRole('button',{name:'Close morning list',exact:true}).click();
   await dialog.waitFor({state:'hidden'});
