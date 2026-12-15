@@ -2,6 +2,8 @@
 <% const viewUrl = key => `${basePath}/clients/assignment-centre?view=${key}${panel}`; %>
 <% const bulk = typeof bulkResult === 'object' && bulkResult ? bulkResult : {}; %>
 <% const proposal = typeof ownershipProposal !== 'undefined' ? ownershipProposal : null; %>
+<% const reviewSearch = q ? '&q=' + encodeURIComponent(q) : ''; %>
+<% const previewObservation = proposal && proposal.observedAt ? new Date(proposal.observedAt).getTime() : 0; %>
 <section class="page-head assignment-centre-head">
   <div><div class="eyebrow">Shared customer ownership</div><h1><%= ((typeof isLive !== 'undefined' && isLive) || (typeof isStaging !== 'undefined' && isStaging)) ? 'Account Assignments' : 'Client Assignment Centre' %></h1><p>Clients are grouped by their unique account number. One claim assigns the main account and every linked mobile line to the same staff member.</p></div>
   <a class="btn" href="<%= basePath %>/workspace" data-tk2m-customer-home>Return to My Day</a>
@@ -25,10 +27,10 @@
 <% if(view==='review'){ %>
 <p>These accounts have conflicting or incomplete ownership evidence, or a pending claim. Resolve verified discrepancies here. Pending claims must be resolved in the Approval Centre; ambiguous identity links must be verified first. The Ownership Conflicts counter above counts pending claims, not all disagreements in existing records.</p>
 <% if(typeof canPreviewOwnership!=='undefined'&&canPreviewOwnership){ %>
-<section class="panel" aria-labelledby="ownership-proposal-heading" style="margin:12px 0;padding:16px">
+<section class="panel" aria-labelledby="ownership-proposal-heading"<% if(proposal){ %> data-preview-observed-at="<%= previewObservation %>"<% } %> style="margin:12px 0;padding:16px">
   <h2 id="ownership-proposal-heading">Ownership reconciliation preview</h2>
   <p>Identify missing direct line assignments without transferring customers, overwriting historical records, or changing worklists. This is an owner-only, read-only proposal.</p>
-  <% if(!proposal){ %><a class="btn primary" href="<%= viewUrl('review') %>&amp;proposal=1">Generate reconciliation preview</a><% }else{ %>
+  <% if(!proposal){ %><a class="btn primary" href="<%= viewUrl('review') %>&amp;proposal=1<%= reviewSearch %>">Generate reconciliation preview</a><% }else{ %>
     <div class="success-box" role="status"><strong>Preview complete — no customer data changed.</strong></div>
     <p><strong><%= proposal.missingLines %></strong> active client lines lack direct assignments across <strong><%= proposal.missingGroups %></strong> account groups. <strong><%= proposal.overlapGroups %></strong> of <%= proposal.reviewGroups %> ownership review groups overlap (<%= proposal.overlapLines %> lines); <%= proposal.otherReviews %> reviews contain no missing direct line. The preview totals cover the full active portfolio, not just the search below.</p>
     <div style="overflow-x:auto"><table aria-label="Reconciliation proposal categories" style="width:100%;border-collapse:collapse;text-align:left"><thead><tr><th scope="col">Proposed disposition</th><th scope="col">Groups</th><th scope="col">Missing lines</th></tr></thead><tbody>
@@ -38,7 +40,7 @@
     <% if(proposal.staffTotals.length){ %><h3>Proposed insert-only lines by current owner</h3><div style="overflow-x:auto"><table aria-label="Proposed insert-only counts by staff" style="width:100%;border-collapse:collapse;text-align:left"><thead><tr><th scope="col">Current owner</th><th scope="col">Groups</th><th scope="col">Missing lines</th></tr></thead><tbody><% proposal.staffTotals.forEach(s=>{ %><tr><td><%= s.staff %></td><td><%= s.groups %></td><td><%= s.lines %></td></tr><% }) %></tbody></table></div><% } %>
     <details><summary>Evidence and follow-up reasons</summary><p>Reasons can overlap; their totals must not be added together.</p><ul><% Object.entries(proposal.reasons).forEach(([key,n])=>{ %><li><%= proposal.reasonLabels[key] %> — <%= n.groups %> groups / <%= n.lines %> missing lines</li><% }) %></ul></details>
     <p><small>Preview time: <%= proposal.observedAt?new Date(proposal.observedAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'Unavailable' %>. Proposed cohort fingerprint: <code style="overflow-wrap:anywhere"><%= proposal.digest %></code>. A fresh locked preview, separate owner approval, verified backup and tested application are required before any correction.</small></p>
-    <a class="btn" href="<%= viewUrl('review') %>&amp;proposal=1">Refresh proposal</a> <a class="btn" href="<%= viewUrl('review') %>">Close preview</a>
+    <a class="btn" href="<%= viewUrl('review') %>&amp;proposal=1<%= reviewSearch %>&amp;preview_refresh=<%= previewObservation %>">Refresh proposal</a> <a class="btn" href="<%= viewUrl('review') %><%= reviewSearch %>">Close preview</a>
   <% } %>
 </section>
 <% } %>

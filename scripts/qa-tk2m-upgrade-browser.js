@@ -2400,6 +2400,68 @@ async function run(){
   assert.equal(await count("SELECT COUNT(*) n FROM clients WHERE (id=98001 AND contract_term_months=24) OR (id=98002 AND contract_term_months=36)"),2);
   await goto(owner.p,owUrl);await owner.p.getByRole('heading',{name:'No matching accounts'}).waitFor();
   console.log('TK2M_CANONICAL_OWNERSHIP_FULL_BROWSER_TRANSACTION_PASS');
+
+  // PR451 live visual QA found same-URL Refresh could retain the old
+  // observation in the canonical iframe. Exercise the actual read-only
+  // endpoint/template and canonical OS window, not a mock refresh handler.
+  {
+   await db.query("CREATE TABLE IF NOT EXISTS crm_master_services(run_id BIGINT,crm_client_id BIGINT,crm_account_id BIGINT,master_customer_key VARCHAR(100),link_state VARCHAR(40)) ENGINE=InnoDB");
+   const stableTables=['clients','customer_accounts','client_assignments','fixed_accounts','data_change_requests','audit_log','staff_tasks','customer_followups','tk2m_upgrade_worklists','tk2m_upgrade_worklist_items','crm_master_active','crm_master_customers','crm_master_services'];
+   const snapshot=async()=>{const out={};for(const table of stableTables){const [rows]=await db.query('SELECT * FROM '+table);out[table]=rows.map(row=>JSON.stringify(row)).sort();}return out;};
+   const before=await snapshot(), needle='No synthetic ownership account matches & this query';
+   const query=new URLSearchParams({view:'review',q:needle});
+   exerciseOsEntry=true;
+   await owner.p.setViewportSize({width:1280,height:900});
+   await goto(owner.p,'/clients/assignment-centre?'+query);
+   const win=owner.p.locator('[data-window-id="route:/clients/assignment-centre"]');
+   const frame=win.frameLocator('iframe');
+   const preview=frame.locator('section[aria-labelledby="ownership-proposal-heading"]');
+   const generate=preview.getByRole('link',{name:'Generate reconciliation preview',exact:true});
+   await generate.waitFor();
+   assert.equal(new URL(await generate.getAttribute('href'),base).searchParams.get('q'),needle);
+   await generate.click();
+   await preview.getByText('Preview complete — no customer data changed.',{exact:true}).waitFor();
+   await frame.getByRole('heading',{name:'No matching accounts',exact:true}).waitFor();
+   assert.equal(await frame.locator('.assignment-centre-filter input[name=q]').inputValue(),needle);
+   const fingerprint=async()=>await preview.locator('code').innerText();
+   const initialFingerprint=await fingerprint();
+   assert.match(initialFingerprint,/^[a-f0-9]{64}$/);
+   for(let i=0;i<2;i++){
+    const old=await preview.getAttribute('data-preview-observed-at');
+    assert.ok(Number(old)>0);
+    const refresh=preview.getByRole('link',{name:'Refresh proposal',exact:true});
+    const target=new URL(await refresh.getAttribute('href'),base);
+    assert.equal(target.searchParams.get('q'),needle);
+    assert.equal(target.searchParams.get('preview_refresh'),old);
+    await Promise.all([owner.p.waitForResponse(response=>{const u=new URL(response.url());return u.pathname==='/clients/assignment-centre'&&u.searchParams.get('preview_refresh')===old&&response.status()===200;}),refresh.click()]);
+    await frame.locator('section[data-preview-observed-at]:not([data-preview-observed-at="'+old+'"])').waitFor();
+    assert.ok(Number(await preview.getAttribute('data-preview-observed-at'))>Number(old));
+    assert.equal(await fingerprint(),initialFingerprint);
+    assert.equal(await frame.locator('.assignment-centre-filter input[name=q]').inputValue(),needle);
+    assert.equal(await owner.p.locator('[data-window-id^="route:/clients/assignment-centre"]').count(),1);
+   }
+   await preview.getByText('Evidence and follow-up reasons',{exact:true}).click();
+   await preview.getByText('Reasons can overlap; their totals must not be added together.',{exact:true}).waitFor();
+   await shot(owner.p,'ownership-preview-refresh-owner-desktop');
+   await preview.getByRole('link',{name:'Close preview',exact:true}).click();
+   await generate.waitFor();
+   assert.equal(await frame.locator('.assignment-centre-filter input[name=q]').inputValue(),needle);
+   assert.equal(await preview.locator('[data-preview-observed-at]').count(),0);
+   for(const actor of [manager,staff])assert.equal(await code(actor.c,base+'/clients/assignment-centre?view=review&panel=1&proposal=1'),403);
+   exerciseOsEntry=false;
+   for(const width of [390,768]){
+    await owner.p.setViewportSize({width,height:900});
+    await goto(owner.p,'/clients/assignment-centre?'+query+'&panel=1&proposal=1');
+    const mobile=owner.p.locator('section[data-preview-observed-at]');
+    await mobile.getByText('Preview complete — no customer data changed.',{exact:true}).waitFor();
+    const dimensions=await mobile.evaluate(el=>({right:el.getBoundingClientRect().right,viewport:innerWidth,scroll:el.scrollWidth,width:el.clientWidth}));
+    assert.ok(dimensions.right<=width+1&&dimensions.scroll<=dimensions.width+1,'Ownership preview overflows: '+JSON.stringify(dimensions));
+    await shot(owner.p,'ownership-preview-'+width);
+   }
+   await owner.p.setViewportSize({width:1280,height:900});
+   assert.deepEqual(await snapshot(),before,'Refresh, filtered search and responsive inspection must not change business tables');
+   console.log('TK2M_OWNERSHIP_PREVIEW_REFRESH_BROWSER_PASS: real canonical iframe, repeat fresh GET and observation, stable fingerprint, preserved search, role denials, 390/768/desktop and unchanged business tables');
+  }
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}
