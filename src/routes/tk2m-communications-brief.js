@@ -105,7 +105,7 @@ router.get('/api/tk2m/communications/people',requireAuth,async(req,res,next)=>{
 router.get('/api/tk2m/communications/brief',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
  res.set('Cache-Control','private, no-store');
- try{const manual=req.query.reminderId?await reminders.recipientRequest(db,req.session.user,req.query.reminderId,req.query.clientId):null;res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeEarly:true,manual,reopenMorning:req.query.reopen==='morning',includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){if(error.expose&&[400,403,404,409].includes(error.status))return res.status(error.status).json({ok:false,error:error.message});next(error);}
+ try{const manual=req.query.reminderId?await reminders.recipientRequest(db,req.session.user,req.query.reminderId,req.query.clientId):null;res.json(await dailyBrief(db,req.session.user.id,new Date(),{includeActions:true,includePriorities:true,includeEarly:true,manual,reopenMorning:req.query.reopen==='morning',currentList:req.query.view==='current',includeTeam:String(req.session.user.role||'').toLowerCase()==='owner'}));}catch(error){if(error.expose&&[400,403,404,409].includes(error.status))return res.status(error.status).json({ok:false,error:error.message});next(error);}
 });
 router.post('/api/tk2m/communications/brief/ack',requireAuth,async(req,res,next)=>{
  if(!enabled)return res.sendStatus(404);
