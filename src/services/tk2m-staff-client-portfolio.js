@@ -1,7 +1,8 @@
 'use strict';
 // Permanent read-only portfolio. No dependence on the temporary transfer cohort.
 const {id,number}=require('./customer-ownership-evidence');
-const {identity}=require('./tk2m-customer-package-allocation');
+// Same validated SA identity rule as allocation, without relying on its temporary cohort.
+function identity(v){const s=String(v??'').trim().replace(/[\s-]/g,'');if(!/^\d{13}$/.test(s)||/^(\d)\1{12}$/.test(s))return '';let n=0;for(let i=0;i<13;i++){let d=Number(s[i]);if(i%2===1)d*=2;n+=d>9?d-9:d;}const yy=Number(s.slice(0,2)),mm=Number(s.slice(2,4)),dd=Number(s.slice(4,6)),date=new Date(Date.UTC(2000+yy,mm-1,dd));return n%10===0&&date.getUTCMonth()===mm-1&&date.getUTCDate()===dd?s:'';}
 const clean=x=>String(x??'').trim(),key=x=>clean(x).toLowerCase();
 const activeStaff=u=>Number(u.is_active)===1&&u.deleted_at==null&&['owner','manager','admin','staff'].includes(u.role)&&!['test','chatgpt crm test'].includes(key(u.full_name))&&!['test','chatgpt_crm_test'].includes(key(u.username));
 const activeAccount=a=>a&&['active','provisional'].includes(key(a.account_status));
@@ -57,7 +58,7 @@ function build(data,f){
   const i=id(r.id),fa=fixedAccounts.get(id(r.fixed_account_id));
   const resolved=fa?resolveAccount(fa.account_id,fa.linked_mobile_account_number||fa.account_number):{account:null,conflict:true},a=resolved.account;
   const link=fa&&mobileById.get(id(fa.linked_client_id));
-  const linkConflict=Boolean(link&&fa.linked_mobile_account_number&&a&&!link.keys.includes('account:'+a.id));
+  const linkConflict=Boolean(link&&a&&link.keys.some(k=>k.startsWith('account:'))&&!link.keys.includes('account:'+a.id));
   const valid=fa&&activeAccount(fa)&&staffById.has(id(fa.assigned_staff_id));
   const staffId=valid?id(fa.assigned_staff_id):null;
   const keys=[fa?'fixed-account:'+fa.id:'',a&&!linkConflict?'account:'+a.id:'',link&&!linkConflict?link.key:''];
@@ -103,7 +104,7 @@ function build(data,f){
  const pageSize=25,pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(f.page,pages);
  const scopeSet=new Set(scope),matchSet=new Set(matches);
  const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
- return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage};
+ return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
 }
 async function load(db,f,actor){
  const c=await db.getConnection();
@@ -113,12 +114,13 @@ async function load(db,f,actor){
   const staff=await read('SELECT id,full_name,username,role,is_active,deleted_at FROM staff_users ORDER BY id',1000);
   if(!staff.some(s=>id(s.id)===id(actor?.id)&&activeStaff(s)&&s.role===actor.role&&['owner','manager','admin'].includes(s.role)))throw fail(403,'Management access required.');
   const mobile=await read("SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.package_name,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') upgrade_day,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.lifecycle_status='client' AND c.line_status='active' ORDER BY c.id",20000,[],12);
+  const excluded=await read("SELECT COALESCE(lifecycle_status,'not recorded') lifecycle,COALESCE(line_status,'not recorded') status,COUNT(*) count FROM clients WHERE is_active=1 AND (COALESCE(lifecycle_status,'')<>'client' OR COALESCE(line_status,'')<>'active') GROUP BY lifecycle_status,line_status ORDER BY lifecycle_status,line_status",100);
   const accounts=await read('SELECT id,account_number,account_number_normalised,account_status,assigned_staff_id FROM customer_accounts ORDER BY id',20000);
   const assignments=await read('SELECT client_id,account_number,assigned_staff_id FROM client_assignments WHERE is_active=1 ORDER BY client_id,id',30000);
   const fixedAccounts=await read('SELECT id,account_id,account_number,linked_mobile_account_number,linked_client_id,account_status,assigned_staff_id,customer_name FROM fixed_accounts ORDER BY id',15000);
   const fixed=await read("SELECT id,fixed_account_id,package_name FROM fixed_services WHERE service_status='active' ORDER BY id",20000);
   const events=await read("SELECT action_type,entity_type,entity_id,before_json,after_json FROM audit_log WHERE created_at>=? AND created_at<DATE_ADD(?,INTERVAL 1 DAY) AND action_type IN ('client_created','mobile_line_approved','fixed_service_approved','prospect_converted_to_client','account_reassigned','tk2m_cohort_line_allocated','temporary_johnny_individual_reassigned') ORDER BY id",50000,[f.from,f.to]);
-  return build({staff,mobile,accounts,assignments,fixedAccounts,fixed,events},f);
+  return build({staff,mobile,accounts,assignments,fixedAccounts,fixed,events,excluded},f);
  }finally{try{await c.rollback();}finally{c.release();}}
 }
 module.exports={filters,build,load};
