@@ -170,7 +170,10 @@
  function mount(root){
   if(!root||root.dataset.priorityMounted==='1')return;root.dataset.priorityMounted='1';root.classList.add('tk2m-prio-panel');
   const header=el('div','tk2m-prio-header');header.append(el('h3','','My Priorities'));
-  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(refresh);root.append(header);
+  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(button('View morning list','tk2m-prio-button',()=>{
+   if(window.Talk2MeCommunications?.reopenMorning)void window.Talk2MeCommunications.reopenMorning();
+   else banner(feedback,'Morning list unavailable. Refresh the CRM and try again.',true);
+  }),refresh);root.append(header);
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
   const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
   if(cfg.user?.role==='owner'){
@@ -198,7 +201,8 @@
  function showBrief(host,summary,kind,root,onSaved,manual=null,plannerHost=null,onSuperseded=null){
   if(!host||!summary)return null;
   host.replaceChildren();host.classList.add('tk2m-prio-brief');
-  const o=observer(kind,root,manual,onSuperseded);
+  // A voluntary reopen is ordinary My Day activity, not a second scheduled reminder receipt.
+  const o=observer(kind==='reopened_morning'?'my_day':kind,root,manual,onSuperseded);
   const heading=el('h3','','My Priorities');host.append(heading);
   const list=el('div');host.append(list);
   const renderSummary=s=>list.replaceChildren(groups(s,{own:true,observe:o,compact:true}));

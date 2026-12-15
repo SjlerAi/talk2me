@@ -180,10 +180,10 @@ async function exercise(db,browser){
  morningPage.on('pageerror',e=>morningErrors.push(e.message));
  await morningContext.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
-  if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script></body></html>'});
+  if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
-   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true})});
+   if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,firstMorning,{includeActions:true,includePriorities:true,reopenMorning:url.searchParams.get('reopen')==='morning'})});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,firstMorning),csrf:'synthetic-csrf'}});
    const body=route.request().postDataJSON();
    if(url.pathname==='/api/tk2m/priorities/observe')return route.fulfill({json:await svc.observe(db,other,body,firstMorning)});
@@ -210,7 +210,21 @@ async function exercise(db,browser){
   await assert.rejects(svc.submitPlan(db,other,plan(today,[manual('Different A'),manual('Different B'),manual('Different C')]),firstMorning),/already been saved/i);
   await dialog.getByRole('button',{name:'Received — continue'}).click();
   await dialog.waitFor({state:'hidden'});
+  const [[beforeReopen]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND business_day=? AND context_kind='morning' AND event_type='dismissed'",[today]);
+  assert.equal(Number(beforeReopen.n),1);
+  await morningPage.getByRole('button',{name:'View morning list',exact:true}).click();
+  await dialog.getByRole('heading',{name:'TODAY’S WORK & OUTSTANDING INSTRUCTIONS'}).waitFor({state:'visible'});
+  await dialog.getByText('DAILY START-UP REVIEW — REOPENED',{exact:true}).waitFor();
+  await dialog.getByRole('heading',{name:'Your work and upgrades'}).waitFor();
+  await dialog.getByRole('heading',{name:'My Priorities',exact:true}).waitFor();
+  assert.equal(await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).count(),0);
+  await dialog.getByRole('button',{name:'Close morning list',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  const [[afterReopen]]=await db.query("SELECT COUNT(*) n FROM tk2m_priority_audit WHERE staff_id=20 AND business_day=? AND context_kind='morning' AND event_type='dismissed'",[today]);
+  assert.equal(Number(afterReopen.n),1,'Voluntary view cannot create a duplicate morning acknowledgment');
+  assert.equal((await svc.getMine(db,other,firstMorning)).summary.today.length,3);
   assert.deepEqual(morningErrors,[]);
+  console.log('TK2M_REOPEN_MORNING_LIST_PRESERVES_SCHEDULED_ACK_AND_PRIORITIES_PASS');
  }finally{await morningContext.close();}
  console.log('TK2M_MORNING_OPTIONAL_BOTTOM_PLANNER_FIRST_DAY_ATOMIC_PRESERVATION_PASS');
 }

@@ -5,7 +5,7 @@
  if(!configEl)return;
  const cfg=JSON.parse(configEl.textContent||'{}');
  const base=String(cfg.basePath||'');
- let recipients=null,sending=false,briefOpen=null,briefBusy=false,briefPolling=false;
+ let recipients=null,sending=false,briefOpen=null,briefBusy=false,briefPolling=false,reopenRequested=false;
  const userId=Number(cfg.user?.id||0);
  if(!userId)return;
  // Browser identity is retained only for genuine display evidence. Delivery
@@ -280,9 +280,10 @@
  function showBrief(kind,data){
    briefOpen=kind;
    const generation=++briefGeneration;
-   const morning=kind==='morning'||kind==='manual_morning';
+   const reopened=kind==='reopened_morning';
+   const morning=kind==='morning'||kind==='manual_morning'||reopened;
    const manual=kind.startsWith('manual_')?{...data.manualReminder,clientId:reminderClient.id}:null;
-   brief.querySelector('[data-tk2m-brief-time]').textContent=manual?(morning?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP')+' — OWNER REQUESTED':morning?'DAILY START-UP REVIEW':kind==='early_afternoon'?'16:30 DAILY FOLLOW-UP — REQUESTED EARLY':'16:30 DAILY FOLLOW-UP';
+   brief.querySelector('[data-tk2m-brief-time]').textContent=reopened?'DAILY START-UP REVIEW — REOPENED':manual?(morning?'DAILY START-UP REVIEW':'16:30 DAILY FOLLOW-UP')+' — OWNER REQUESTED':morning?'DAILY START-UP REVIEW':kind==='early_afternoon'?'16:30 DAILY FOLLOW-UP — REQUESTED EARLY':'16:30 DAILY FOLLOW-UP';
    brief.querySelector('#tk2m-brief-heading').textContent=morning?'TODAY’S WORK & OUTSTANDING INSTRUCTIONS':'STILL OUTSTANDING TODAY';
    brief.querySelector('[data-tk2m-brief-intro]').textContent=morning
     ?'Review work carried over, work due today and allocated upgrades, including instructions sent overnight.'
@@ -298,7 +299,7 @@
     priorityHost.replaceChildren();plannerHost.replaceChildren();briefPriorityObserver?.dispose();briefPriorityObserver=null;
    const planning=data.actionSummary?.priorities;briefHasPriorities=Boolean(planning);
    const close=brief.querySelector('[data-tk2m-brief-open="dismiss"]');
-   const setCloseLabel=s=>{close.textContent=!morning&&s&&!s.submitted?'Dismiss without submitting':'Received — continue';};
+   const setCloseLabel=s=>{close.textContent=reopened?'Close morning list':!morning&&s&&!s.submitted?'Dismiss without submitting':'Received — continue';};
    setCloseLabel(planning);
    if(planning){
      briefPriorityObserver=window.Talk2MePriorities?.showBrief(priorityHost,planning,kind,brief,setCloseLabel,manual,plannerHost,()=>{
@@ -362,7 +363,7 @@
  }
  function finishBrief(kind,where){
    briefOpen=null;brief.hidden=true;briefPriorityObserver?.dispose();briefPriorityObserver=null;briefHasPriorities=false;document.body.classList.remove('tk2m-brief-active');
-   if(where!=='dismiss')window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'||kind==='manual_morning'?'outstanding':'today'});
+   if(where!=='dismiss')window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'||kind==='manual_morning'||kind==='reopened_morning'?'outstanding':'today'});
  }
  async function acknowledgeBrief(where){
    if(briefBusy||!briefOpen)return;
@@ -372,13 +373,14 @@
    try{
      if(briefHasPriorities){
        if(!briefPriorityObserver||!await briefPriorityObserver.close(where))throw Error('Review observation unavailable. Focus the CRM and try again.');
-     }else if(kind.startsWith('manual_'))throw Error('Priority review is unavailable. Refresh the CRM.');
+     }else if(kind==='reopened_morning'){/* Reopening is not another scheduled acknowledgement. */}
+     else if(kind.startsWith('manual_'))throw Error('Priority review is unavailable. Refresh the CRM.');
      else await api('/api/tk2m/communications/brief/ack',{method:'POST',body:JSON.stringify({kind})});
      finishBrief(kind,where);
    }catch(e){errorEl.textContent='Could not record the review: '+e.message;errorEl.hidden=false;}
    finally{
      briefBusy=false;brief.querySelectorAll('button').forEach(b=>b.disabled=false);
-     if(!briefOpen)void pollOwnerReminder().then(pollBrief);
+     if(!briefOpen){if(reopenRequested)void reopenMorning();else void pollOwnerReminder().then(pollBrief);}
    }
  }
  brief.addEventListener('scroll',event=>{if(briefPriorityObserver&&event.target?.scrollTop>0)void briefPriorityObserver.record('list_scrolled');},true);
@@ -396,7 +398,7 @@
     if(data.manualReminder?.id!==result.reminder.id||data.manualReminder?.kind!==result.reminder.kind)throw Error('Reminder identity differs');
     if(!briefOpen)showBrief('manual_'+result.reminder.kind,data);
    }catch(e){console.error('Talk2Me owner reminder check:',e.message);}
-   finally{briefPolling=false;}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
  }
  async function pollBrief(){
    if(briefPolling||briefBusy||briefOpen)return;
@@ -407,7 +409,7 @@
      else if(data.prompts?.morning?.pending)showBrief('morning',data);
      else if(data.prompts?.afternoon?.pending)showBrief('afternoon',data);
    }catch(e){console.error('Talk2Me daily communications check:',e.message);}
-   finally{briefPolling=false;}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
  }
  // Entrypoints work on My Day even if optional Work widgets fail to load.
  document.addEventListener('click',event=>{
@@ -430,8 +432,21 @@
      else if(!event.shiftKey&&i===controls.length-1){event.preventDefault();controls[0].focus();}
    }
  },true);
+ async function reopenMorning(){
+   if(briefOpen){say('A review is already open.');return;}
+   if(briefBusy||briefPolling){reopenRequested=true;return;}
+   reopenRequested=false;briefPolling=true;
+   try{
+     const data=await api('/api/tk2m/communications/brief?reopen=morning');
+     // A requested morning list remains a morning list, even after 16:30.
+     // Normal scheduled polling resumes on close; it remains independently tracked.
+     if(data.prompts?.morning?.pending)showBrief('morning',data);
+     else showBrief('reopened_morning',data);
+   }catch(e){say('Could not open morning list: '+e.message);}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
+ }
  const refreshBrief=()=>pollOwnerReminder().then(pollBrief);
- window.Talk2MeCommunications={open:openQuick,refreshBrief};
+ window.Talk2MeCommunications={open:openQuick,refreshBrief,reopenMorning};
  void refreshBrief();
  window.setInterval(pollOwnerReminder,10000);
  window.setInterval(pollBrief,30000);
