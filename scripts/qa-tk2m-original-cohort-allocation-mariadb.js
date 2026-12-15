@@ -190,6 +190,39 @@ async function run(){
   await db.query("UPDATE clients SET account_id=2,account_number='QA-2',master_account_number='QA-2' WHERE id=900");
   await assert.rejects(()=>preview({mode:'whole',source:1,target:4,ids:[3]}),/unresolved ownership/);
   console.log('TK2M_ORIGINAL_712_COHORT_MARIADB_PASS partial_line_scope=true reunification=true outsider_denied=true stale_rollback=true preserved=true');
+  // Complete transfer: selected original customer spans a deliberately split
+  // canonical account, nonmatching package, outside verified account and fixed
+  // service. An unrelated record must remain unchanged.
+  const personal2=Array.from({length:10},(_,i)=>'900102000008'+i).find(svc.identity);
+  await db.query("ALTER TABLE fixed_accounts ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP");
+  await db.query("UPDATE clients SET id_number=? WHERE id IN (33,34)",[personal2]);
+  await db.query("INSERT INTO customer_accounts VALUES(901,'QA-901','QA-901','Synthetic linked','active',4,9,NOW()),(902,'QA-902','QA-902','Synthetic unrelated','active',4,9,NOW())");
+  await db.query("INSERT INTO clients VALUES(901,901,'QA-901','Synthetic linked',?,'QA-phone-901','individual','client','active','Other package','2027-03-01',1,'QA-master-901','QA-901','linked'),(902,902,'QA-902','Synthetic unrelated',NULL,'QA-phone-902','individual','client','active','Other package','2027-03-01',1,'QA-master-902','QA-902','linked')",[personal2]);
+  await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(901,'QA-901',4,9,1),(902,'QA-902',4,9,1)");
+  const split=await preview({mode:'lines',source:1,target:4,ids:[33]});await confirm(split);
+  await db.query("INSERT INTO fixed_accounts(id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id) VALUES(901,17,'QA-fixed-901','QA-FIXED-901',33,'QA-17','active',1)");
+  await db.query("INSERT INTO staff_tasks(id,type,title,message,status,assigned_to,created_by) VALUES(901,'task','Upgrade worklist','Synthetic open work','unread',4,1); INSERT INTO staff_task_workflow(task_id,workflow_state) VALUES(901,'active'); INSERT INTO tk2m_upgrade_worklists(id,recipient_staff_id,task_id,created_by) VALUES(901,4,901,1); INSERT INTO tk2m_upgrade_worklist_items(id,client_id,status,worklist_id) VALUES(901,33,'pending',901)");
+  const completePreview=(ids=[33])=>svc.snapshot(db,d=>svc.completeSelection(d,owner,{mode:'complete',target:5,ids,packages:'Premium'}),{complete:true});
+  const completeConfirm=(p,actor=owner)=>svc.applyComplete(db,actor,{actor:actor.id,ids:p.ids,mode:p.mode,target:p.target,fingerprint:p.fingerprint,expires:Date.now()+60000});
+  const complete=await completePreview();
+  assert.equal(complete.count,3);assert.equal(complete.fixedCount,1);
+  assert.deepEqual(complete.groups[0].lines.map(l=>l.id),[33,34,901]);
+  await assert.rejects(()=>completePreview([902]),/Original customer selection/);
+  await assert.rejects(()=>completeConfirm(complete,staff),/restricted/);
+  await db.query("UPDATE clients SET package_name='Synthetic changed outside' WHERE id=901");
+  await assert.rejects(()=>completeConfirm(complete),/changed after review/);
+  const fresh=await completePreview(),beforeComplete=(await db.query('SELECT * FROM clients ORDER BY id'))[0],unrelatedBefore=(await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0];
+  const outcome=await completeConfirm(fresh);assert.equal(outcome.lines,3);assert.equal(outcome.fixedCount,1);
+  const [completedLines]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,901,902) ORDER BY client_id');
+  assert.deepEqual(scope.mapping(completedLines),[[33,5],[34,5],[901,5],[902,4]]);
+  const [completedAccounts]=await db.query('SELECT id,assigned_staff_id FROM customer_accounts WHERE id IN (17,901,902) ORDER BY id');
+  assert.deepEqual(completedAccounts.map(r=>[Number(r.id),Number(r.assigned_staff_id)]),[[17,5],[901,5],[902,4]]);
+  const [[completedFixed]]=await db.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=901');assert.equal(Number(completedFixed.assigned_staff_id),5);
+  const [[completedWork]]=await db.query('SELECT i.status,w.recipient_staff_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE i.id=901');assert.equal(completedWork.status,'pending');assert.equal(Number(completedWork.recipient_staff_id),5);
+  assert.deepEqual((await db.query('SELECT * FROM clients ORDER BY id'))[0],beforeComplete);
+  assert.deepEqual((await db.query('SELECT * FROM client_assignments WHERE client_id=902'))[0],unrelatedBefore);
+  await assert.rejects(()=>completeConfirm(fresh),/changed after review/);
+  console.log('TK2M_COMPLETE_CUSTOMER_TRANSFER_PASS split=true verified_outside=true fixed=true non_owner_worklist=true unrelated_preserved=true stale_rejected=true');
  }finally{await db.end();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});
