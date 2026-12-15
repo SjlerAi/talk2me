@@ -197,7 +197,7 @@ test('single customer transfer preview isolates one customer and includes all pa
  const wrongMode=await post({mode:'lines'});assert.equal(wrongMode.status,400);
  const multiple=await fetch(url+'/review',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams([['csrf',csrf],['quick','1'],['source','all'],['target','4'],['mode','complete'],['group','11'],['group','15']])});
  assert.equal(multiple.status,400);assert.equal(session.packageAllocationPending,undefined);
- const noTarget=await post({target:''});assert.equal(noTarget.status,400);assert.match(await noTarget.text(),/Choose a current staff member/);
+ const noTarget=await post({target:''});assert.equal(noTarget.status,400);assert.match(await noTarget.text(),/Choose a receiving consultant/);
  assert.equal(writes,0);
 });
 
