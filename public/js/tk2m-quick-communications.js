@@ -5,7 +5,7 @@
  if(!configEl)return;
  const cfg=JSON.parse(configEl.textContent||'{}');
  const base=String(cfg.basePath||'');
- let recipients=null,sending=false,briefOpen=null,briefBusy=false,briefPolling=false;
+ let recipients=null,sending=false,briefOpen=null,briefBusy=false,briefPolling=false,reopenRequested=false;
  const userId=Number(cfg.user?.id||0);
  if(!userId)return;
  // Browser identity is retained only for genuine display evidence. Delivery
@@ -380,7 +380,7 @@
    }catch(e){errorEl.textContent='Could not record the review: '+e.message;errorEl.hidden=false;}
    finally{
      briefBusy=false;brief.querySelectorAll('button').forEach(b=>b.disabled=false);
-     if(!briefOpen)void pollOwnerReminder().then(pollBrief);
+     if(!briefOpen){if(reopenRequested)void reopenMorning();else void pollOwnerReminder().then(pollBrief);}
    }
  }
  brief.addEventListener('scroll',event=>{if(briefPriorityObserver&&event.target?.scrollTop>0)void briefPriorityObserver.record('list_scrolled');},true);
@@ -398,7 +398,7 @@
     if(data.manualReminder?.id!==result.reminder.id||data.manualReminder?.kind!==result.reminder.kind)throw Error('Reminder identity differs');
     if(!briefOpen)showBrief('manual_'+result.reminder.kind,data);
    }catch(e){console.error('Talk2Me owner reminder check:',e.message);}
-   finally{briefPolling=false;}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
  }
  async function pollBrief(){
    if(briefPolling||briefBusy||briefOpen)return;
@@ -409,7 +409,7 @@
      else if(data.prompts?.morning?.pending)showBrief('morning',data);
      else if(data.prompts?.afternoon?.pending)showBrief('afternoon',data);
    }catch(e){console.error('Talk2Me daily communications check:',e.message);}
-   finally{briefPolling=false;}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
  }
  // Entrypoints work on My Day even if optional Work widgets fail to load.
  document.addEventListener('click',event=>{
@@ -433,8 +433,9 @@
    }
  },true);
  async function reopenMorning(){
-   if(briefOpen||briefBusy||briefPolling){say('A review is already open or loading.');return;}
-   briefPolling=true;
+   if(briefOpen){say('A review is already open.');return;}
+   if(briefBusy||briefPolling){reopenRequested=true;return;}
+   reopenRequested=false;briefPolling=true;
    try{
      const data=await api('/api/tk2m/communications/brief');
      // A requested morning list remains a morning list, even after 16:30.
@@ -442,7 +443,7 @@
      if(data.prompts?.morning?.pending)showBrief('morning',data);
      else showBrief('reopened_morning',data);
    }catch(e){say('Could not open morning list: '+e.message);}
-   finally{briefPolling=false;}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void reopenMorning();}
  }
  const refreshBrief=()=>pollOwnerReminder().then(pollBrief);
  window.Talk2MeCommunications={open:openQuick,refreshBrief,reopenMorning};
