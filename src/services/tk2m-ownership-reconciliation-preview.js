@@ -121,6 +121,49 @@ function masterEvidence(rows, account) {
         (number&&norm(r.account_number)===number))) return 'conflict';
   return 'matched';
 }
+
+// Owner-only prioritisation of actual ownership exceptions, separate from the
+// missing-direct-row proposal. This must not change the approved fingerprint,
+// grant access, or convert a management decision into an automatic correction.
+const INTEGRITY_LABELS=Object.freeze({
+  disagreement:'Recorded ownership sources disagree',
+  unavailable:'One or more recorded owners are unavailable',
+  missing_canonical:'Active customer line(s) lack a recorded account owner',
+  no_direct_or_canonical:'No direct or canonical owner recorded for one or more active customer lines',
+  scoped_missing:'Historical individual-line scope lacks an exact direct owner',
+  pending:'Pending ownership claim',
+});
+function priorityIntegrity(groups,evidence,audit){
+  const clients=uniqueMap(evidence.clients,'id'),accounts=uniqueMap(evidence.accounts,'id'),staff=uniqueMap(evidence.staff,'id');
+  const assignments=index(evidence.assignments.filter(a=>Number(a.is_active)===1),'client_id');
+  const work=index(evidence.worklists,'client_id'),tasks=index(evidence.tasks,'client_id'),followups=index(evidence.followups,'client_id');
+  const available=i=>{const s=staff.get(i);return Boolean(s&&Number(s.is_active)===1&&s.deleted_at==null);};
+  const byGroup=new Map(),reasonCounts={};let linkedLines=0,operationalLines=0;
+  for(const g of groups){
+    const ids=(g.linked_client_ids||[]).map(id),live=ids.filter(i=>{
+      const c=clients.get(i);
+      return c?.lifecycle_status==='client'&&!['inactive','cancelled'].includes(String(c.line_status||'').toLowerCase());
+    });
+    const a=accounts.get(id(g.canonical_account_id)),canonical=id(a?.assigned_staff_id);
+    const owners=new Set([canonical,id(g.assigned_staff_id),...(g.ownership_evidence||[]).map(x=>id(x.id)),...ids.flatMap(i=>(assignments.get(i)||[]).map(x=>id(x.assigned_staff_id)))].filter(Boolean));
+    const missing=live.filter(i=>!(assignments.get(i)||[]).some(x=>id(x.assigned_staff_id)));
+    const reasons=[];
+    if(g.ownership_disputed)reasons.push('disagreement');
+    if([...owners].some(i=>!available(i)))reasons.push('unavailable');
+    if(live.length&&!canonical)reasons.push('missing_canonical');
+    if(missing.length&&!canonical)reasons.push('no_direct_or_canonical');
+    if(missing.length&&(g.intentional_line_allocation||audit.splits.has(id(a?.id))))reasons.push('scoped_missing');
+    if(g.pending_claim_id)reasons.push('pending');
+    if(!reasons.length)continue;
+    const count=map=>ids.reduce((sum,i)=>sum+(map.get(i)||[]).length,0);
+    const p={reasons,linkedLines:ids.length,operationalLines:live.length,
+      withoutEither:canonical?0:missing.length,openUpgradeItems:count(work),openTasks:count(tasks),openFollowups:count(followups)};
+    byGroup.set(g,p);linkedLines+=ids.length;operationalLines+=live.length;
+    for(const reason of reasons){const n=reasonCounts[reason]??(reasonCounts[reason]={groups:0,linkedLines:0});n.groups++;n.linkedLines+=ids.length;}
+  }
+  return {groups:byGroup.size,linkedLines,operationalLines,byGroup,reasonCounts,labels:INTEGRITY_LABELS};
+}
+
 function createProposal(groups, evidence) {
   const clients=uniqueMap(evidence.clients,'id'), accounts=uniqueMap(evidence.accounts,'id');
   const staff=uniqueMap(evidence.staff,'id'), assignments=index(evidence.assignments,'client_id');
@@ -223,7 +266,7 @@ function createProposal(groups, evidence) {
   const digest=crypto.createHash('sha256').update(JSON.stringify({schema:1,masterRun:evidence.masterRun||null,proposed:proposed.sort((a,b)=>a[0]-b[0])})).digest('hex');
   return {activeLines:clients.size,missingLines:missing.size,missingGroups,reviewGroups,overlapGroups,overlapLines,otherReviews,
     categories,reasons,staffTotals:Object.values(staffTotals).sort((a,b)=>b.lines-a.lines||String(a.staff).localeCompare(String(b.staff))),
-    digest,byGroup,labels:LABELS,reasonLabels:REASONS,observedAt:evidence.observedAt};
+    digest,byGroup,labels:LABELS,reasonLabels:REASONS,observedAt:evidence.observedAt,integrity:priorityIntegrity(groups,evidence,audit)};
 }
 
 // The existing group loader and all extra evidence reads share one immutable

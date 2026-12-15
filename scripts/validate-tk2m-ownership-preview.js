@@ -86,6 +86,48 @@ assert.equal(mixed.lines.get(2).owner,6);assert.ok(mixed.splits.has(10));
   assert.throws(()=>createProposal([group,{...group}],evidence),/uniquely cover/);
   assert.throws(()=>createProposal([{...group,linked_client_ids:[1]}],evidence),/missed active/);
 }
+
+assert.equal(first.integrity.groups,0,'Ordinary safe account-only records are not priority exceptions');
+{
+ const {group,evidence}=fixture();
+ group.ownership_disputed=true;
+ evidence.worklists.push({client_id:1,recipient_staff_id:5});
+ evidence.tasks.push({client_id:2,assigned_to:5});
+ const p=createProposal([group],evidence),r=p.integrity.byGroup.get(group);
+ assert.equal(p.integrity.groups,1);assert.equal(p.integrity.linkedLines,2);
+ assert.deepEqual(r.reasons,['disagreement']);assert.equal(r.openUpgradeItems,1);assert.equal(r.openTasks,1);
+}
+{
+ const {group,evidence}=fixture();
+ group.assigned_staff_id=null;group.ownership_incomplete=false;group.ownership_evidence=[];
+ evidence.accounts[0].assigned_staff_id=null;evidence.assignments=[];
+ const p=createProposal([group],evidence),r=p.integrity.byGroup.get(group);
+ assert.equal(p.reviewGroups,0,'Unowned group can fall outside ordinary evidence review');
+ assert.equal(r.withoutEither,2);
+ assert.deepEqual(r.reasons,['missing_canonical','no_direct_or_canonical']);
+}
+{
+ const {group,evidence}=fixture();
+ evidence.assignments.push({client_id:2,assigned_staff_id:5,is_active:1});
+ group.ownership_incomplete=false;evidence.staff[0].deleted_at='2026-12-01';
+ const p=createProposal([group],evidence);
+ assert.equal(p.missingLines,0);assert.equal(p.reviewGroups,0);
+ assert.deepEqual(p.integrity.byGroup.get(group).reasons,['unavailable']);
+}
+{
+ const {group,evidence}=fixture();
+ evidence.assignments.push({client_id:2,assigned_staff_id:6,is_active:1});
+ group.intentional_line_allocation=true;group.ownership_incomplete=false;group.ownership_evidence=[{id:5},{id:6}];
+ const p=createProposal([group],evidence);assert.equal(p.integrity.groups,0,'An intentional complete split is not a discrepancy');
+}
+{
+ const {group,evidence}=fixture();
+ group.assigned_staff_id=null;group.ownership_incomplete=false;evidence.accounts[0].assigned_staff_id=null;
+ evidence.clients.forEach(c=>c.lifecycle_status='prospect');
+ const p=createProposal([group],evidence);assert.equal(p.integrity.groups,0,'Unallocated prospects are not operational client owner exceptions');
+}
+console.log('TK2M_PRIORITY_INTEGRITY_CLASSIFICATION_PASS');
+
 for(const role of ['manager','staff','admin'])assert.equal(isOwnerPreview({role},'review',true),false);
 assert.equal(isOwnerPreview({role:'owner'},'review',true),true);
 assert.equal(isOwnerPreview({role:'owner'},'manage',true),false);
