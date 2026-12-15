@@ -28,7 +28,7 @@ function build(data,f){
  if(f.staff!==''&&f.staff!=='review'&&!staffById.has(f.staff))throw fail(404,'Staff member not found.');
  const accountsById=new Map(data.accounts.map(a=>[id(a.id),a])),accountsByNumber=mapRows(data.accounts,a=>number(a.account_number_normalised||a.account_number));
  const direct=mapRows(data.assignments,a=>id(a.client_id)),fixedAccounts=new Map(data.fixedAccounts.map(a=>[id(a.id),a]));
- const seen=new Set(),items=[],mobileById=new Map();
+ const seen=new Set(),items=[],mobileById=new Map(),directByNumber=mapRows(data.assignments,a=>number(a.account_number));
  function resolveAccount(aid,num){
   const n=number(num),a=accountsById.get(id(aid)),candidates=accountsByNumber.get(n)||[];
   if(aid!=null&&id(aid)&&!a)return {account:null,conflict:true};
@@ -45,7 +45,11 @@ function build(data,f){
    staffId=id(aa[0].assigned_staff_id);evidence='Direct';
    if(a&&id(a.assigned_staff_id)&&id(a.assigned_staff_id)!==staffId){evidence='Direct — differs from account';issue=true;}
   }else if(aa.length){evidence='Direct ownership needs review';issue=true;}
-  else if(a&&staffById.has(id(a.assigned_staff_id))&&!/conflict/i.test(clean(r.master_link_state))){staffId=id(a.assigned_staff_id);evidence='Account only — missing direct link';}
+  else if(a&&staffById.has(id(a.assigned_staff_id))&&!/conflict/i.test(clean(r.master_link_state))){
+   const sibling=(directByNumber.get(number(r.account_number))||[]).filter(x=>id(x.client_id)!==i);
+   if(sibling.some(x=>id(x.assigned_staff_id)!==id(a.assigned_staff_id))){evidence='Account and sibling ownership differ';issue=true;}
+   else{staffId=id(a.assigned_staff_id);evidence='Account only — missing direct link';}
+  }
   else if(resolved.conflict||a&&id(a.assigned_staff_id)){evidence='Ownership needs review';issue=true;}
   const person=key(r.customer_type)==='individual'?identity(r.id_number):'';
   const master=clean(r.master_customer_key)&&!/conflict|unlinked|missing|ambiguous/i.test(clean(r.master_link_state))&&(!number(r.master_account_number)||number(r.master_account_number)===number(r.account_number))?clean(r.master_customer_key):'';
