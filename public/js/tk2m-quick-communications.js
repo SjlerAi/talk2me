@@ -437,7 +437,7 @@
    if(briefBusy||briefPolling){reopenRequested=true;return;}
    reopenRequested=false;briefPolling=true;
    try{
-     const data=await api('/api/tk2m/communications/brief');
+     const data=await api('/api/tk2m/communications/brief?reopen=morning');
      // A requested morning list remains a morning list, even after 16:30.
      // Normal scheduled polling resumes on close; it remains independently tracked.
      if(data.prompts?.morning?.pending)showBrief('morning',data);
