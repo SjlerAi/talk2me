@@ -71,7 +71,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf))return deny(res,403,'Invalid form. Reopen the page.');
   delete req.session.packageAllocationPending;
   try{
-   const mode=req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:['whole','complete'].includes(mode)?req.body.group:req.body.line};
+   const mode=req.body.mode==='whole'?'complete':req.body.mode,raw={mode,source:req.body.source,target:req.body.target,ids:['whole','complete'].includes(mode)?req.body.group:req.body.line};
    if(req.body.quick==='1'&&(!['whole','complete'].includes(mode)||typeof req.body.group!=='string'||chosenIds(req.body.group).length!==1||req.body.line!=null))return renderList(req,res,next,req.body,{notice:'Choose exactly one customer and a consultant for this transfer. Nothing was transferred.',selection:reviewState(req.body),status:400});
    if(!['whole','complete','lines'].includes(mode))return renderList(req,res,next,req.body,{notice:'Choose whether to transfer entire customers or selected individual lines. Nothing was transferred.',selection:reviewState(req.body),status:400});
    if(raw.ids==null||raw.ids===''||(Array.isArray(raw.ids)&&!raw.ids.length))return renderList(req,res,next,req.body,{notice:guidance(mode)+' Nothing was transferred.',selection:reviewState(req.body),status:400});
@@ -91,6 +91,7 @@ function createRouter({db,requireAuth,now=Date.now}){
   const p=req.session.packageAllocationPending;
   if(!equal(req.session.packageAllocationCsrf,req.body.csrf)||!p||!equal(p.key,req.body.key))return deny(res,409,'Invalid or expired review. Reopen the page.');
   delete req.session.packageAllocationPending;
+  if(p.mode==='whole')return deny(res,409,'The whole-customer transfer has changed. Reopen the allocation centre and review all services. Nothing was transferred.');
   try{
    const r=await (p.mode==='complete'?svc.applyComplete:svc.apply)(db,req.session.user,p,now());
    req.session.packageAllocationReceipt=r;res.redirect(303,PATH);
