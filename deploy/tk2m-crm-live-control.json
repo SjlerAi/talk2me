@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr443-allocation-timeout-20261215-01",
-  "release_branch": "release/tk2m-pr443-allocation-timeout-20261215",
-  "release_sha": "09f3a1000290f9c0a834af707fe22d5d586569cc",
+  "request_id": "tk2m-pr444-morning-list-20261215-01",
+  "release_branch": "release/tk2m-pr444-morning-list-20261215",
+  "release_sha": "35860d7a1e53a64e8261ac7f0cab5312f4dfc766",
   "expected_previous_sha": "09f3a1000290f9c0a834af707fe22d5d586569cc",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
