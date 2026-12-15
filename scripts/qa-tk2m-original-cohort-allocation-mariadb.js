@@ -251,13 +251,14 @@ async function run(){
   await db.query("ALTER TABLE fixed_accounts ADD COLUMN customer_name VARCHAR(100); CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED,package_name VARCHAR(100),service_status VARCHAR(20)) ENGINE=InnoDB");
   await db.query("UPDATE fixed_accounts SET customer_name='Synthetic fixed customer' WHERE id=901; INSERT INTO fixed_services VALUES (101,901,'Fibre','active'),(102,901,'Fibre','active'),(103,901,'Cancelled fibre','cancelled')");
   await db.query("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,created_at) VALUES(1,'mobile_line_approved','clients',33,'QA recorded gain','2026-12-15 10:00:00'),(1,'fixed_service_approved','fixed_services',101,'QA fixed gain','2026-12-15 10:00:00')");
+  await db.query("UPDATE clients SET line_status='unknown' WHERE id IN (33,34,901); UPDATE clients SET line_status='cancelled' WHERE id=902");
   const portfolio=require('../src/services/tk2m-staff-client-portfolio'),pf=portfolio.filters({},'2026-12-15');
   const tables=['clients','client_assignments','customer_accounts','fixed_accounts','fixed_services','audit_log'];
   const snapshotRows=async()=>{const rows={};for(const t of tables)rows[t]=(await db.query('SELECT * FROM '+t+' ORDER BY id'))[0];return rows;};
   const beforePortfolio=await snapshotRows(),overview=await portfolio.load(db,pf,owner);
-  const [[countMobile]]=await db.query("SELECT COUNT(*) n FROM clients WHERE is_active=1 AND lifecycle_status='client' AND line_status='active'");
+  const [[countMobile]]=await db.query("SELECT COUNT(*) n FROM clients WHERE is_active=1 AND lifecycle_status='client' AND line_status IN ('active','unknown')");
   assert.equal(overview.total.mobile,Number(countMobile.n));assert.ok(overview.total.mobile>712);
-  assert.equal(overview.total.fixed,2);assert.equal(overview.total.total,overview.total.mobile+2);assert.equal(overview.total.newServices,2);
+  assert.equal(overview.total.unknownStatus,3);assert.equal(overview.total.fixed,2);assert.equal(overview.total.total,overview.total.mobile+2);assert.equal(overview.total.newServices,2);
   assert.equal(overview.rows.reduce((n,r)=>n+r.total,0),overview.total.total);
   const detail=await portfolio.load(db,{...pf,staff:4,pkg:'fibre'},owner);assert.equal(detail.matchingCustomers,1);assert.equal(detail.matchingServices,2);
   assert.equal(detail.selectedStaff.fixed,2);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,2);
