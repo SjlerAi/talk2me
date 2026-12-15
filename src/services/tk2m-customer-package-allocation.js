@@ -312,9 +312,10 @@ function completeSelection(data,actor,raw){
   selected.push({id:seedId,name:g.name,lines:g.lines,fixed:services,otherLines:0,revision:g.revision});
  }
  const count=selected.reduce((n,g)=>n+g.lines.length,0),fixedCount=seenFixed.size;
+ const movedLines=selected.reduce((n,g)=>n+g.lines.filter(l=>l.staffId!==target).length,0),movedFixed=selected.reduce((n,g)=>n+g.fixed.filter(f=>f.staffId!==target).length,0);
  if(count+fixedCount>MAX_LINES)throw fail(409,'Complete customer service count exceeds the safe batch limit. Select fewer customers.');
  const fingerprint=digest({actor:id(actor.id),target,mode:'complete',ids:sortIds(ids),groups:selected.map(g=>[g.id,g.revision,g.lines.map(l=>l.id),g.fixed]),accounts:accounts.map(a=>[a.id,a.revision])});
- return {ids:sortIds(ids),mode:'complete',source:null,target,person:{name:'All current consultants'},recipient,groups:selected,accounts,count,fixedCount,fingerprint};
+ return {ids:sortIds(ids),mode:'complete',source:null,target,person:{name:'All current consultants'},recipient,groups:selected,accounts,count,fixedCount,movedLines,movedFixed,fingerprint};
 }
 async function persistComplete(c,actor,p){
  const handovers=new Map();
@@ -339,6 +340,7 @@ async function persistComplete(c,actor,p){
   const [[account]]=await c.execute('SELECT assigned_staff_id FROM customer_accounts WHERE id=? FOR UPDATE',[a.id]);
   const fixedIds=sortIds(a.fixed.map(f=>id(f.id))),[fixedProof]=fixedIds.length?await c.query('SELECT id,assigned_staff_id FROM fixed_accounts WHERE id IN ('+marks(fixedIds)+') ORDER BY id FOR UPDATE',fixedIds):[[]];
   if(!same(lineScope.mapping(proof),a.nextAssignments)||id(account?.assigned_staff_id)!==p.target||!same(fixedProof.map(f=>[id(f.id),id(f.assigned_staff_id)]),fixedIds.map(i=>[i,p.target])))throw fail(409,'Complete service ownership verification failed. Nothing was saved.');
+  if(!byOwner.size&&a.canonicalOwner===p.target&&a.fixed.every(f=>id(f.assigned_staff_id)===p.target))continue;
   const before={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:a.canonicalOwner,line_assignments:lineScope.mapping(a.assignments),fixed_assignments:a.fixed.map(f=>[id(f.id),id(f.assigned_staff_id)]),client_ids:a.lineIds};
   const after={version:1,cohort:lineScope.COHORT,account_id:a.id,canonical_owner_id:p.target,line_assignments:a.nextAssignments,fixed_assignments:fixedIds.map(i=>[i,p.target]),client_ids:a.lineIds,staff_id:p.target,mode:'complete',split:false,batch:p.fingerprint};
   await c.execute('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json) VALUES (?,?,?,?,?,?,?)',[id(actor.id),a.marker?lineScope.ACTION:'account_reassigned','customer_accounts',a.id,'Owner-confirmed complete customer portfolio allocation',JSON.stringify(before),JSON.stringify(after)]);
@@ -355,7 +357,7 @@ async function applyComplete(db,actor,pending,now=Date.now()){
   const p=completeSelection(await load(c,{complete:true}),actor,pending);
   if(p.fingerprint!==pending.fingerprint)throw fail(409,'Allocation or complete customer scope changed after review. No changes were saved.');
   preflight=false;await persistComplete(c,actor,p);await c.commit();
-  return {customers:p.groups.length,lines:p.count,fixedCount:p.fixedCount,recipient:p.recipient.name};
+  return {customers:p.groups.length,lines:p.count,fixedCount:p.fixedCount,movedLines:p.movedLines,movedFixed:p.movedFixed,recipient:p.recipient.name};
  }catch(e){await c.rollback();if(preflight&&(Number(e?.errno)===1969||e?.code==='ER_STATEMENT_TIMEOUT'))throw Object.assign(fail(503,'The database took too long to verify linked accounts. No transfer was saved.'),{retryablePreflight:true});throw e;}finally{c.release();}
 }
 module.exports={allowed,identity,inventory,list,selection,load,snapshot,apply,parseCohort,persistPlan,completeSelection,applyComplete,MAX_LINES,MAX_GROUPS};
