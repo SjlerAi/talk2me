@@ -126,6 +126,25 @@ async function main(){
     await measure(page,width,scheme,'consultant allocation results');
     assert.equal(await page.getByRole('button',{name:'Confirm verified transfers of 3 lines'}).count(),1);
    }
+   // Permanent portfolio: render actual navigation and verify staff/package
+   // drill-down through GET links, plus narrow viewport overflow.
+   const portfolio=require('../src/services/tk2m-staff-client-portfolio');
+   const pdata={staff,mobile:rows,accounts,assignments:data.assignments.map((a,i)=>({...a,assigned_staff_id:i===2?4:1})),fixedAccounts:[],fixed:[],events:[{action_type:'mobile_line_approved',entity_type:'clients',entity_id:13}]};
+   const pp='/backoffice/staff-client-portfolio',origin='https://portfolio-qa.invalid';
+   const portfolioHtml=raw=>{const report=portfolio.build(pdata,portfolio.filters(raw,'2026-12-15'));return '<!doctype html><html style="color-scheme:light"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body>'+ejs.render(read('views/tk2m-staff-client-portfolio.ejs'),{basePath:'',panelMode:true,report,today:'2026-12-15',portfolioPath:pp,url:changes=>pp+'?'+new URLSearchParams({...report.filters,...changes}).toString()})+'</body></html>';};
+   await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:portfolioHtml(Object.fromEntries(new URL(route.request().url()).searchParams))}));
+   for(const width of [390,1280]){
+    await page.setViewportSize({width,height:850});await page.goto(origin+pp);
+    assert.equal(await page.getByRole('heading',{name:'Staff Client Portfolio'}).count(),1);
+    await page.getByRole('link',{name:'Synthetic staff',exact:true}).click();
+    assert.match(page.url(),/staff=4/);assert.equal(await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).count(),1);
+    await page.getByRole('link',{name:'Synthetic data',exact:true}).click();
+    assert.match(page.url(),/pkg=synthetic\+data/);
+    await page.locator('.scp details summary').last().click();assert.equal(await page.locator('.scp .service').count(),1);
+    assert.ok(await page.locator('.scp .service').first().isVisible());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Portfolio horizontal overflow '+width);
+   }
+   await page.unroute(origin+'/**');
    await ctx.close();
   }
  }finally{await browser.close();}
