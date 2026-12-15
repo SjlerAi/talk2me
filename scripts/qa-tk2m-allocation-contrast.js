@@ -70,7 +70,7 @@ async function main(){
    await page.locator('#target').selectOption('4');
    const notice=page.locator('#allocation-selection-notice');
    const lineButton=page.locator('#allocation-transfer button[value="lines"]').first();
-   const groupButton=page.locator('#allocation-transfer button[value="whole"]').first();
+   const groupButton=page.locator('#allocation-transfer button[value="complete"]').first();
    await lineButton.click();assert.ok(await notice.isVisible());assert.match(await notice.innerText(),/tick at least one line/);
    await measure(page,390,scheme,'inline selection notice');
    await page.locator('input[name="group"]:enabled').first().check();
@@ -89,7 +89,7 @@ async function main(){
    await page.addScriptTag({content:read('public/js/tk2m-allocation-review-selection.js')});
    const quick=page.locator('#quick-transfer-11');
    assert.equal(await quick.count(),1);
-   assert.match(await quick.locator('.quick-heading').innerText(),/2 lines from Gerda/);
+   assert.match(await quick.locator('.quick-heading').innerText(),/all verified services/);
    await page.locator('input[type="checkbox"][name="group"][value="13"]').check();
    await page.locator('#target').selectOption('4');
    await quick.locator('select').selectOption('4');
@@ -97,15 +97,15 @@ async function main(){
    await quick.locator('button').click();
    const card=await page.evaluate(()=>window.qaCard);
    assert.equal(card.id,'quick-transfer-11');assert.equal(card.prevented,false);
-   assert.deepEqual(card.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','11'],['mode','whole'],['quick','1'],['source','1'],['target','4']].sort());
+   assert.deepEqual(card.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','11'],['mode','complete'],['quick','1'],['source','1'],['target','4']].sort());
    assert.match(await page.locator('#allocation-selection-count').innerText(),/1 customer group/);
-   await page.locator('#allocation-transfer button[value="whole"]').first().click();
+   await page.locator('#allocation-transfer button[value="complete"]').first().click();
    const bulk=await page.evaluate(()=>window.qaCard);
    assert.equal(bulk.id,'allocation-transfer');assert.equal(bulk.prevented,false);
-   assert.deepEqual(bulk.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','13'],['mode','whole'],['source','1'],['target','4']].sort());
+   assert.deepEqual(bulk.data.filter(x=>['group','line','mode','target','quick','source'].includes(x[0])).sort(),[['group','13'],['mode','complete'],['source','1'],['target','4']].sort());
    await measure(page,390,scheme,'direct single-customer transfer');
    await page.setContent(render({...svc.list(data,{source:'all'}),view:'list',receipt:null}));
-   assert.equal(await page.locator('.quick-transfer').count(),0);
+   assert.equal(await page.locator('.quick-transfer').count(),2);assert.equal(await page.locator('#allocation-transfer button[value="complete"]').first().isEnabled(),true);assert.equal(await page.locator('#allocation-transfer button[value="lines"]').first().isEnabled(),false);
    const report={active:712,original:712,eligibleGroups:2,eligibleLines:5,batchLines:5,batchGroups:2,buckets:{eligible:{label:'Verified match ready to transfer',groups:2,lines:5},protected:{label:'Protected ownership, worklist, fixed service or claim',groups:1,lines:2}},summary:[{name:'Synthetic recipient',groups:2,lines:5}],allRecipients:[{name:'Synthetic recipient',groups:2,lines:5}]};
    for(const width of [320,390,1280]){
     await page.setViewportSize({width,height:850});
