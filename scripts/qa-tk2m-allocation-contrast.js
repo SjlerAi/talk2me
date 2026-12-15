@@ -126,23 +126,51 @@ async function main(){
     await measure(page,width,scheme,'consultant allocation results');
     assert.equal(await page.getByRole('button',{name:'Confirm verified transfers of 3 lines'}).count(),1);
    }
-   // Permanent portfolio: render actual navigation and verify staff/package
-   // drill-down through GET links, plus narrow viewport overflow.
+   // Permanent portfolio: actual template and service, multi-package GET
+   // navigation, consultant-specific zero rows, reset and responsive layout.
    const portfolio=require('../src/services/tk2m-staff-client-portfolio');
    const pdata={staff,mobile:rows,accounts,assignments:data.assignments.map((a,i)=>({...a,assigned_staff_id:i===2?4:1})),fixedAccounts:[],fixed:[],events:[{action_type:'mobile_line_approved',entity_type:'clients',entity_id:13}]};
    const pp='/backoffice/staff-client-portfolio',origin='https://portfolio-qa.invalid';
-   const portfolioHtml=raw=>{const report=portfolio.build(pdata,portfolio.filters(raw,'2026-12-15'));return '<!doctype html><html style="color-scheme:light"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body>'+ejs.render(read('views/tk2m-staff-client-portfolio.ejs'),{basePath:'',panelMode:true,report,today:'2026-12-15',portfolioPath:pp,url:changes=>pp+'?'+new URLSearchParams({...report.filters,...changes}).toString()})+'</body></html>';};
-   await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:portfolioHtml(Object.fromEntries(new URL(route.request().url()).searchParams))}));
+   const portfolioHtml=raw=>{
+    const report=portfolio.build(pdata,portfolio.filters(raw,'2026-12-15'));
+    const url=(changes={})=>{const q=new URLSearchParams();for(const [k,v] of Object.entries({...report.filters,...changes})){for(const item of Array.isArray(v)?v:[v])if(item!==''&&item!=null)q.append(k,String(item));}q.set('panel','1');return pp+'?'+q.toString();};
+    return '<!doctype html><html style="color-scheme:light"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body>'+ejs.render(read('views/tk2m-staff-client-portfolio.ejs'),{basePath:'',panelMode:true,report,today:'2026-12-15',portfolioPath:pp,url})+'</body></html>';
+   };
+   await page.route(origin+'/**',route=>{const q=new URL(route.request().url()).searchParams;return route.fulfill({contentType:'text/html; charset=utf-8',body:portfolioHtml({...Object.fromEntries(q),packages:q.getAll('packages')})});});
    for(const width of [390,1280]){
-    await page.setViewportSize({width,height:850});await page.goto(origin+pp);
+    await page.setViewportSize({width,height:850});await page.goto(origin+pp+'?panel=1');
     assert.equal(await page.getByRole('heading',{name:'Staff Client Portfolio'}).count(),1);
+    assert.equal(await page.getByText(/status unverified/i).count(),0);
     await page.getByRole('link',{name:'Synthetic staff',exact:true}).click();
     assert.match(page.url(),/staff=4/);await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).waitFor({state:'visible',timeout:10000});
-    await page.getByRole('link',{name:'Synthetic data',exact:true}).click();
-    assert.match(page.url(),/pkg=synthetic\+data/);await page.getByRole('heading',{name:'Synthetic staff — package distribution'}).waitFor({state:'visible',timeout:10000});
-    await page.locator('.scp details summary').last().click();assert.equal(await page.locator('.scp .service').count(),1);
+    const header=page.locator('.scp details.package-filter > summary');
+    assert.equal(await header.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(166, 27, 43)');
+    await header.click();
+    await page.getByRole('checkbox',{name:/Synthetic basic/}).check();
+    await page.getByRole('checkbox',{name:/Synthetic data/}).check();
+    await page.getByRole('button',{name:'Apply filters'}).click();
+    await page.waitForURL(u=>u.searchParams.getAll('packages').length===2);
+    assert.deepEqual(new URL(page.url()).searchParams.getAll('packages'),['synthetic basic','synthetic data']);
+    await page.getByText('Selected packages: Synthetic basic · Synthetic data',{exact:true}).waitFor();
+    const basic=page.getByRole('row',{name:/Synthetic basic/});assert.equal(await basic.locator('td').nth(4).innerText(),'0');
+    const dataRow=page.getByRole('row',{name:/Synthetic data/});assert.equal(await dataRow.locator('td').nth(4).innerText(),'1');
+    assert.equal(await page.locator('.scp .service').count(),1);
+    await page.locator('.scp details summary').last().click();
     assert.ok(await page.locator('.scp .service').first().isVisible());
+    await page.getByRole('link',{name:'Gerda',exact:true}).click();
+    await page.getByRole('heading',{name:'Gerda — package distribution'}).waitFor();
+    assert.deepEqual(new URL(page.url()).searchParams.getAll('packages'),['synthetic basic','synthetic data']);
+    assert.equal(await page.getByRole('row',{name:/Synthetic data/}).locator('td').nth(4).innerText(),'0');
+    assert.equal(await page.getByRole('row',{name:/Synthetic basic/}).locator('td').nth(4).innerText(),'1');
+    assert.equal(await page.locator('.scp .service').count(),1);
+    await page.getByRole('link',{name:'90 days',exact:true}).click();
+    await page.waitForURL(u=>u.searchParams.get('period')==='d90');
+    assert.deepEqual(new URL(page.url()).searchParams.getAll('packages'),['synthetic basic','synthetic data']);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Portfolio horizontal overflow '+width);
+    await page.goto(origin+pp+'?panel=1');
+    assert.equal(await page.locator('.scp input[name=packages]:checked').count(),0);
+    assert.equal(await page.locator('#scp-staff').inputValue(),'');
+    await page.getByText('Selected packages: All packages',{exact:true}).waitFor();
    }
    await page.unroute(origin+'/**');
    await ctx.close();
