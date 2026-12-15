@@ -2463,6 +2463,68 @@ async function run(){
    assert.deepEqual(await snapshot(),before,'Refresh, filtered search and responsive inspection must not change business tables');
    console.log('TK2M_OWNERSHIP_PREVIEW_REFRESH_BROWSER_PASS: real canonical iframe, repeat fresh GET and observation, stable fingerprint, preserved search, role denials, 390/768/desktop and unchanged business tables');
   }
+
+  // Operational ownership is a display/suggestion, never a new access grant.
+  // Actual production detail/note routes on the disposable database.
+  {
+   const svc=require('../src/services/tk2m-operational-ownership');
+   const newIds=[990001,990002,990003,990004,990005,990006,990007,990008];
+   await db.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,account_status,display_name,assigned_staff_id) VALUES(990001,'QA-OWN-990001','QA-OWN-990001','active','Synthetic ownership evidence',10),(990002,'QA-OWN-990002','QA-OWN-990002','active','Synthetic ownership missing',NULL),(990003,'QA-OWN-990003','QA-OWN-990003','active','Synthetic scoped ownership',10)");
+   for(const [clientId,accountId] of [[990001,990001],[990002,990001],[990003,990001],[990004,990002],[990005,990003],[990006,990003],[990007,990003]]){
+    await db.execute("INSERT INTO clients(id,account_id,account_number,client_name,cell_number,is_active,lifecycle_status,line_status) VALUES(?,?,?,?,?,1,'client','active')",[clientId,accountId,'QA-OWN-'+accountId,'Synthetic ownership line '+clientId,'0700'+clientId]);
+   }
+   await db.query("INSERT INTO clients(id,client_name,is_active,lifecycle_status,line_status) VALUES(990008,'Synthetic unlinked line',1,'client','active')");
+   await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(990001,'QA-OWN-990001',10,1),(990005,'QA-OWN-990003',10,1),(990006,'QA-OWN-990003',20,1),(990008,NULL,10,1)");
+   await db.execute("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,after_json) VALUES(1,'tk2m_cohort_line_allocated','customer_accounts',990003,?)",[JSON.stringify({version:1,cohort:'johnny-gerda-2026-12-12',account_id:990003,canonical_owner_id:10,line_assignments:[[990005,10],[990006,20]]})]);
+   const read=async i=>svc.readOperationalOwnership(db,i);
+   const expect=async(i,kind,ownerId)=>{const got=await read(i);assert.equal(got.kind,kind,JSON.stringify(got));assert.equal(got.ownerId,ownerId);return got;};
+   const openNote=async(actor,i)=>{await goto(actor.p,'/customers/'+i+'/notes/new?panel=1');return actor.p.locator('select[name=assigned_staff_id]');};
+   await expect(990001,'direct',10);
+   await expect(990002,'account_only',10);
+   await expect(990004,'unassigned',null);
+   await expect(990005,'scoped_direct',10);
+   await expect(990006,'scoped_direct',20);
+   await expect(990007,'review',null);
+   await expect(990008,'direct',10);
+   assert.equal(await (await openNote(owner,990002)).inputValue(),'10');
+   await owner.p.locator('[data-ownership-description]').getByText('Recorded account owner',{exact:false}).waitFor();
+   await goto(owner.p,'/customers/990002/360?panel=1');
+   assert.match(await owner.p.locator('[data-line-ownership]').innerText(),/QA Staff A.*Recorded account owner/);
+   assert.equal(await (await openNote(manager,990004)).inputValue(),'');
+   assert.equal(await (await openNote(owner,990006)).inputValue(),'20');
+   await goto(owner.p,'/customers/990006/360?panel=1');
+   assert.match(await owner.p.locator('[data-line-ownership]').innerText(),/QA Staff B.*Individual line assignment/);
+   await db.query("INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,is_active) VALUES(990003,'QA-OWN-990001',20,1)");
+   await expect(990002,'review',null);
+   await expect(990001,'review',null);
+   await goto(owner.p,'/customers/990002/360?panel=1');
+   assert.match(await owner.p.locator('[data-line-ownership]').innerText(),/Ownership evidence needs review/);
+   assert.equal(await (await openNote(owner,990002)).inputValue(),'');
+   assert.match(await owner.p.locator('[data-ownership-description]').innerText(),/Choose the responsible staff member explicitly/);
+   const bad=await owner.c.request.post(base+'/customers/990002/notes',{form:{subject:'Synthetic note',note_text:'Do not save without a recipient',assigned_staff_id:''},maxRedirects:0});
+   assert.equal(bad.status(),400);assert.match(await bad.text(),/Select the staff member responsible/);
+   await db.query("DELETE FROM client_assignments WHERE client_id=990003");
+   await expect(990002,'account_only',10);
+   await db.query("UPDATE staff_users SET deleted_at=NOW() WHERE id=10");
+   try{
+    await expect(990001,'review',null);await expect(990002,'review',null);
+    const sel=await openNote(owner,990002);assert.equal(await sel.inputValue(),'');assert.equal(await sel.locator('option[value="10"]').count(),0);
+    const forged=await owner.c.request.post(base+'/customers/990002/notes',{form:{subject:'Synthetic note',note_text:'Do not save to unavailable staff',assigned_staff_id:'10'},maxRedirects:0});
+    assert.equal(forged.status(),400);assert.match(await forged.text(),/Select a valid staff member/);
+   }finally{await db.query("UPDATE staff_users SET deleted_at=NULL WHERE id=10");}
+   await expect(990002,'account_only',10);
+   const [before]=await db.query('SELECT * FROM client_assignments WHERE client_id IN (?) ORDER BY id',[newIds]);
+   for(const width of [390,768,1280]){
+    await owner.p.setViewportSize({width,height:900});
+    assert.equal(await (await openNote(owner,990002)).inputValue(),'10');
+    await shot(owner.p,'operational-ownership-note-'+width);
+   }
+   const [after]=await db.query('SELECT * FROM client_assignments WHERE client_id IN (?) ORDER BY id',[newIds]);
+   assert.deepEqual(after,before);
+   assert.equal(await count("SELECT COUNT(*) n FROM inquiries WHERE client_id IN (?)",[newIds]),0);
+   console.log('TK2M_OPERATIONAL_OWNERSHIP_CONTEXT_BROWSER_PASS: exact, canonical-only, conflicting, missing, unavailable and intentional-scope evidence; actual detail/note views, explicit recipient, forged deleted-recipient rejection, responsive and unchanged assignments');
+  }
+
   assert.deepEqual(failures,[],'No unhandled browser script errors');
   console.log('TK2M_UPGRADE_FULL_BROWSER_MARIADB_PASS: actual owner preview/send, staff notification/open, role denial, all five outcome types, two verified contract cycles (24/36), approval/archive/history, dashboard and mobile.');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await db.end();if(privateFixture)fs.rmSync(privateFixture,{recursive:true,force:true});}

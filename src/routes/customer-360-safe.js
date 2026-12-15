@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const cohortLineScope=require('../services/tk2m-cohort-line-scope');
+const operational=require('../services/tk2m-operational-ownership');
 
 const router = express.Router();
 
@@ -30,25 +31,16 @@ async function loadCustomerNoteContext(clientId) {
   if (!client) return null;
 
   const [staff] = await db.query(
-    'SELECT id,full_name,role FROM staff_users WHERE is_active=1 ORDER BY full_name'
+    'SELECT id,full_name,role FROM staff_users WHERE is_active=1 AND deleted_at IS NULL ORDER BY full_name'
   );
 
-  const assignment = await optionalSection('customer note assignment', clientId, null, async () => {
-    const [[row]] = await db.execute(
-      `SELECT assigned_staff_id
-       FROM client_assignments
-       WHERE is_active=1
-         AND (client_id=:id OR (:account<>'' AND account_number=:account))
-       ORDER BY (client_id=:id) DESC,updated_at DESC LIMIT 1`,
-      { id: clientId, account: client.account_number || '' }
-    );
-    return row || null;
-  });
-
+  const ownership=await optionalSection('customer note ownership',clientId,null,()=>operational.readOperationalOwnership(db,clientId));
+  const suggested=ownership?.canSuggest&&staff.some(s=>Number(s.id)===ownership.ownerId)?ownership.ownerId:null;
   return {
-    client,
+    customerRecord:client,
     staff,
-    assignedStaffId: assignment?.assigned_staff_id || null
+    assignedStaffId:suggested,
+    ownershipDescription:operational.description(ownership)
   };
 }
 
@@ -76,7 +68,7 @@ router.get('/customers/:id/notes/new', requireAuth, async (req, res, next) => {
       ...context,
       error: null,
       values: {
-        assigned_staff_id: context.assignedStaffId || req.session.user.id,
+        assigned_staff_id: context.assignedStaffId || '',
         note_type: 'inquiry',
         contact_method: 'walk_in'
       }
@@ -101,7 +93,7 @@ router.post('/customers/:id/notes', requireAuth, async (req, res, next) => {
 
     const subject = clean(values.subject, 255);
     const noteText = clean(values.note_text);
-    const assignedStaffId = Number(values.assigned_staff_id || 0) || req.session.user.id;
+    const assignedStaffId = Number(values.assigned_staff_id || 0);
     const followUpRequired = values.follow_up_required === '1';
     const followUpAt = values.follow_up_at || null;
     const noteTypes = {
@@ -126,10 +118,11 @@ router.post('/customers/:id/notes', requireAuth, async (req, res, next) => {
 
     if (!subject) throw new Error('Enter a subject for the customer note.');
     if (!noteText) throw new Error('Enter the customer note or inquiry details.');
+    if (!Number.isSafeInteger(assignedStaffId)||assignedStaffId<1) throw new Error('Select the staff member responsible for this interaction.');
     if (followUpRequired && !followUpAt) throw new Error('Select a follow-up date and time.');
 
     const [[handler]] = await db.execute(
-      'SELECT id FROM staff_users WHERE id=:id AND is_active=1 LIMIT 1',
+      'SELECT id FROM staff_users WHERE id=:id AND is_active=1 AND deleted_at IS NULL LIMIT 1',
       { id: assignedStaffId }
     );
     if (!handler) throw new Error('Select a valid staff member to handle this interaction.');
@@ -150,9 +143,9 @@ router.post('/customers/:id/notes', requireAuth, async (req, res, next) => {
           capturedBy: req.session.user.id,
           assignedTo: assignedStaffId,
           contactMethod,
-          clientName: context.client.client_name,
-          cellNumber: context.client.cell_number || null,
-          email: context.client.email || null,
+          clientName: context.customerRecord.client_name,
+          cellNumber: context.customerRecord.cell_number || null,
+          email: context.customerRecord.email || null,
           categoryId: 11,
           categoryOther: noteType,
           subject,
@@ -285,6 +278,9 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       );
       return row || null;
     });
+
+    const ownershipContext=await optionalSection('operational ownership',id,null,()=>operational.readOperationalOwnership(db,id));
+    const operationalOwnership={...(ownershipContext||{}),description:operational.description(ownershipContext)};
 
     const assignmentStaff = ['owner','manager','admin'].includes(req.session.user.role)
       ? await optionalSection('assignment staff', id, [], async () => {
@@ -430,6 +426,7 @@ router.get('/customers/:id/360', requireAuth, async (req, res, next) => {
       history,
       tasks,
       assignment,
+      operationalOwnership,
       assignmentStaff,
       accountRecord,
       viralcoOpenIssues,
