@@ -13,6 +13,39 @@ function fixture(){
  const assignments=rows.map((r,i)=>({id:100+i,client_id:r.id,account_number:r.account_number,assigned_staff_id:r.id===14?5:1,updated_at:'2026-12-01'}));
  return {staff,rows,completeRows:rows,accounts,assignments,fixed:[],claims:[],open:[],cohort:{ids:rows.map(r=>r.id),groupCount:accounts.length},externalLinks:[]};
 }
+test('permanent portfolio counts whole CRM, split clients once, every fixed service, audit-backed gains separately from transfers',()=>{
+ const portfolio=require('../src/services/tk2m-staff-client-portfolio'),base=fixture();
+ const mobile=base.rows.map(r=>({...r,upgrade_day:'2027-03-01'}));
+ const data={staff:base.staff,mobile,accounts:base.accounts,assignments:base.assignments.filter(a=>a.client_id!==13),fixedAccounts:[{id:90,account_id:21,account_number:'QA-FIXED',linked_mobile_account_number:'QA-21',linked_client_id:11,account_status:'active',assigned_staff_id:4,customer_name:'Synthetic linked customer'},{id:91,account_number:'QA-STANDALONE',account_status:'active',assigned_staff_id:5,customer_name:'Fixed-only customer'}],fixed:[{id:100,fixed_account_id:90,package_name:'Fibre'},{id:101,fixed_account_id:90,package_name:'Fibre'},{id:102,fixed_account_id:91,package_name:'Fixed LTE'}],events:[{action_type:'mobile_line_approved',entity_type:'clients',entity_id:11},{action_type:'mobile_line_approved',entity_type:'clients',entity_id:11},{action_type:'fixed_service_approved',entity_type:'fixed_services',entity_id:102},{action_type:'account_reassigned',entity_type:'customer_accounts',before_json:JSON.stringify({line_assignments:[[14,1]]}),after_json:JSON.stringify({line_assignments:[[14,5]]})}]};
+ const f=portfolio.filters({},'2026-12-15'),v=portfolio.build(data,f);
+ assert.equal(v.total.customers,3);assert.equal(v.total.mobile,5);assert.equal(v.total.fixed,3);assert.equal(v.total.total,8);
+ assert.equal(v.shared,1);assert.equal(v.total.newServices,2);assert.equal(v.total.newGroups,1);assert.equal(v.total.accountOnly,1);
+ assert.equal(v.rows.find(x=>x.id===1).transferOut,1);assert.equal(v.rows.find(x=>x.id===5).transferIn,1);
+ assert.equal(v.rows.reduce((n,r)=>n+r.total,0),8);assert.ok(v.rows.reduce((n,r)=>n+r.customers,0)>v.total.customers);
+ const staffView=portfolio.build(data,{...f,staff:4,pkg:'fibre'});assert.equal(staffView.matchingCustomers,1);assert.equal(staffView.matchingServices,2);assert.equal(staffView.detail[0].services.length,2);
+ const all=portfolio.build(data,{...f,staff:5});assert.equal(all.selectedStaff.customers,2);assert.equal(all.selectedStaff.fixed,1);assert.equal(all.selectedStaff.mobile,1);
+ assert.doesNotMatch(JSON.stringify(v),new RegExp(personal));
+ const conflicting={...data,assignments:[...data.assignments,{id:999,client_id:999,account_number:'QA-22',assigned_staff_id:5}]};
+ const conflict=portfolio.build(conflicting,f);assert.equal(conflict.total.accountOnly,0);assert.equal(conflict.rows.find(r=>r.id==='review').mobile,1);
+ data.assignments.push({...data.assignments[0],assigned_staff_id:5});
+ const disputed=portfolio.build(data,f);assert.equal(disputed.rows.find(r=>r.id==='review').mobile,1);
+ assert.throws(()=>portfolio.filters({period:'custom',from:'2026-02-31',to:'2026-12-15'},'2026-12-15'),/valid date/);
+ assert.throws(()=>portfolio.build(data,{...f,staff:999}),/not found/);
+ const html=ejs.render(fs.readFileSync(path.join(__dirname,'../views/tk2m-staff-client-portfolio.ejs'),'utf8'),{basePath:'',panelMode:false,report:v,today:'2026-12-15',url:()=>'/backoffice/staff-client-portfolio',portfolioPath:'/backoffice/staff-client-portfolio'});
+ assert.match(html,/Staff Client Portfolio/);assert.match(html,/Recorded new gains/);assert.match(html,/Company total \(unique\)/);
+ const menu=fs.readFileSync(path.join(__dirname,'../views/backoffice-home.ejs'),'utf8');
+ const admin=ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:owner});assert.match(admin,/\/backoffice\/staff-client-portfolio\?panel=1/);
+ assert.doesNotMatch(ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:{role:'staff'}}),/staff-client-portfolio/);
+});
+test('permanent portfolio rejects staff and unauthenticated users before any database query',async()=>{
+ const {PATH:portfolioPath,createRouter:portfolioRouter}=require('../src/routes/tk2m-staff-client-portfolio');
+ const app=express();let queried=0;app.use((req,res,next)=>{req.session={user:req.headers['x-qa-role']?{id:4,role:req.headers['x-qa-role']}:null};next();});
+ app.use(portfolioRouter({db:{async getConnection(){queried++;throw Error('Unexpected query');}},requireAuth:(req,res,next)=>req.session.user?next():res.sendStatus(401),businessDate:()=> '2026-12-15'}));
+ app.response.render=function(view,locals){return this.send(locals.message);};
+ const server=app.listen(0,'127.0.0.1');try{await new Promise(r=>server.once('listening',r));const url='http://127.0.0.1:'+server.address().port+portfolioPath;
+ assert.equal((await fetch(url)).status,401);assert.equal((await fetch(url,{headers:{'x-qa-role':'staff'}})).status,403);assert.equal(queried,0);
+ }finally{await new Promise(r=>server.close(r));}
+});
 test('verified identity groups all accounts and packages, never joins matching surname alone',()=>{
  const d=fixture(),v=svc.inventory(d);assert.equal(v.groups.length,2);
  const g=v.groups.find(g=>g.id===11);assert.deepEqual(g.lines.map(l=>l.id),[11,12,13,14]);assert.equal(g.packages.length,3);

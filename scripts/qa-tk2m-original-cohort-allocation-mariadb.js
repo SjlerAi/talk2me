@@ -246,6 +246,25 @@ async function run(){
   const [mixedProof]=await db.query('SELECT client_id,assigned_staff_id FROM client_assignments WHERE client_id IN (33,34,35,36,901,902) ORDER BY client_id');assert.deepEqual(scope.mapping(mixedProof),[[33,4],[34,4],[35,1],[36,1],[901,4],[902,4]]);
   const [[mixedFixed]]=await db.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id=901');assert.equal(Number(mixedFixed.assigned_staff_id),4);
   await assert.rejects(()=>completeConfirm(mixed),/changed after review/);
+  // Permanent full-CRM reporting: actual disposable MariaDB schema and
+  // consistent read-only snapshot, not the temporary cohort fixture totals.
+  await db.query("ALTER TABLE fixed_accounts ADD COLUMN customer_name VARCHAR(100); CREATE TABLE fixed_services(id BIGINT UNSIGNED PRIMARY KEY,fixed_account_id BIGINT UNSIGNED,package_name VARCHAR(100),service_status VARCHAR(20)) ENGINE=InnoDB");
+  await db.query("UPDATE fixed_accounts SET customer_name='Synthetic fixed customer' WHERE id=901; INSERT INTO fixed_services VALUES (101,901,'Fibre','active'),(102,901,'Fibre','active'),(103,901,'Cancelled fibre','cancelled')");
+  await db.query("INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,created_at) VALUES(1,'mobile_line_approved','clients',33,'QA recorded gain','2026-12-15 10:00:00'),(1,'fixed_service_approved','fixed_services',101,'QA fixed gain','2026-12-15 10:00:00')");
+  const portfolio=require('../src/services/tk2m-staff-client-portfolio'),pf=portfolio.filters({},'2026-12-15');
+  const tables=['clients','client_assignments','customer_accounts','fixed_accounts','fixed_services','audit_log'];
+  const snapshotRows=async()=>{const rows={};for(const t of tables)rows[t]=(await db.query('SELECT * FROM '+t+' ORDER BY id'))[0];return rows;};
+  const beforePortfolio=await snapshotRows(),overview=await portfolio.load(db,pf,owner);
+  const [[countMobile]]=await db.query("SELECT COUNT(*) n FROM clients WHERE is_active=1 AND lifecycle_status='client' AND line_status='active'");
+  assert.equal(overview.total.mobile,Number(countMobile.n));assert.ok(overview.total.mobile>712);
+  assert.equal(overview.total.fixed,2);assert.equal(overview.total.total,overview.total.mobile+2);assert.equal(overview.total.newServices,2);
+  assert.equal(overview.rows.reduce((n,r)=>n+r.total,0),overview.total.total);
+  const detail=await portfolio.load(db,{...pf,staff:4,pkg:'fibre'},owner);assert.equal(detail.matchingCustomers,1);assert.equal(detail.matchingServices,2);
+  assert.equal(detail.selectedStaff.fixed,2);assert.equal(detail.detail[0].services.filter(s=>s.type==='Fixed').length,2);
+  await assert.rejects(()=>portfolio.load(db,pf,staff),/Management access required/);
+  await assert.rejects(()=>portfolio.load(db,pf,{id:4,role:'manager'}),/Management access required/);
+  assert.deepEqual(await snapshotRows(),beforePortfolio);
+  console.log('TK2M_STAFF_PORTFOLIO_REAL_MARIADB_PASS full_crm=true fixed_services=true recorded_gains=true roles=true readonly=true');
   console.log('TK2M_MIXED_RECIPIENT_BATCH_PASS distinct_recipients=true whole_customer=true atomic_rollback=true fixed=true');
   console.log('TK2M_COMPLETE_CUSTOMER_TRANSFER_PASS split=true verified_outside=true fixed=true non_owner_worklist=true unrelated_preserved=true stale_rejected=true');
  }finally{await db.end();}
