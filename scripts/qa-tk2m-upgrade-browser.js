@@ -2487,7 +2487,7 @@ async function run(){
    await expect(990007,'review',null);
    await expect(990008,'direct',10);
    assert.equal(await (await openNote(owner,990002)).inputValue(),'10');
-   await owner.p.locator('[data-ownership-description]').getByText('Recorded account owner',{exact:false}).waitFor();
+   assert.match(await owner.p.locator('[data-ownership-description]').innerText(),/Recorded account owner/);
    await goto(owner.p,'/customers/990002/360?panel=1');
    assert.match(await owner.p.locator('[data-line-ownership]').innerText(),/QA Staff A.*Recorded account owner/);
    assert.equal(await (await openNote(manager,990004)).inputValue(),'');
@@ -2522,6 +2522,15 @@ async function run(){
    const [after]=await db.query('SELECT * FROM client_assignments WHERE client_id IN (?) ORDER BY id',[newIds]);
    assert.deepEqual(after,before);
    assert.equal(await count("SELECT COUNT(*) n FROM inquiries WHERE client_id IN (?)",[newIds]),0);
+   // The old browser fixture had only the read-side inquiry columns. Extend
+   // this disposable schema to prove the actual successful note POST too.
+   await db.query("ALTER TABLE inquiries MODIFY id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, ADD service_type VARCHAR(30), ADD walkin_or_call VARCHAR(30), ADD email VARCHAR(120), ADD category_other VARCHAR(255)");
+   const saved=await owner.c.request.post(base+'/customers/990002/notes',{form:{subject:'Synthetic ownership note',note_text:'Explicitly verified recipient',assigned_staff_id:'10',note_type:'information',contact_method:'walk_in',follow_up_required:'0'},maxRedirects:0});
+   assert.equal(saved.status(),302,await saved.text());
+   assert.match(saved.headers().location,/\/customers\/990002\/360\?note_saved=1/);
+   const [[stored]]=await db.query("SELECT client_id,assigned_staff_id,action_taken,status FROM inquiries WHERE client_id=990002");
+   assert.equal(Number(stored.assigned_staff_id),10);assert.equal(stored.action_taken,'Explicitly verified recipient');assert.equal(stored.status,'resolved');
+   const [finalAssignments]=await db.query('SELECT * FROM client_assignments WHERE client_id IN (?) ORDER BY id',[newIds]);assert.deepEqual(finalAssignments,before);
    console.log('TK2M_OPERATIONAL_OWNERSHIP_CONTEXT_BROWSER_PASS: exact, canonical-only, conflicting, missing, unavailable and intentional-scope evidence; actual detail/note views, explicit recipient, forged deleted-recipient rejection, responsive and unchanged assignments');
   }
 
