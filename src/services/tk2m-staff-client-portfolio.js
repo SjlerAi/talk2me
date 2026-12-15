@@ -55,7 +55,7 @@ function build(data,f){
   const master=clean(r.master_customer_key)&&!/conflict|unlinked|missing|ambiguous/i.test(clean(r.master_link_state))&&(!number(r.master_account_number)||number(r.master_account_number)===number(r.account_number))?clean(r.master_customer_key):'';
   const keys=[a?'account:'+a.id:'',person?'person:'+person:'',master?'master:'+master:''];
   if(!keys.some(Boolean))issue=true;
-  const o={key:'m:'+i,id:i,type:'Mobile',name:clean(r.client_name)||'Unnamed customer',package:packageName(r.effective_package||r.package_name),staffId,evidence,issue,identityIssue:resolved.conflict||/conflict/i.test(clean(r.master_link_state))||!keys.some(Boolean),keys,person,ref:mask(r.cell_number),upgrade:clean(r.upgrade_day),search:key([r.client_name,r.cell_number,r.account_number,r.id_number].join(' '))};
+  const o={key:'m:'+i,id:i,type:'Mobile',status:key(r.line_status)||'unknown',name:clean(r.client_name)||'Unnamed customer',package:packageName(r.effective_package||r.package_name),staffId,evidence,issue,identityIssue:resolved.conflict||/conflict/i.test(clean(r.master_link_state))||!keys.some(Boolean),keys,person,ref:mask(r.cell_number),upgrade:clean(r.upgrade_day),search:key([r.client_name,r.cell_number,r.account_number,r.id_number].join(' '))};
   push(o);mobileById.set(i,o);
  }
  for(const r of data.fixed){
@@ -95,7 +95,7 @@ function build(data,f){
  function summarize(services){
   const ids=new Set(services.map(s=>s.group)),newServices=services.filter(s=>gains.has(s.key));
   const newGroups=[...ids].filter(i=>groups.get(i).services.every(s=>gains.has(s.key))).length;
-  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
+  return {customers:ids.size,mobile:services.filter(s=>s.type==='Mobile').length,fixed:services.filter(s=>s.type==='Fixed').length,total:services.length,unknownStatus:services.filter(s=>s.type==='Mobile'&&s.status!=='active').length,accountOnly:services.filter(s=>s.evidence.startsWith('Account only')).length,review:services.filter(s=>s.issue||groups.get(s.group).identityReview).length,newServices:newServices.length,newGroups};
  }
  const rows=staff.map(u=>({...u,...summarize(items.filter(s=>s.staffId===u.id)),transferIn:moves.get(u.id)?.in||0,transferOut:moves.get(u.id)?.out||0}));
  rows.push({id:'review',name:'Unallocated / review',...summarize(items.filter(s=>!s.staffId)),transferIn:null,transferOut:null});
@@ -107,7 +107,7 @@ function build(data,f){
  const selectedIds=new Set(matches.map(s=>s.group)),selected=[...groups.values()].filter(g=>selectedIds.has(g.id)).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
  const pageSize=25,pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(f.page,pages);
  const scopeSet=new Set(scope),matchSet=new Set(matches);
- const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
+ const detail=selected.slice((page-1)*pageSize,page*pageSize).map(g=>({id:g.id,name:g.name,shared:g.shared,identityReview:g.identityReview,services:g.services.filter(s=>scopeSet.has(s)).map(s=>({type:s.type,status:s.status,package:s.package,ref:s.ref,upgrade:s.upgrade,evidence:s.evidence,gain:gains.has(s.key),matches:matchSet.has(s)}))}));
  return {filters:{...f,page},rows,total,shared:[...groups.values()].filter(g=>g.shared).length,identityReview:[...groups.values()].filter(g=>g.identityReview).length,selectedStaff:rows.find(r=>r.id===f.staff)||null,breakdown,detail,matchingCustomers:selected.length,matchingServices:matches.length,pages,movementCoverage,excluded:data.excluded||[]};
 }
 async function load(db,f,actor){
@@ -117,8 +117,8 @@ async function load(db,f,actor){
   async function read(sql,limit,params=[],seconds=5){const [rows]=await c.query('SET STATEMENT max_statement_time='+seconds+' FOR '+sql+' LIMIT '+(limit+1),params);if(rows.length>limit)throw fail(503,'Portfolio data exceeds the safe reporting limit. No partial totals are displayed.');return rows;}
   const staff=await read('SELECT id,full_name,username,role,is_active,deleted_at FROM staff_users ORDER BY id',1000);
   if(!staff.some(s=>id(s.id)===id(actor?.id)&&activeStaff(s)&&s.role===actor.role&&['owner','manager','admin'].includes(s.role)))throw fail(403,'Management access required.');
-  const mobile=await read("SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.package_name,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') upgrade_day,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.lifecycle_status='client' AND c.line_status='active' ORDER BY c.id",20000,[],12);
-  const excluded=await read("SELECT COALESCE(lifecycle_status,'not recorded') lifecycle,COALESCE(line_status,'not recorded') status,COUNT(*) count FROM clients WHERE is_active=1 AND (COALESCE(lifecycle_status,'')<>'client' OR COALESCE(line_status,'')<>'active') GROUP BY lifecycle_status,line_status ORDER BY lifecycle_status,line_status",100);
+  const mobile=await read("SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.line_status,c.package_name,DATE_FORMAT(c.next_upgrade_date,'%Y-%m-%d') upgrade_day,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.lifecycle_status='client' AND COALESCE(c.line_status,'unknown') IN ('active','unknown','') ORDER BY c.id",20000,[],12);
+  const excluded=await read("SELECT COALESCE(lifecycle_status,'not recorded') lifecycle,COALESCE(line_status,'not recorded') status,COUNT(*) count FROM clients WHERE is_active=1 AND (COALESCE(lifecycle_status,'')<>'client' OR COALESCE(line_status,'unknown') NOT IN ('active','unknown','')) GROUP BY lifecycle_status,line_status ORDER BY lifecycle_status,line_status",100);
   const accounts=await read('SELECT id,account_number,account_number_normalised,account_status,assigned_staff_id FROM customer_accounts ORDER BY id',20000);
   const assignments=await read('SELECT client_id,account_number,assigned_staff_id FROM client_assignments WHERE is_active=1 ORDER BY client_id,id',30000);
   const fixedAccounts=await read('SELECT id,account_id,account_number,linked_mobile_account_number,linked_client_id,account_status,assigned_staff_id,customer_name FROM fixed_accounts ORDER BY id',15000);
