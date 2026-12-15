@@ -431,6 +431,14 @@ if (CRM_LIVE_MODE) {
   app.use('/', packageAllocation.createRouter({db,requireAuth:require('./src/middleware/auth').requireAuth}));
 }
 
+// Permanent management portfolio; independent of the temporary allocation workspace.
+if(CRM_LIVE_MODE){
+  const {requireAuth,businessDate}=require('./src/middleware/auth');
+  const portfolio=require('./src/routes/tk2m-staff-client-portfolio').createRouter({db,requireAuth,businessDate});
+  app.use('/',portfolio);
+  if(BASE_PATH)app.use(BASE_PATH,portfolio);
+}
+
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');
 app.use('/', clientAssignmentCentre);
 if (BASE_PATH) app.use(BASE_PATH, clientAssignmentCentre);
