@@ -72,17 +72,20 @@ async function load(conn,{complete=false}={}){
  const staff=await bounded(conn,'SELECT id,full_name,username,role,is_active,deleted_at,(password_hash IS NOT NULL) login_ready FROM staff_users ORDER BY id',500);
  const audit=await bounded(conn,"SELECT id,staff_id,action_type,entity_type,entity_id,before_json,after_json FROM audit_log WHERE action_type=? AND entity_type='clients' AND created_at>='2026-12-12 00:00:00' AND created_at<'2026-12-13 00:00:00' ORDER BY id",2000,[ORIGINAL_ACTION]);
  const cohort=parseCohort(audit);
- const rows=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id IN (?) ORDER BY c.id",10000,[cohort.ids]);
- // Outside-batch records are read only as account-link safety evidence. No name,
- // phone, ID, package or current owner is requested or rendered for them.
- const externalLinks=await bounded(conn,"SELECT c.id,c.account_id,c.account_number,v.master_account_number FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id NOT IN (?) ORDER BY c.id",10000,[cohort.ids],12);
+ const lineFields="SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1";
+ // Complete review/confirmation needs the full relationship graph. Scan the
+ // master view once in that transaction and partition the exact same snapshot.
+ // Normal discovery/reconciliation still requests only outside link evidence.
+ const completeRows=complete?await bounded(conn,lineFields+" ORDER BY c.id",15000,[],12):null;
+ const cohortSet=new Set(cohort.ids);
+ const rows=complete?completeRows.filter(r=>cohortSet.has(id(r.id))):await bounded(conn,lineFields+" AND c.id IN (?) ORDER BY c.id",10000,[cohort.ids]);
+ const externalLinks=complete?completeRows.filter(r=>!cohortSet.has(id(r.id))).map(r=>({id:r.id,account_id:r.account_id,account_number:r.account_number,master_account_number:r.master_account_number})):await bounded(conn,"SELECT c.id,c.account_id,c.account_number,v.master_account_number FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 AND c.id NOT IN (?) ORDER BY c.id",10000,[cohort.ids],12);
  const accounts=await bounded(conn,'SELECT id,account_number,account_number_normalised,display_name,account_status,assigned_staff_id,assignment_confirmed_at FROM customer_accounts ORDER BY id',15000);
  const assignments=await bounded(conn,'SELECT id,client_id,account_number,assigned_staff_id,updated_at FROM client_assignments WHERE is_active=1 ORDER BY id',20000);
  const fixed=await bounded(conn,'SELECT id,account_id,account_number,account_number_normalised,linked_client_id,linked_mobile_account_number,account_status,assigned_staff_id FROM fixed_accounts ORDER BY id',10000);
  const claims=await bounded(conn,"SELECT id,request_type,record_id,client_id,account_number,status,requested_by FROM data_change_requests WHERE request_type IN ('claim_client','claim_account') AND status IN ('pending_manager','pending_owner') ORDER BY id",10000);
  const open=await bounded(conn,"SELECT i.id,i.client_id,i.worklist_id,i.status,i.revision,i.updated_at,w.created_by,w.recipient_staff_id,w.task_id,DATE_FORMAT(w.report_date,'%Y-%m-%d') report_day,w.window_filter,t.assigned_to task_recipient,t.type task_type,t.related_client_id task_client_id,t.status task_status,tw.workflow_state FROM tk2m_upgrade_worklist_items i LEFT JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id LEFT JOIN staff_tasks t ON t.id=w.task_id LEFT JOIN staff_task_workflow tw ON tw.task_id=t.id WHERE i.status NOT IN ('upgraded','declined') ORDER BY i.id",20000);
  const markers=await bounded(conn,"SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? ORDER BY id",10000,[lineScope.ACTION]);
- const completeRows=complete?await bounded(conn,"SELECT c.id,c.account_id,c.account_number,c.client_name,c.id_number,c.cell_number,c.customer_type,c.lifecycle_status,c.line_status,c.package_name,c.next_upgrade_date,v.package_name effective_package,v.master_customer_key,v.master_account_number,v.master_link_state FROM clients c LEFT JOIN crm_v_master_clients v ON v.id=c.id WHERE c.is_active=1 ORDER BY c.id",15000,[],12):null;
  return {staff,rows,accounts,assignments,fixed,claims,open,cohort,externalLinks,markers,completeRows};
 }
 async function snapshot(db,fn,options={}){
