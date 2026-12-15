@@ -106,7 +106,7 @@
  .tk2m-quick-schedule-datetime{grid-template-columns:1fr!important}
 }
 
-/* Existing red briefing remains intact; details use a bounded, readable layout. */
+/* Work briefing remains separate from urgent red communications; details use a bounded, readable layout. */
 .tk2m-brief-accountability{padding:0 22px 12px;color:#17202b!important}
 .tk2m-brief-accountability:empty{display:none}
 .tk2m-brief-accountability h3{font-size:15px!important;color:#17202b!important;margin:12px 0 8px!important}
@@ -121,3 +121,12 @@
 .tk2m-brief-action-items{padding:0 10px 8px;max-height:240px;overflow:auto}
 .tk2m-brief-action-items .tk2m-brief-type{max-width:95px;overflow-wrap:anywhere}
 @media(max-width:620px){.tk2m-brief-accountability{padding:0 12px 10px}.tk2m-brief-action-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* All daily work/priority briefs use charcoal, never the red alert accent. */
+.tk2m-brief-card{border-color:#344054!important}
+.tk2m-brief-red{background:#344054!important;color:#fff!important}
+.tk2m-brief-numbers strong,.tk2m-brief-type,.tk2m-brief-action-count strong{color:#344054!important}
+.tk2m-brief-actions button.primary{background:#344054!important;border-color:#344054!important;color:#fff!important}
+.tk2m-brief-person summary:focus-visible{outline-color:#344054}
+.tk2m-brief-numbers article,.tk2m-brief-action-count{background:#f2f4f7!important}
+.tk2m-brief-card :focus-visible{outline-color:#344054}
