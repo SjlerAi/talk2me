@@ -231,6 +231,7 @@ function createProposal(groups, evidence) {
 async function readPreview(database,loadAccountGroups){
   const conn=await database.getConnection();
   try{
+    await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     const select=async(sql,params)=>{
       if(!/^SELECT\b/i.test(sql.trim())) throw new Error('Ownership preview accepts SELECT only.');
