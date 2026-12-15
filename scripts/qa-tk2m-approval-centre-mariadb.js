@@ -599,6 +599,55 @@ async function run(){
     assert.equal(await status(74001),'applied');
     assert.deepEqual((await fixture.query('SELECT assigned_staff_id FROM fixed_accounts WHERE id IN (74,75) ORDER BY id'))[0].map(x=>Number(x.assigned_staff_id)),[3,5]);
     console.log('TK2M_HISTORICAL_CLAIM_EXACT_LINKED_SCOPE_MARIADB_PASS');
+
+    // Actual owner preview against disposable MariaDB, using the same group
+    // loader and EJS as the production screen. No application mutation.
+    await fixture.query("ALTER TABLE staff_users ADD first_name VARCHAR(80), ADD surname VARCHAR(80); ALTER TABLE clients ADD last_upgrade_consultant VARCHAR(100), ADD previous_upgrade_date DATE; ALTER TABLE tk2m_upgrade_worklists ADD recipient_staff_id BIGINT NULL");
+    await fixture.query("CREATE TABLE IF NOT EXISTS customer_followups(id BIGINT PRIMARY KEY,client_id BIGINT,assigned_to BIGINT,status VARCHAR(20)); CREATE TABLE crm_master_active(singleton INT PRIMARY KEY,run_id BIGINT); CREATE TABLE crm_master_customers(run_id BIGINT,customer_key VARCHAR(100),crm_account_id BIGINT,account_number VARCHAR(80),verification_state VARCHAR(40)); CREATE TABLE crm_master_services(run_id BIGINT,crm_client_id BIGINT,crm_account_id BIGINT,master_customer_key VARCHAR(100),link_state VARCHAR(40))");
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,assigned_staff_id,assignment_confirmed_at,display_name) VALUES(800,'QA-PREVIEW','QA-PREVIEW',5,'2026-12-01 08:00:00','Synthetic preview account'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(800,800,'QA-PREVIEW','Synthetic preview A',1,'client','active'),(801,800,'QA-PREVIEW','Synthetic preview B',1,'client','active'); INSERT INTO client_assignments(client_id,account_number,assigned_staff_id,assigned_by,is_active) VALUES(800,'QA-PREVIEW',5,1,1); INSERT INTO crm_master_active VALUES(1,1); INSERT INTO crm_master_customers VALUES(1,'fixture-preview',800,'QA-PREVIEW','account_reference'); INSERT INTO crm_master_services VALUES(1,800,800,'fixture-preview','crm_customer_linked'),(1,801,800,'fixture-preview','verified_crm_supplier_link')");
+    await setKeys(reviewer,['ownership.resolve']);
+    const snapshot=async()=>{
+      const out={};
+      for(const table of ['clients','customer_accounts','client_assignments','fixed_accounts','data_change_requests','audit_log','staff_tasks','customer_followups','tk2m_upgrade_worklists','tk2m_upgrade_worklist_items','crm_master_active','crm_master_customers','crm_master_services']){
+        const [rows]=await fixture.query('SELECT * FROM '+table);
+        out[table]=rows.map(row=>JSON.stringify(row)).sort();
+      }
+      return out;
+    };
+    const beforePreview=await snapshot();
+    const preview=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1'}});
+    assert.equal(preview.status,200);
+    assert.equal(preview.locals.clients.length,1);
+    const proposedCard=preview.locals.clients[0],plan=preview.locals.ownershipProposal;
+    assert.equal(plan.byGroup.get(proposedCard).category,'ready');
+    assert.equal(plan.byGroup.get(proposedCard).missing,1);
+    assert.equal(plan.categories.ready.lines,1);
+    assert.match(plan.digest,/^[a-f0-9]{64}$/);
+    const renderAssignments=(r,user)=>ejs.render(sqlFile('views/client-assignment-centre.ejs'),{...r.locals,basePath:'',panelMode:false,currentUser:user,isLive:true},{filename:path.join(__dirname,'..','views','client-assignment-centre.ejs')});
+    const previewHtml=renderAssignments(preview,owner);
+    assert.match(previewHtml,/Ownership reconciliation preview/);
+    assert.match(previewHtml,/Preview complete — no customer data changed/);
+    assert.match(previewHtml,/Proposed insert-only correction/);
+    assert.match(previewHtml,/Proposed cohort fingerprint/);
+    assert.doesNotMatch(previewHtml,/Apply reconciliation|Apply proposed corrections/);
+    const again=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1'}});
+    assert.equal(again.locals.ownershipProposal.digest,plan.digest);
+    for(const actor of [manager,staff,reviewer,admin]){
+      assert.equal((await invoke(assignmentGet,{user:actor,query:{view:'review',proposal:'1'}})).status,403);
+    }
+    assert.equal((await invoke(assignmentGet,{user:owner,query:{view:'manage',proposal:'1'}})).status,403);
+    const managerView=await invoke(assignmentGet,{user:manager,query:{view:'review',q:'QA-PREVIEW'}});
+    assert.equal(managerView.status,200);
+    assert.doesNotMatch(renderAssignments(managerView,manager),/Generate reconciliation preview/);
+    assert.deepEqual(await snapshot(),beforePreview);
+    await fixture.query("UPDATE crm_master_customers SET verification_state='needs_identity_review' WHERE customer_key='fixture-preview'");
+    const changed=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1'}});
+    assert.equal(changed.locals.ownershipProposal.byGroup.get(changed.locals.clients[0]).category,'exception');
+    assert.notEqual(changed.locals.ownershipProposal.digest,plan.digest);
+    assert.equal((await fixture.query('SELECT COUNT(*) n FROM client_assignments WHERE client_id=801'))[0][0].n,0);
+    await setKeys(reviewer,[]);
+    console.log('TK2M_OWNERSHIP_PREVIEW_REAL_MARIADB_PASS: actual owner GET and EJS, unique scope, master proof, stable fingerprint, manager/staff/admin/delegated denial, unchanged business tables');
+
     const history=await invoke(get,{query:{tab:'history'}});
     assert.ok(history.locals.items.some(x=>x.id==='change-1'));
     assert.ok(history.locals.items.some(x=>x.id==='task-'+task&&x.decision==='Accepted & Archived'));
