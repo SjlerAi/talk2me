@@ -57,7 +57,7 @@ body details.package-filter{border:2px solid #a61b2b;padding:0;overflow:hidden}b
 <% }else{ %><p class="receipt">No further verified automatic transfers are available. Remaining cases stay in the allocation centre.</p><% } %>
 <div class="actions"><a class="button secondary" href="<%= path %>">Return to customer grouping and allocation</a></div></section>
 <% } else { const restored=typeof selectionState==='undefined'||!selectionState?{target:null,groups:[],lines:[]}:selectionState;const notice=typeof selectionNotice==='undefined'?null:selectionNotice; %>
-<% if(receipt){ %><p class="receipt"><strong>Transfer verified:</strong> <%= receipt.customers %> customer group(s), <%= receipt.lines %> line(s) transferred to <%= receipt.recipient %>.</p><% } %>
+<% if(receipt){ %><p class="receipt"><strong>Transfer verified:</strong> <%= receipt.customers %> customer group(s), <%= receipt.lines %> mobile line(s)<% if(receipt.fixedCount){ %> and <%= receipt.fixedCount %> fixed service(s)<% } %> transferred to <%= receipt.recipient %>.</p><% } %>
 <div class="stats"><div class="stat"><strong><%= customerCount %></strong>Matching customers</div><div class="stat"><strong><%= lineCount %></strong>All linked lines in matches</div><div class="stat"><strong><%= totalCustomers %></strong>Active grouped customers in batch</div><div class="stat"><strong><%= totalLines %> / <%= originalLines %></strong>Active / original transferred lines</div></div>
 <p class="muted">Original audited batch: <%= originalGroups %> account groups. <%= unavailableLines %> original line(s) no longer active or available. No other customers are included.</p>
 <section class="panel"><h2>Consultant allocation results</h2><p>Verified consultant allocations, a printable list and genuine conflicts. Only the original transfer batch is included.</p><a class="button" href="<%= path %>/results">View allocations and conflicts</a></section>
@@ -78,6 +78,7 @@ body details.package-filter{border:2px solid #a61b2b;padding:0;overflow:hidden}b
 <div class="actions"><button name="mode" value="complete" type="submit">Review entire customer transfer</button><button class="secondary" name="mode" value="lines" type="submit" <%= !filters.source?'disabled':'' %>>Review selected lines</button></div></section></form>
 <% groups.forEach(g=>{const sourceLines=g.lines.filter(l=>l.staffId===filters.source);const safe=!g.reasons.length&&g.lines.length>0; %>
 <section class="panel customer"><h2><%= g.name %> — <%= g.lines.length %> linked lines · <%= g.packages.length %> package type(s)</h2><div class="row"><label><input type="checkbox" form="allocation-transfer" name="group" value="<%= g.id %>" <%= !safe?'disabled':'' %> <%= safe&&restored.groups.includes(g.id)?'checked':'' %>> Select complete customer (<%= g.lines.length %> original-batch lines; all linked services verified at review)</label></div>
+<p class="muted">Current consultants: <%= [...new Set(g.lines.map(l=>l.staffName))].join(', ') %></p>
 <div class="packages"><% g.packages.forEach(p=>{ %><span class="tag"><%= p.count %> × <%= p.label %></span><% }) %></div>
 <% if(g.reasons.length){ %><p class="warn"><%= g.reasons.join(' · ') %></p><% } %>
 <% if(safe){ %>
