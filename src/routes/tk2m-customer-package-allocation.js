@@ -94,7 +94,15 @@ function createRouter({db,requireAuth,now=Date.now}){
   try{
    const r=await svc.apply(db,req.session.user,p,now());
    req.session.packageAllocationReceipt=r;res.redirect(303,PATH);
-  }catch(e){handle(res,e,next);}
+  }catch(e){
+   // Only a confirmed rollback before any writes permits the same reviewed
+   // selection to be retried. Keep its original expiry and fingerprint.
+   if(e.retryablePreflight===true&&now()<p.expires){
+    const key=token();req.session.packageAllocationPending={...p,key};
+    return res.status(503).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Transfer not saved</title></head><body style="font-family:system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:1rem;color:#17324d"><h1>Transfer not saved</h1><p>The database took too long to verify all linked accounts. No changes were saved.</p><p>Your reviewed selection is retained until its original expiry. Retry to check the current ownership and safety rules again.</p><form method="post" action="'+PATH+'/confirm"><input type="hidden" name="csrf" value="'+req.session.packageAllocationCsrf+'"><input type="hidden" name="key" value="'+key+'"><button type="submit" style="padding:.8rem 1.2rem;font:inherit">Retry verified transfer</button></form><p><a href="'+PATH+'">Return to allocation centre</a></p></body></html>');
+   }
+   handle(res,e,next);
+  }
  });
  return router;
 }
