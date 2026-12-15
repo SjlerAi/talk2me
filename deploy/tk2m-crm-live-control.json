@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr442-historical-consultant-evidence-20261214-01",
-  "release_branch": "release/tk2m-pr442-historical-consultant-evidence-20261214",
-  "release_sha": "6203d8de60b467e2681494ad1eaea8fe3c547df1",
+  "request_id": "tk2m-pr443-allocation-timeout-20261215-01",
+  "release_branch": "release/tk2m-pr443-allocation-timeout-20261215",
+  "release_sha": "09f3a1000290f9c0a834af707fe22d5d586569cc",
   "expected_previous_sha": "6203d8de60b467e2681494ad1eaea8fe3c547df1",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
