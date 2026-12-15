@@ -180,6 +180,8 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  assert.match(await valid.text(),/Confirm transfer of 1 lines/);assert.deepEqual(session.packageAllocationPending.ids,[12]);
  const whole=await post({mode:'whole',group:'11'});assert.equal(whole.status,200);
  assert.match(await whole.text(),/Confirm transfer of 4 lines/);assert.equal(session.packageAllocationPending.mode,'complete');
+ const cancelled=await fetch(url+'/cancel');assert.equal(cancelled.status,200);const resumed=await cancelled.text();
+ assert.match(resumed,/value="remaining" selected>Remaining to allocate/);assert.match(resumed,/value="premium" checked/);assert.equal(session.packageAllocationPending,undefined);
  const bookmark=await fetch(url+'/review',{redirect:'manual'});assert.equal(bookmark.status,303);assert.equal(bookmark.headers.get('location'),PATH);
  assert.equal(writes,0);
 });
