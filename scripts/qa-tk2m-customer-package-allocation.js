@@ -21,6 +21,16 @@ test('verified identity groups all accounts and packages, never joins matching s
  assert.doesNotMatch(JSON.stringify(r),new RegExp(personal));
  assert.equal(svc.list(d,{source:'all',q:different}).customerCount,1);
 });
+test('remaining queue excludes completed customers while package discovery stays independent of staff',()=>{
+ const d=fixture();d.assignments.find(a=>a.client_id===15).assigned_staff_id=4;d.accounts.find(a=>a.id===24).assigned_staff_id=4;
+ const remaining=svc.list(d,{scope:'remaining',source:'all'});
+ assert.equal(remaining.customerCount,1);assert.equal(remaining.remainingCustomers,1);assert.equal(remaining.remainingLines,3);assert.equal(remaining.lineCount,4);
+ assert.deepEqual(remaining.groups.map(g=>g.id),[11]);
+ assert.equal(remaining.packages.find(p=>p.label==='Basic').count,1);
+ const completed=svc.list(d,{scope:'allocated',source:'all'});assert.deepEqual(completed.groups.map(g=>g.id),[15]);
+ const independent=svc.list(d,{scope:'remaining',source:5,packages:'Basic'});assert.equal(independent.customerCount,1);
+ assert.equal(svc.list(d,{scope:'all',source:'all'}).customerCount,2);
+});
 test('complete customer selection includes every verified package, current consultant, outside linked line and fixed service',()=>{
  const d=fixture(),outside=row(99,25,'Outside fibre-linked mobile',{client_name:'Synthetic same verified person'});
  d.completeRows=[...d.rows,outside];d.externalLinks=[outside];d.accounts.push(account(25,5));d.assignments.push({id:199,client_id:99,account_number:outside.account_number,assigned_staff_id:5});
@@ -143,7 +153,7 @@ test('review handles an empty or wrong-kind selection on the allocation page, pr
  const url='http://127.0.0.1:'+server.address().port+PATH;
  const initial=await (await fetch(url)).text();
  assert.match(initial,/class="panel package-filter"/);
- assert.match(initial,/value="all" selected>All staff/);
+ assert.match(initial,/value="all" selected>All staff/);assert.match(initial,/value="remaining" selected>Remaining to allocate/);
  assert.match(initial,/Current staff member \(optional filter\)/);
  const filtered=await fetch(url+'/filter',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:session.packageAllocationCsrf,packages:'premium'})});
  assert.equal(filtered.status,200);
