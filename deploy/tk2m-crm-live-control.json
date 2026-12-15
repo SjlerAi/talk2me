@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr446-current-my-list-20261215-01",
-  "release_branch": "release/tk2m-pr446-current-my-list-20261215",
-  "release_sha": "5f95fced3bb8be7de6b3711cc1062ae3823bc96e",
+  "request_id": "tk2m-pr447-charcoal-priorities-20261215-01",
+  "release_branch": "release/tk2m-pr447-charcoal-priorities-20261215",
+  "release_sha": "61d7358cfda726883cbbd244f5f26312abc86faf",
   "expected_previous_sha": "5f95fced3bb8be7de6b3711cc1062ae3823bc96e",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
