@@ -4,6 +4,7 @@ const delegation=require('../middleware/tk2m-staff-delegation');
 const {reassignAccount,changeCanonicalOwnership}=require('../services/legacy-client-claim-decision');
 const cohortLineScope=require('../services/tk2m-cohort-line-scope');
 const ownership=require('../services/customer-ownership-evidence');
+const reconciliationPreview=require('../services/tk2m-ownership-reconciliation-preview');
 const db = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
 const { audit } = require('../services/audit');
@@ -79,14 +80,14 @@ function parseProposal(value) {
   return decodeProposal(value) || {};
 }
 
-async function loadAccountGroups({includeRevision=false}={}) {
-  const [clientRows] = await db.query(`SELECT c.id,c.account_id,c.account_number,c.client_name,c.cell_number,c.email,c.city_town,
+async function loadAccountGroups({includeRevision=false,database=db}={}) {
+  const [clientRows] = await database.query(`SELECT c.id,c.account_id,c.account_number,c.client_name,c.cell_number,c.email,c.city_town,
       c.lifecycle_status,c.line_status,c.next_upgrade_date,c.created_at,c.account_authority_status,c.main_contact_name
     FROM clients c
     WHERE c.is_active=1
     ORDER BY c.id`);
 
-  const [assignmentRows] = await db.query(`SELECT a.id,a.client_id,a.account_number,a.assigned_staff_id,a.updated_at,
+  const [assignmentRows] = await database.query(`SELECT a.id,a.client_id,a.account_number,a.assigned_staff_id,a.updated_at,
       c.account_id,c.account_number client_account_number,s.full_name assigned_staff_name
     FROM client_assignments a
     LEFT JOIN clients c ON c.id=a.client_id
@@ -94,12 +95,12 @@ async function loadAccountGroups({includeRevision=false}={}) {
     WHERE a.is_active=1
     ORDER BY a.client_id,a.id`);
 
-  const [accountRows]=await db.query(`SELECT a.id,a.account_number,a.account_number_normalised,a.account_status,a.assigned_staff_id,a.display_name,a.assignment_confirmed_at,s.full_name assigned_staff_name
+  const [accountRows]=await database.query(`SELECT a.id,a.account_number,a.account_number_normalised,a.account_status,a.assigned_staff_id,a.display_name,a.assignment_confirmed_at,s.full_name assigned_staff_name
     FROM customer_accounts a LEFT JOIN staff_users s ON s.id=a.assigned_staff_id ORDER BY a.id`);
-  const [fixedRows]=await db.query(`SELECT f.id,f.account_id,f.account_number,f.account_number_normalised,f.linked_mobile_account_number,f.linked_client_id,f.account_status,f.assigned_staff_id,f.customer_name,s.full_name assigned_staff_name
+  const [fixedRows]=await database.query(`SELECT f.id,f.account_id,f.account_number,f.account_number_normalised,f.linked_mobile_account_number,f.linked_client_id,f.account_status,f.assigned_staff_id,f.customer_name,s.full_name assigned_staff_name
     FROM fixed_accounts f LEFT JOIN staff_users s ON s.id=f.assigned_staff_id ORDER BY f.id`);
 
-  const [pendingRows] = await db.query(`SELECT r.id,r.request_type,r.record_id,r.client_id,r.account_number,r.requested_by,r.status,r.created_at,
+  const [pendingRows] = await database.query(`SELECT r.id,r.request_type,r.record_id,r.client_id,r.account_number,r.requested_by,r.status,r.created_at,
       c.account_id,c.account_number client_account_number,u.full_name pending_requested_by_name
     FROM data_change_requests r
     LEFT JOIN clients c ON c.id=r.client_id
@@ -136,7 +137,7 @@ async function loadAccountGroups({includeRevision=false}={}) {
   const mixedAccounts=new Set();
   const directByAccount=new Map();
   for(const row of assignmentRows){const a=ownership.id(row.account_id),s=ownership.id(row.assigned_staff_id);if(!a||!s)continue;if(!directByAccount.has(a))directByAccount.set(a,new Set());directByAccount.get(a).add(s);if(directByAccount.get(a).size>1)mixedAccounts.add(a);}
-  const [lineMarkers]=mixedAccounts.size?await db.query("SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? AND entity_id IN (?) ORDER BY id",[cohortLineScope.ACTION,[...mixedAccounts]]):[[]];
+  const [lineMarkers]=mixedAccounts.size?await database.query("SELECT id,staff_id,action_type,entity_id,after_json FROM audit_log WHERE entity_type='customer_accounts' AND action_type=? AND entity_id IN (?) ORDER BY id",[cohortLineScope.ACTION,[...mixedAccounts]]):[[]];
   const groups = [],coveredFixed=new Set();
   function makeGroup(key,rows,canonical=null){
     const main=rows.length?selectMainRecord(rows):{id:null,client_name:canonical?.display_name||'Fixed account',lifecycle_status:'fixed'};
@@ -238,6 +239,9 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     let view = allowed.includes(String(req.query.view || '')) ? String(req.query.view) : 'unassigned';
     if (!management && ['pending', 'all'].includes(view)) view = 'unassigned';
     if(view==='review'&&!canReviewOwnership)return res.sendStatus(403);
+    const proposalRequested=String(req.query.proposal||'')==='1';
+    const canPreviewOwnership=req.session.user.role==='owner'&&canResolve;
+    if(proposalRequested&&(!canPreviewOwnership||!reconciliationPreview.isOwnerPreview(req.session.user,view,true)))return res.sendStatus(403);
     if(view==='manage'&&!canAssign)return res.status(403).render('error',{title:'Access denied',message:'Account reassignment has not been granted.'});
     const q = clean(req.query.q, 200);
     let assignmentStaff=[];
@@ -249,7 +253,12 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     }
     let clients = [];
     let requests = [];
-    const groups = await loadAccountGroups({includeRevision:view==='manage'||view==='review'});
+    let ownershipProposal=null,groups;
+    if(proposalRequested){
+      res.set('Cache-Control','private, no-store');
+      const result=await reconciliationPreview.readPreview(db,loadAccountGroups);
+      groups=result.groups;ownershipProposal=result.proposal;
+    }else groups=await loadAccountGroups({includeRevision:view==='manage'||view==='review'});
 
     if (view === 'requests') {
       [requests] = await db.execute(`SELECT r.*,c.client_name,c.cell_number,c.email,c.city_town,
@@ -306,7 +315,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests,
       counts,
       isManagement: management,
-      canAssign,canResolve,canReviewOwnership,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
+      canAssign,canResolve,canReviewOwnership,canPreviewOwnership,ownershipProposal,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
       requested: req.query.requested,
       claimed: req.query.claimed,
       conflict: req.query.conflict,
