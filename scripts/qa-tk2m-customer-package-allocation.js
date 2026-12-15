@@ -25,6 +25,8 @@ test('permanent portfolio counts whole CRM, split clients once, every fixed serv
  const staffView=portfolio.build(data,{...f,staff:4,pkg:'fibre'});assert.equal(staffView.matchingCustomers,1);assert.equal(staffView.matchingServices,2);assert.equal(staffView.detail[0].services.length,2);
  const all=portfolio.build(data,{...f,staff:5});assert.equal(all.selectedStaff.customers,2);assert.equal(all.selectedStaff.fixed,1);assert.equal(all.selectedStaff.mobile,1);
  assert.doesNotMatch(JSON.stringify(v),new RegExp(personal));
+ const conflicting={...data,assignments:[...data.assignments,{id:999,client_id:999,account_number:'QA-22',assigned_staff_id:5}]};
+ const conflict=portfolio.build(conflicting,f);assert.equal(conflict.total.accountOnly,0);assert.equal(conflict.rows.find(r=>r.id==='review').mobile,1);
  data.assignments.push({...data.assignments[0],assigned_staff_id:5});
  const disputed=portfolio.build(data,f);assert.equal(disputed.rows.find(r=>r.id==='review').mobile,1);
  assert.throws(()=>portfolio.filters({period:'custom',from:'2026-02-31',to:'2026-12-15'},'2026-12-15'),/valid date/);
