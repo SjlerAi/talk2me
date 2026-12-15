@@ -34,6 +34,7 @@
       <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/clients" aria-label="<%= isLive ? 'Customers' : 'Client Administration' %>" title="<%= isLive ? 'Customers' : 'Client Administration' %>"><span class="t2m-admin-compact-icon" aria-hidden="true">🧾</span><span class="t2m-admin-compact-label"><%= isLive ? 'Customers' : 'Client Administration' %></span></a>
       <a class="t2m-admin-compact-link" href="<%= basePath %>/upgrade-centre" aria-label="Upgrade Centre" title="Upgrade Centre"><span class="t2m-admin-compact-icon" aria-hidden="true">📈</span><span class="t2m-admin-compact-label">Upgrades</span></a>
       <% if(['owner','manager'].includes(currentUser.role)){ %>
+      <% if(isLive){ %><a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/staff-client-portfolio<%= panelMode?'?panel=1':'' %>" aria-label="Staff Client Portfolio" title="Staff Client Portfolio"><span class="t2m-admin-compact-icon" aria-hidden="true">SC</span><span class="t2m-admin-compact-label">Staff Client Portfolio</span></a><% } %>
       <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/account-intelligence" aria-label="Account Intelligence" title="Account Intelligence"><span class="t2m-admin-compact-icon" aria-hidden="true">📄</span><span class="t2m-admin-compact-label">Account Intelligence</span></a>
       <% } %>
       <% if(['owner','manager','admin'].includes(currentUser.role)){ %>
