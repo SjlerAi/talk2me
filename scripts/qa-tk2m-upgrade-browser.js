@@ -479,7 +479,8 @@ async function run(){
      const bottom=Math.max(...links.map(a=>a.getBoundingClientRect().bottom));
      return {links:links.map(a=>({href:a.getAttribute('href'),height:a.getBoundingClientRect().height,name:a.getAttribute('aria-label')})),bottom,viewport:window.innerHeight,scrollWidth:document.documentElement.scrollWidth,width:window.innerWidth};
    });
-   assert.equal(layout.links.length,actor===owner?24:19,'Every existing authorised launcher plus the new Owner-only reminder control must be retained');
+   assert.equal(layout.links.length,actor===owner?25:20,'Every existing authorised launcher plus the permanent staff portfolio must be retained');
+    assert.equal(layout.links.filter(a=>a.href.split('?')[0].endsWith('/backoffice/staff-client-portfolio')).length,1,'Permanent staff portfolio entry must be unique for management');
    assert.equal(layout.links.filter(a=>a.href.endsWith('/backoffice/daily-reminders')).length,actor===owner?1:0,'Daily Reminders entry must be unique and Owner-only');
    assert.equal(new Set(layout.links.map(a=>a.href)).size,layout.links.length);
    assert.ok(layout.links.every(a=>a.height>=40&&a.height<=64&&a.name),'Compact readable targets');
@@ -512,7 +513,7 @@ async function run(){
      const links=[...root.querySelectorAll('a.t2m-admin-compact-link')];
      return {count:links.length,width:window.innerWidth,scroll:document.documentElement.scrollWidth,bottom:Math.max(...links.map(a=>a.getBoundingClientRect().bottom)),height:window.innerHeight,inside:links.every(a=>{const b=a.getBoundingClientRect();return b.left>=0&&b.right<=window.innerWidth+1&&b.height>=40;})};
    });
-   assert.equal(result.count,24);assert.ok(result.inside,JSON.stringify(result));
+   assert.equal(result.count,25);assert.ok(result.inside,JSON.stringify(result));
    assert.ok(result.scroll<=result.width+2,JSON.stringify(result));
    if(width===1150)assert.ok(result.bottom<=result.height+2,JSON.stringify(result));
    await shot(owner.p,'compact-administration-'+width);
