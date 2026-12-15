@@ -31,6 +31,18 @@ test('permanent portfolio counts whole CRM, split clients once, every fixed serv
  assert.equal(v.rows.find(x=>x.id===1).transferOut,1);assert.equal(v.rows.find(x=>x.id===5).transferIn,1);
  assert.equal(v.rows.reduce((n,r)=>n+r.total,0),8);assert.ok(v.rows.reduce((n,r)=>n+r.customers,0)>v.total.customers);
  const staffView=portfolio.build(data,{...f,staff:4,pkg:'fibre'});assert.equal(staffView.matchingCustomers,1);assert.equal(staffView.matchingServices,2);assert.equal(staffView.detail[0].services.length,2);
+ const multi=portfolio.filters({staff:'4',packages:['Fibre','Fixed LTE','fibre'],period:'d7'},'2026-12-15');
+ assert.deepEqual(multi.packages,['fibre','fixed lte']);
+ const first=portfolio.build(data,multi),second=portfolio.build(data,{...multi,staff:5});
+ assert.equal(first.scopeTotal.total,2);assert.equal(first.breakdown.find(p=>p.key==='fixed lte').total,0);
+ assert.equal(second.scopeTotal.total,1);assert.equal(second.breakdown.find(p=>p.key==='fibre').total,0);
+ assert.equal(second.total.total,8);assert.equal(first.total.total,8);
+ assert.deepEqual(second.filters.packages,multi.packages);assert.equal(second.filters.period,'d7');
+ assert.equal(second.detail.flatMap(g=>g.services).length,1);assert.ok(second.detail.flatMap(g=>g.services).every(x=>x.package==='Fixed LTE'));
+ assert.equal(portfolio.build(data,{...multi,staff:5,packages:['fibre']}).matchingServices,0);
+ assert.equal(complete.total.activeMobile+complete.total.inactiveMobile+complete.total.cancelledMobile+complete.total.prospects,complete.total.mobile);
+ assert.equal(complete.total.inactiveMobile,1);
+ assert.throws(()=>portfolio.filters({packages:Array(201).fill('x')},'2026-12-15'),/valid package filters/);
  const all=portfolio.build(data,{...f,staff:5});assert.equal(all.selectedStaff.customers,2);assert.equal(all.selectedStaff.fixed,1);assert.equal(all.selectedStaff.mobile,1);
  assert.doesNotMatch(JSON.stringify(v),new RegExp(personal));
  const conflicting={...data,assignments:[...data.assignments,{id:999,client_id:999,account_number:'QA-22',assigned_staff_id:5}]};
@@ -40,7 +52,7 @@ test('permanent portfolio counts whole CRM, split clients once, every fixed serv
  assert.throws(()=>portfolio.filters({period:'custom',from:'2026-02-31',to:'2026-12-15'},'2026-12-15'),/valid date/);
  assert.throws(()=>portfolio.build(data,{...f,staff:999}),/not found/);
  const html=ejs.render(fs.readFileSync(path.join(__dirname,'../views/tk2m-staff-client-portfolio.ejs'),'utf8'),{basePath:'',panelMode:false,report:v,today:'2026-12-15',url:()=>'/backoffice/staff-client-portfolio',portfolioPath:'/backoffice/staff-client-portfolio'});
- assert.match(html,/Staff Client Portfolio/);assert.match(html,/Recorded new gains/);assert.match(html,/Company total \(unique\)/);
+ assert.match(html,/Staff Client Portfolio/);assert.match(html,/Recorded new gains/);assert.match(html,/Company total \(unique\)/);assert.match(html,/FILTER — Packages/);assert.doesNotMatch(html,/status unverified/i);assert.match(html,/Active mobile/);
  const menu=fs.readFileSync(path.join(__dirname,'../views/backoffice-home.ejs'),'utf8');
  const admin=ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:owner});assert.match(admin,/\/backoffice\/staff-client-portfolio\?panel=1/);
  assert.doesNotMatch(ejs.render(menu,{basePath:'',assetVersion:'qa',appVersion:'qa',isLive:true,panelMode:true,currentUser:{role:'staff'}}),/staff-client-portfolio/);
