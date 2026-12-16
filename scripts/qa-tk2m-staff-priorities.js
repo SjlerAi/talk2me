@@ -22,12 +22,32 @@ async function migrate(db){
  const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async t=>{const [rows]=await db.query('SELECT * FROM '+t+' ORDER BY 1');return [t,JSON.stringify(rows)];})));
  const before=await snapshot();
  const sql=read('migrations/042_staff_daily_priorities.sql');
+ await db.query(read('migrations/041_staff_delegations.sql').replaceAll('BIGINT UNSIGNED','BIGINT'));
+ await db.query(read('migrations/044_owner_priorities.sql'));
+ await db.query('CREATE TABLE IF NOT EXISTS audit_log(staff_id INT,action_type TEXT,entity_type TEXT,entity_id INT,description TEXT,before_json TEXT,after_json TEXT)');
  await db.query(sql);assert.deepEqual(await snapshot(),before);
  const [[p]]=await db.query('SELECT COUNT(*) n FROM tk2m_staff_priorities'),[[a]]=await db.query('SELECT COUNT(*) n FROM tk2m_priority_audit');
  assert.equal(Number(p.n),0);assert.equal(Number(a.n),0);
  console.log('TK2M_PRIORITY_ADDITIVE_MIGRATION_EXISTING_ROWS_PRESERVED_PASS');
 }
 async function exercise(db,browser){
+ const batch={requestId:require('crypto').randomUUID(),instruction:'Review stock',recipients:[10,20,10],due:'2099-12-31'};
+ await assert.rejects(svc.assign(db,manager,batch),{status:403});
+ await assert.rejects(svc.assign(db,owner,{...batch,recipients:[10,31]}),{status:400});
+ await svc.assign(db,owner,batch);
+ assert.ok((await svc.assign(db,owner,batch)).replayed);
+ const assigned=(await svc.assigned(db,staff)).items;
+ assert.equal(assigned.length,1);
+ const assignedId=assigned[0].id;
+ await assert.rejects(svc.advance(db,other,{id:assignedId,step:'read_at'}),{status:409});
+ await assert.rejects(svc.advance(db,staff,{id:assignedId,step:'completed_at'}),{status:409});
+ for(const step of ['read_at','acknowledged_at','started_at','completed_at'])await svc.advance(db,staff,{id:assignedId,step});
+ assert.equal((await svc.assigned(db,owner,{tracking:'1',history:'1'})).items.length,1);
+ await db.query("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'work.assign_priorities','manager','2020-01-01',1)");
+ await svc.assign(db,manager,{...batch,recipients:[10]});
+ assert.equal((await svc.assigned(db,manager,{tracking:'1'})).items.length,1);
+ await db.query("UPDATE tk2m_staff_delegations SET invalidated_at=NOW() WHERE staff_id=2");
+ await assert.rejects(svc.assign(db,manager,batch),{status:403});
  const mine=await svc.getMine(db,staff,afternoon);
  assert.ok(mine.candidates.some(x=>x.kind==='task'&&x.id===1));assert.ok(mine.candidates.some(x=>x.kind==='upgrade'&&x.id===100));
  assert.ok(!mine.candidates.some(x=>x.kind==='task'&&x.id===20));
@@ -136,6 +156,7 @@ async function exercise(db,browser){
   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
   if(url.pathname==='/qa-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script></body></html>'});
   try{
+   if(url.pathname==='/api/tk2m/priorities/assigned')return route.fulfill({json:await svc.assigned(db,other)});
    if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,afternoon,{includeActions:true,includePriorities:true})});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,afternoon),csrf:'synthetic-csrf'}});
    const body=route.request().postDataJSON();
@@ -147,6 +168,7 @@ async function exercise(db,browser){
  try{
   await page.goto('https://crm.tk2m.co.za/qa-priority-brief');await page.bringToFront();
   const dialog=page.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.locator('[data-tk2m-brief-priorities]').getByText('Review stock',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Set My Priorities for Tomorrow'}).waitFor();
   await dialog.getByRole('combobox',{name:'Priority 1 source'}).selectOption('task:20');
   await dialog.getByRole('combobox',{name:'Priority 2 source'}).selectOption('manual');
@@ -184,6 +206,7 @@ async function exercise(db,browser){
   if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
+   if(url.pathname==='/api/tk2m/priorities/assigned')return route.fulfill({json:await svc.assigned(db,other)});
    if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,currentBriefTime,{includeActions:true,includePriorities:true,currentList:url.searchParams.get('view')==='current'})});
    if(url.pathname==='/api/tk2m/priorities')return route.fulfill({json:{...await svc.getMine(db,other,firstMorning),csrf:'synthetic-csrf'}});
    const body=route.request().postDataJSON();
@@ -195,6 +218,7 @@ async function exercise(db,browser){
  try{
   await morningPage.goto('https://crm.tk2m.co.za/qa-morning-priority-brief');await morningPage.bringToFront();
   const dialog=morningPage.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.locator('[data-tk2m-brief-priorities]').getByText('Review stock',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).waitFor();
   assert.equal(await dialog.locator('[data-tk2m-brief-priorities]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
   assert.equal(await dialog.locator('[data-tk2m-brief-list]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);

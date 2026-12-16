@@ -45,4 +45,7 @@ router.get('/backoffice/daily-reminders',requireAuth,async(req,res,next)=>{
   return res.render('tk2m-owner-reminders',{title:'Daily Reminder Control Centre',reminderCsrf:token(req)});
  }catch(error){if(error.status===403)return res.sendStatus(403);return next(error);}
 });
+router.get('/api/tk2m/priorities/assigned',requireAuth,handle(req=>priority.assigned(db,req.session.user,req.query)));
+router.post('/api/tk2m/priorities/assigned',requireAuth,handle(req=>priority.assign(db,req.session.user,req.body),{write:true}));
+router.post('/api/tk2m/priorities/assigned/status',requireAuth,handle(req=>priority.advance(db,req.session.user,req.body),{write:true}));
 module.exports=router;

@@ -294,3 +294,62 @@ async function ownerAuditReport(db,user,filter,people){
  return {rows,events:filter.staffId?events:[],priorities:filter.staffId?priorities.filter(p=>p.plannedFor>=first&&p.plannedFor<=shift(last,1)):[]};
 }
 module.exports={saMinutes,priorityRows,summarise,loadPriorityBriefs,getMine,submitPlan,resolvePriority,retireReference,observe,ownerHistory,ownerAuditReport};
+
+const delegation=require('./tk2m-staff-delegations');
+const capability='work.assign_priorities';
+const steps=['read_at','acknowledged_at','started_at','completed_at'];
+const targets=staffSql+" AND role<>'owner'";
+async function assigned(db,user,query={}){
+ const actor=await activeActor(db,user,{operational:true});
+ const today=dayAt();
+ const canAssign=actor.role==='owner'||await delegation.allowed(db,actor,capability,{log:false});
+ const tracking=query.tracking==='1';
+ if(tracking&&!canAssign)throw fail(403,'Assignment access required.');
+ const filter=tracking?(actor.role==='owner'?'1=1':'p.sender_id=?'):'p.staff_id=?';
+ const params=filter==='1=1'?[]:[actor.id];
+ const history=query.history==='1';
+ const cursor=int(query.before);
+ const [items]=await db.execute(
+  "SELECT p.id,p.instruction,DATE_FORMAT(p.due_on,'%Y-%m-%d') due,s.full_name sender,t.full_name recipient,p.read_at,p.acknowledged_at,p.started_at,p.completed_at "+
+  "FROM tk2m_owner_priorities p LEFT JOIN staff_users s ON s.id=p.sender_id LEFT JOIN staff_users t ON t.id=p.staff_id WHERE "+filter+
+  (history?" AND p.completed_at IS NOT NULL "+(cursor?"AND p.id<? ":"")+"ORDER BY p.id DESC LIMIT 51":" AND p.completed_at IS NULL ORDER BY p.due_on,p.id"),
+  history&&cursor?[...params,cursor]:params);
+ const more=history&&items.length>50;
+ if(more)items.pop();
+ const staff=canAssign&&!tracking&&!history?(await db.execute('SELECT id,full_name FROM staff_users WHERE '+targets+' AND id<>? ORDER BY full_name,id',[actor.id]))[0]:[];
+ return {ok:true,canAssign,today,staff,items,more};
+}
+async function assign(db,user,body={}){
+ const {requestId,due,recipients}=body;
+ const instruction=typeof body.instruction==='string'?body.instruction.trim():'';
+ if(!Array.isArray(recipients)||!recipients.length||recipients.length>100||recipients.some(n=>!Number.isSafeInteger(n)||n<1||n===Number(user.id))||
+    typeof requestId!=='string'||!uuid.test(requestId)||!instruction||instruction.length>500||
+    typeof due!=='string'||!/^\d{4}-\d\d-\d\d$/.test(due)||!Number.isFinite(Date.parse(due))||new Date(due).toISOString().slice(0,10)!==due||due<dayAt())
+   throw fail(400,'Select staff, enter an instruction and choose today or a later date.');
+ const ids=[...new Set(recipients)].sort((a,b)=>a-b);
+ return tx(db,async c=>{
+  const actor=await activeActor(c,user,{lock:true,operational:true});
+  if(actor.role!=='owner'&&!await delegation.allowedInTransaction(c,actor,capability))throw fail(403,'Assignment access required.');
+  const [prior]=await c.execute("SELECT staff_id,instruction,DATE_FORMAT(due_on,'%Y-%m-%d') due FROM tk2m_owner_priorities WHERE sender_id=? AND request_id=? ORDER BY staff_id",[actor.id,requestId]);
+  if(prior.length){
+   if(prior.length===ids.length&&prior.every((row,i)=>Number(row.staff_id)===ids[i]&&row.instruction===instruction&&row.due===due))return {ok:true,replayed:true};
+   throw fail(409,'Request already used. Refresh before assigning.');
+  }
+  const [valid]=await c.execute('SELECT id FROM staff_users WHERE '+targets+' AND id IN ('+ids.map(()=>'?').join(',')+') ORDER BY id FOR UPDATE',ids);
+  if(valid.length!==ids.length)throw fail(400,'Staff list changed. Refresh before assigning.');
+  for(const id of ids)await c.execute('INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on) VALUES(?,?,?,?,?)',[actor.id,requestId,id,instruction,due]);
+  return {ok:true};
+ });
+}
+async function advance(db,user,{id,step}={}){
+ const index=steps.indexOf(step);
+ if(!int(id)||index<0)throw fail(400,'Invalid action.');
+ return tx(db,async c=>{
+  const actor=await activeActor(c,user,{lock:true,operational:true});
+  const [result]=await c.execute('UPDATE tk2m_owner_priorities SET '+step+'=CURRENT_TIMESTAMP(6) WHERE id=? AND staff_id=? AND '+step+' IS NULL'+
+   (index?' AND '+steps[index-1]+' IS NOT NULL':''),[id,actor.id]);
+  if(!result.affectedRows)throw fail(409,'Priority unavailable or changed. Refresh your list.');
+  return {ok:true};
+ });
+}
+Object.assign(module.exports,{assigned,assign,advance});

@@ -25,7 +25,7 @@ jobs:
         run: node scripts/validate-tk2m-ownership-preview.js
       - name: Validate exact additive staff-priority migration and UI source
         run: |
-          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 e9994b4c2dc1f7c91127a49c93bdef59225ec8f9385d8b9160622fb44258ecf3 --migration-file 043_merge_proposal_storage.sql --migration-sha256 91a706a793fb2242d58da8c33d0b4fa065913012101ea002826a764e6a478efb
+          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 bbe661ec08d2a38c72e70ffcbe8fef1d1cce8dc826ee8e14f289b2a2fdf0ee98 --migration-file 044_owner_priorities.sql --migration-sha256 fd2f0767a8e4f2fa6fa7debeb9c4f1c51311be99f50e591145212118eb2e856c
           node --check scripts/qa-tk2m-merge-planner-mariadb.js
           node --check src/services/tk2m-early-priority-review.js
           node --check scripts/qa-tk2m-early-priority-review.js
