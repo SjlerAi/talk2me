@@ -113,6 +113,50 @@ function validateOutcome(input,today){
  const tomorrow=new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
  return {outcome,note,revision,follow:outcome==='declined'?null:follow||tomorrow,actual:null,term:null};
 }
+// The indexed audit entry links an exact item to its CRM conversation.
+// Neither free text nor notification retention controls the call hold.
+const reviewJoin=` LEFT JOIN staff_tasks review_task ON review_task.id=(
+ SELECT CAST(JSON_VALUE(al.after_json,'$.task_id') AS UNSIGNED)
+ FROM audit_log al WHERE al.entity_type='upgrade_item' AND al.entity_id=i.id
+ AND al.action_type='upgrade_owner_request' ORDER BY al.id DESC LIMIT 1
+) `;
+const pendingReview="review_task.status IN ('unread','seen','in_progress')";
+const reviewFields="review_task.id review_task_id,review_task.status review_status,IF("+pendingReview+",1,0) awaiting_owner,";
+const requests=new Map([
+ ['request_transfer','Transfer line to another customer'],
+ ['request_cancel','Verify line cancellation'],
+ ['request_delete','Review deletion request']
+]);
+function validateRequest(input){
+ const revision=id(input.revision);
+ const note=typeof input.note==='string'?input.note.trim():'';
+ const destination=typeof input.destination==='string'?input.destination.trim():'';
+ if(!revision||!note||input.note.length>2000)throw fail(400,'Enter a reason and refresh if the form has expired.');
+ if(input.outcome==='request_transfer'&&(!destination||destination.length>160))throw fail(400,'Identify the proposed destination customer.');
+ if(input.follow_up_date||input.actual_upgrade_date||input.term_months)throw fail(400,'Record requests cannot include a call or contract change.');
+ return {revision,note,outcome:input.outcome,destination:input.outcome==='request_transfer'?destination:null};
+}
+async function requestOwnerReview(conn,actorId,item,data){
+ const [owners]=await conn.execute("SELECT id FROM staff_users WHERE role='owner' AND is_active=1 AND deleted_at IS NULL ORDER BY id LIMIT 2 FOR UPDATE");
+ if(owners.length!==1)throw fail(409,'A single active CRM owner could not be identified. No request was sent.');
+ const owner=id(owners[0].id),line=id(item.id),client=id(item.client_id),list=id(item.worklist_id);
+ const title=requests.get(data.outcome)+' • Worklist #'+list+' / item #'+line;
+ const message=[
+  'Customer line #'+client+'. Review the linked customer record before acting.',
+  data.destination?'Proposed customer: '+data.destination:null,
+  'Reason: '+data.note,
+  'Reply with your decision. Completing this task releases the call hold. It does not change or delete a customer. Only the owner may consider deletion under CRM protections.'
+ ].filter(Boolean).join('\n');
+ const [task]=await conn.execute("INSERT INTO staff_tasks (type,title,message,priority,status,assigned_to,created_by,related_client_id,due_at,email_status) VALUES ('task',?,?,'high','unread',?,?,?,NULL,'not_configured')",[title,message,owner,actorId,client]);
+ const taskId=id(task.insertId);
+ if(!taskId)throw Error('Missing review task identity');
+ await conn.execute("INSERT INTO staff_task_workflow (task_id,workflow_state) VALUES (?,'active')",[taskId]);
+ await conn.execute("INSERT INTO staff_task_notifications (task_id,recipient_staff_id,actor_staff_id,event_type,notification_text,action_required) VALUES (?,?,?,'upgrade_owner_request',?,0)",[taskId,owner,actorId,title]);
+ const [changed]=await conn.execute("UPDATE tk2m_upgrade_worklist_items SET revision=revision+1 WHERE id=? AND revision=?",[line,data.revision]);
+ if(changed.affectedRows!==1)throw fail(409,'Refresh this worklist before sending.');
+ await audit(conn,actorId,'upgrade_owner_request','upgrade_item',line,title,null,{worklist_id:list,client_id:client,request:data.outcome,task_id:taskId,owner_id:owner,revision:data.revision+1});
+ return {requestTaskId:taskId};
+}
 async function recordOutcome(db,{actor,worklistId,itemId,input}){
  const actorId=id(actor?.id),listId=id(worklistId),lineId=id(itemId);
  if(!actorId||!listId||!lineId)throw fail(404,'Worklist item not found.');
@@ -126,11 +170,14 @@ async function recordOutcome(db,{actor,worklistId,itemId,input}){
   await lockClients(conn,[id(identity.client_id)]);
   const [[item]]=await conn.execute("SELECT *,DATE_FORMAT(opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(original_next_date,'%Y-%m-%d') old_next FROM tk2m_upgrade_worklist_items WHERE id=? AND worklist_id=? FOR UPDATE",[lineId,listId]);
   if(!item)throw fail(404,'Worklist item not found.');
-  const today=await clock(conn),data=validateOutcome(input,today);
+  const today=await clock(conn),data=requests.has(input.outcome)?validateRequest(input):validateOutcome(input,today);
   if(closed(item.status)||Number(item.revision)!==data.revision)throw fail(409,'This item has already been changed. Refresh the worklist.');
   const live=(await currentRows(conn,[id(item.client_id)])).get(id(item.client_id));
   if(!live||!Number(live.is_active)||id(live.current_staff_id)!==actorId||await lockAssignment(conn,live)!==actorId)throw fail(403,'This line is no longer assigned to you. Ask management to review it.');
   if(!eq(live.actionable_date,item.due)||!eq(live.raw_previous,item.old_previous)||!eq(live.raw_next,item.old_next))throw fail(409,'Contract evidence changed after allocation. Management must review this item.');
+  const [[review]]=await conn.execute("SELECT "+reviewFields+"i.id FROM tk2m_upgrade_worklist_items i"+reviewJoin+"WHERE i.id=?",[lineId]);
+  if(Number(review.awaiting_owner))throw fail(409,'This line is already waiting for owner review. Open the existing request.');
+  if(requests.has(data.outcome))return requestOwnerReview(conn,actorId,item,data);
   let next=null;
   if(data.outcome==='upgraded'){
    if(live.raw_previous&&data.actual<=live.raw_previous)throw fail(400,'The actual upgrade date must be later than the recorded previous upgrade date.');
@@ -159,6 +206,13 @@ async function recordOutcome(db,{actor,worklistId,itemId,input}){
   }
   return {status:data.outcome,next,outstanding:Number(remaining.n),done};
  });
+}
+async function ownerReviewTask(db,task){
+ if(!id(task?.related_client_id))return false;
+ const [[row]]=await db.execute(`SELECT 1 found FROM audit_log al
+ WHERE al.entity_type='upgrade_item' AND al.action_type='upgrade_owner_request'
+ AND CAST(JSON_VALUE(al.after_json,'$.task_id') AS UNSIGNED)=? LIMIT 1`,[id(task.id)]);
+ return !!row;
 }
 async function taskWorklistId(db,task){
  if(!task||!String(task.title||'').startsWith(PREFIX))return null;
@@ -191,14 +245,14 @@ async function markOpened(db,user,list){
 async function readWorklist(db,user,worklistId,{allowDelegated=false}={}){
  const teamRead=await teamVisibility(db,user,allowDelegated);
  const list=await listHeader(db,user,worklistId,teamRead);
- const [items]=await db.execute("SELECT i.*,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.actual_upgrade_date,'%Y-%m-%d') actual_day,DATE_FORMAT(i.new_next_date,'%Y-%m-%d') next_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.worklist_id=? ORDER BY i.account_name,i.account_key,i.opportunity_date,i.id",[id(list.id)]);
+ const [items]=await db.execute("SELECT i.*,"+reviewFields+"DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.actual_upgrade_date,'%Y-%m-%d') actual_day,DATE_FORMAT(i.new_next_date,'%Y-%m-%d') next_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+reviewJoin+"WHERE i.worklist_id=? ORDER BY i.account_name,i.account_key,i.opportunity_date,i.id",[id(list.id)]);
  if(new Set(items.map(r=>id(r.id))).size!==items.length)throw fail(409,'Conflicting upgrade rows require review.');
  const groups=new Map();
  const rows=items.map(r=>{
   const assigned=Number(r.is_active)&&id(r.current_staff_id)===id(list.recipient_staff_id);
   const review=!closed(r.status)&&(!assigned||!eq(r.actionable_date,r.due)||!eq(r.raw_previous,r.old_previous)||!eq(r.raw_next,r.old_next));
   if(!teamRead&&!assigned)return {id:r.id,status:r.status,review:true,restricted:true,account_key:'restricted',account_name:'Assignment changed — management review'};
-  return {...r,review,canEdit:id(user.id)===id(list.recipient_staff_id)&&!closed(r.status)&&!review};
+  return {...r,review,canEdit:!Number(r.awaiting_owner)&&id(user.id)===id(list.recipient_staff_id)&&!closed(r.status)&&!review};
  });
  for(const r of rows){if(!groups.has(r.account_key))groups.set(r.account_key,{name:r.account_name,account:r.account_reference,contact:r.contact_name,phone:r.contact_phone,email:r.contact_email,evidence:r.contact_evidence,items:[]});groups.get(r.account_key).items.push(r);}
  return {list:{...list,period_label:recordedPeriodLabel(list.window_filter)},groups:[...groups.values()],counts:counts(rows),teamRead};
@@ -252,11 +306,12 @@ async function dailyActivity(db,user,{day,page,allowDelegated=false}={}){
 // the sole source of outcome history; no copies of worklist rows are created.
 const openStatus="i.status NOT IN ('upgraded','declined')";
 const readyStatus="(i.status='pending' OR (i.status IN ('contacted','no_answer','follow_up') AND (i.follow_up_date IS NULL OR i.follow_up_date<=CURRENT_DATE())))";
-const queueConditions={ready:readyStatus,new:"i.status='pending'",retry:"i.status IN ('contacted','no_answer')",follow_up:"i.status='follow_up'",all:openStatus};
+const callable=condition=>"("+condition+") AND NOT COALESCE("+pendingReview+",0)";
+const queueConditions={ready:callable(readyStatus),new:callable("i.status='pending'"),retry:callable("i.status IN ('contacted','no_answer')"),follow_up:callable("i.status='follow_up'"),requests:pendingReview,all:openStatus};
 async function myUpgradeSummary(db,user){
  const actor=id(user?.id);if(!actor)throw fail(403,'Sign in to My Upgrades.');
- const [[row]]=await db.execute("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,COUNT(i.id) total,COUNT(DISTINCT CASE WHEN "+openStatus+" THEN i.client_id END) outstanding,SUM("+readyStatus+") ready,SUM(i.status='pending') new_count,SUM(i.status IN ('contacted','no_answer')) retry,SUM(i.status='follow_up') follow_up,SUM(i.status='upgraded') upgraded,SUM(i.status='declined') declined FROM tk2m_upgrade_worklists w LEFT JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id WHERE w.recipient_staff_id=?",[actor]);
- const summary={today:row.today};for(const key of ['total','outstanding','ready','new_count','retry','follow_up','upgraded','declined'])summary[key]=Number(row[key]||0);
+ const [[row]]=await db.execute("SELECT DATE_FORMAT(CURRENT_DATE(),'%Y-%m-%d') today,COUNT(i.id) total,COUNT(DISTINCT CASE WHEN "+openStatus+" THEN i.client_id END) outstanding,SUM("+queueConditions.ready+") ready,SUM("+queueConditions.new+") new_count,SUM("+queueConditions.retry+") retry,SUM("+queueConditions.follow_up+") follow_up,SUM("+openStatus+" AND "+pendingReview+") requests,SUM(i.status='upgraded') upgraded,SUM(i.status='declined') declined FROM tk2m_upgrade_worklists w LEFT JOIN tk2m_upgrade_worklist_items i ON i.worklist_id=w.id"+reviewJoin+"WHERE w.recipient_staff_id=?",[actor]);
+ const summary={today:row.today};for(const key of ['total','outstanding','ready','new_count','retry','follow_up','requests','upgraded','declined'])summary[key]=Number(row[key]||0);
  return summary;
 }
 async function personalQueue(db,user,{queue='ready',item,after,worklist}={}){
@@ -265,7 +320,7 @@ async function personalQueue(db,user,{queue='ready',item,after,worklist}={}){
  if(!staff||!Number(staff.is_active))throw fail(403,'Your staff account is not active.');
  if(!Object.prototype.hasOwnProperty.call(queueConditions,queue))throw fail(400,'Unknown upgrade queue.');
  const summary=await myUpgradeSummary(db,user);
- const base="SELECT i.id,i.worklist_id,i.client_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id WHERE w.recipient_staff_id=? AND "+openStatus;
+ const base="SELECT i.id,i.worklist_id,i.client_id FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id"+reviewJoin+"WHERE w.recipient_staff_id=? AND "+openStatus;
  let chosen;
  if(item!=null&&item!==''){
   if(!id(item))throw fail(404,'Upgrade line not found.');
@@ -282,7 +337,7 @@ async function personalQueue(db,user,{queue='ready',item,after,worklist}={}){
  if(!chosen)return {summary,queue,item:null};
  const list=await listHeader(db,user,id(chosen.worklist_id));
  if(id(list.recipient_staff_id)!==actor)throw fail(403,'This worklist is not assigned to you.');
- const [rows]=await db.execute("SELECT i.id,i.worklist_id,i.client_id,i.status,i.revision,i.last_note,i.contact_name,i.contact_phone,i.contact_evidence,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.id=? AND i.worklist_id=?",[id(chosen.id),id(list.id)]);
+ const [rows]=await db.execute("SELECT "+reviewFields+"i.id,i.worklist_id,i.client_id,i.status,i.revision,i.last_note,i.contact_name,i.contact_phone,i.contact_evidence,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,"+currentFields+" FROM tk2m_upgrade_worklist_items i LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+reviewJoin+"WHERE i.id=? AND i.worklist_id=?",[id(chosen.id),id(list.id)]);
  if(rows.length!==1)throw fail(409,'Conflicting upgrade records require management review.');
  const r=rows[0];if(closed(r.status))throw fail(409,'This line has already been resolved. Refresh My Upgrades.');
  const assigned=Number(r.is_active)&&id(r.current_staff_id)===actor;
@@ -290,7 +345,7 @@ async function personalQueue(db,user,{queue='ready',item,after,worklist}={}){
  await markOpened(db,user,list);
  const safe={id:id(r.id),worklist_id:id(r.worklist_id),status:r.status,review:!!review,restricted:!assigned};
  if(review)return {summary,queue,item:safe};
- return {summary,queue,item:{...safe,revision:Number(r.revision),client_id:id(r.client_id),client_name:r.client_name,cell_number:r.cell_number,account_number:r.account_number,package_name:r.package_name,handset:r.handset,contact_name:r.contact_name,contact_phone:r.contact_phone,contact_evidence:r.contact_evidence,due:r.due,raw_next:r.raw_next,follow_day:r.follow_day,last_note:r.last_note}};
+ return {summary,queue,item:{...safe,reviewTaskId:id(r.review_task_id),reviewStatus:r.review_status,awaitingOwner:!!Number(r.awaiting_owner),canEditLine:['owner','manager'].includes(user.role),revision:Number(r.revision),client_id:id(r.client_id),client_name:r.client_name,cell_number:r.cell_number,account_number:r.account_number,package_name:r.package_name,handset:r.handset,contact_name:r.contact_name,contact_phone:r.contact_phone,contact_evidence:r.contact_evidence,due:r.due,raw_next:r.raw_next,follow_day:r.follow_day,last_note:r.last_note}};
 }
 // Project the existing follow-up dates onto the daily calendar. No second
 // follow-up row or task is created; changing the outcome/date changes this
@@ -300,7 +355,7 @@ async function upgradeFollowUpEvents(db,user,{start,end,team=false,basePath=''})
  const showTeam=team&&manager(user);
  const [tables]=await db.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_upgrade_worklists','tk2m_upgrade_worklist_items')");
  if(tables.length!==2)return [];
- const [rows]=await db.execute("SELECT i.id,i.worklist_id,i.status,i.last_note,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id,assigned.full_name assigned_name,"+currentFields+" FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+" WHERE i.status IN ('contacted','no_answer','follow_up') AND i.follow_up_date BETWEEN ? AND ?"+(showTeam?'':' AND w.recipient_staff_id=?'),showTeam?[start,end]:[start,end,actor]);
+ const [rows]=await db.execute("SELECT i.id,i.worklist_id,i.status,i.last_note,DATE_FORMAT(i.follow_up_date,'%Y-%m-%d') follow_day,DATE_FORMAT(i.opportunity_date,'%Y-%m-%d') due,DATE_FORMAT(i.original_previous_date,'%Y-%m-%d') old_previous,DATE_FORMAT(i.original_next_date,'%Y-%m-%d') old_next,w.recipient_staff_id,assigned.full_name assigned_name,"+currentFields+" FROM tk2m_upgrade_worklist_items i JOIN tk2m_upgrade_worklists w ON w.id=i.worklist_id JOIN clients c ON c.id=i.client_id LEFT JOIN crm_v_master_actionable_upgrades v ON v.id=c.id "+assignmentJoin+reviewJoin+"WHERE NOT COALESCE("+pendingReview+",0) AND i.status IN ('contacted','no_answer','follow_up') AND i.follow_up_date BETWEEN ? AND ?"+(showTeam?'':' AND w.recipient_staff_id=?'),showTeam?[start,end]:[start,end,actor]);
  const multiplicity=new Map(),seen=new Set(),events=[];
  for(const r of rows)multiplicity.set(id(r.id),(multiplicity.get(id(r.id))||0)+1);
  for(const r of rows){
@@ -309,4 +364,4 @@ async function upgradeFollowUpEvents(db,user,{start,end,team=false,basePath=''})
  }
  return events;
 }
-module.exports={PREFIX,manager,teamVisibility,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity,closed,myUpgradeSummary,personalQueue,upgradeFollowUpEvents};
+module.exports={PREFIX,ownerReviewTask,manager,teamVisibility,id,fail,flatten,validateOutcome,createAllocation,recordOutcome,taskWorklistId,markOpened,readWorklist,dashboard,dailyActivity,closed,myUpgradeSummary,personalQueue,upgradeFollowUpEvents};

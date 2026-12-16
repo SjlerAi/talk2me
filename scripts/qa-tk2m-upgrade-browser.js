@@ -788,6 +788,38 @@ async function run(){
   // Mobile while there is a real customer response form to use.
   await staff.p.setViewportSize({width:390,height:844});await shot(staff.p,'06-staff-mobile-active-queue');
   assert.equal(await root.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+  {
+   const edit=root.getByRole('link',{name:/Request an update/});
+   assert.equal(await edit.getAttribute('href'),'/customers/103/propose-change');
+   const form=root.locator('[data-upgrade-form]');
+   await form.locator('[name=outcome]').selectOption('request_transfer');
+   assert.equal(await form.locator('[name=destination]').isVisible(),true);
+   await form.locator('[name=outcome]').selectOption('request_delete');
+   assert.equal(await form.locator('[name=destination]').isVisible(),false);
+   assert.equal(await form.locator('[name=follow_up_date]').isVisible(),false);
+   await form.locator('[name=note]').fill('Synthetic cancellation evidence');
+   await shot(staff.p,'06b-mobile-owner-request');
+   assert.equal(await root.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+   await form.locator('[data-upgrade-save]').click();
+   await has(staff.p,'sent to the owner.');
+   await root.locator('[data-upgrade-queue="requests"]').click();
+   await has(staff.p,'Waiting for review. Calls paused.');
+   assert.equal(await root.locator('[data-upgrade-form]').count(),0);
+   const [[review]]=await db.query("SELECT id FROM staff_tasks WHERE assigned_to=1 AND related_client_id=103 AND status='unread'");
+   const url='/tasks/'+Number(review.id);
+   const decision={status:'completed',completion_note:'Synthetic decision to keep this record',panel:'1'};
+   assert.equal((await manager.p.request.post(base+url+'/status',{form:decision})).status(),403);
+   await goto(owner.p,url+'?panel=1');
+   await has(owner.p,'Synthetic cancellation evidence');
+   assert.equal(await owner.p.locator('a[href="/customers/103/360"]').count()>=1,true);
+   await shot(owner.p,'06c-owner-linked-review');
+   const completed=await owner.p.request.post(base+url+'/status?panel=1',{form:decision,maxRedirects:0});
+   assert.ok([302,303].includes(completed.status()));
+   await root.locator('[data-upgrade-queue="ready"]').click();
+   await has(staff.p,'Check the decision before calling.');
+   assert.deepEqual(await contract(103),{old:d.old,next:d.due,term:24});
+   console.log('TK2M_UPGRADE_OWNER_REQUEST_BROWSER_PASS');
+  }
   await staff.p.setViewportSize({width:1280,height:900});
   await save('declined',null);await waitCount(2);
   assert.deepEqual(await contract(103),{old:d.old,next:d.due,term:24});

@@ -1,6 +1,6 @@
 const express = require('express');
 const db = require('../config/db');
-const {taskWorklistId}=require('../services/tk2m-upgrade-worklists');
+const {taskWorklistId,ownerReviewTask}=require('../services/tk2m-upgrade-worklists');
 const { requireAuth } = require('../middleware/auth');
 const delegation=require('../middleware/tk2m-staff-delegation');
 const crypto=require('node:crypto');
@@ -244,7 +244,9 @@ router.post('/tasks/:id/status',requireAuth,async(req,res,next)=>{
   const taskId=idOf(req.params.id);if(!taskId)return next();
   try{
     await ensureSchema();const task=await getTask(taskId);if(!task)return res.sendStatus(404);const userId=Number(req.session.user.id),isManager=management(req.session.user);
-    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);const upgradeList=await taskWorklistId(db,task);if(upgradeList)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeList+(panel(req)?'&panel=1':''));const status=String(req.body.status||'');
+    if(!isManager&&!same(task.assigned_to,userId))return res.sendStatus(403);
+    if((req.session.user.role!=='owner'||!same(task.assigned_to,userId))&&await ownerReviewTask(db,task))return res.sendStatus(403);
+    const upgradeList=await taskWorklistId(db,task);if(upgradeList)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeList+(panel(req)?'&panel=1':''));const status=String(req.body.status||'');
     const allowed=isManager?['seen','in_progress','completed','cancelled']:['seen','in_progress','completed'];
     if(!allowed.includes(status))return res.status(400).render('error',{title:'Invalid status',message:'Invalid task status.'});
     const completionNote=text(req.body.completion_note);if(status==='completed'&&task.type==='task'&&!completionNote)return res.status(400).render('error',{title:'Completion note required',message:'Explain what was completed before submitting the task.'});
@@ -413,11 +415,12 @@ router.get('/tasks/:id',requireAuth,async(req,res,next)=>{
     if(upgradeWorklistId&&assignee)return res.redirect(res.locals.basePath+'/my-upgrades?worklist='+upgradeWorklistId+(panel(req)?'&panel=1':''));
     const [comments]=await db.execute(`SELECT c.*,s.full_name FROM staff_task_comments c JOIN staff_users s ON s.id=c.staff_id WHERE c.task_id=:taskId ORDER BY c.created_at DESC`,{taskId});
     const waitingApproval=task.status==='completed'&&task.workflow_state==='awaiting_sender_ack',archived=task.status==='cancelled'||(task.status==='completed'&&task.workflow_state==='accepted');
-    const canUpdate=(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator||teamReview)&&waitingApproval;
+    const ownerReview=await ownerReviewTask(db,task);
+    const canUpdate=(!ownerReview||(assignee&&req.session.user.role==='owner'))&&(isManager||assignee)&&!waitingApproval&&!archived,canApprove=(isManager||creator||teamReview)&&waitingApproval;
     const priorityToday=task.my_priority_date&&new Date(task.my_priority_date).toLocaleDateString('en-CA')===new Date().toLocaleDateString('en-CA');
     const [decoratedTask]=await decorateLegacyClaimTasks([{...task,workflow_label:stateLabel(task)}],req.session.user);
     const attachments=teamReview||coordinationOnly?[]:await taskAttachments(taskId);
-    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,comments,attachments,management:isManager,teamReview:teamReview||coordinationOnly,canCoordinate,coordinateOnly:coordinationOnly,coordCsrf:canCoordinate?coordToken(req):'',coordRevision:canCoordinate?coordRevision(task):'',coordDeadline:canCoordinate?coordDateInput(task.due_at):'',delegatedTaskReviewCsrf:teamReview?reviewToken(req):'',isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,upgradeWorklistId,legacyClaim:decoratedTask.legacyClaim});
+    res.render('task-work-detail',{title:`${task.type==='notification'?'Message':'Task'} #${taskId}`,task:decoratedTask,ownerReview,comments,attachments,management:isManager,teamReview:teamReview||coordinationOnly,canCoordinate,coordinateOnly:coordinationOnly,coordCsrf:canCoordinate?coordToken(req):'',coordRevision:canCoordinate?coordRevision(task):'',coordDeadline:canCoordinate?coordDateInput(task.due_at):'',delegatedTaskReviewCsrf:teamReview?reviewToken(req):'',isAssignee:assignee,isCreator:creator,waitingApproval,archived,canUpdate,canApprove,priorityToday,upgradeWorklistId,legacyClaim:decoratedTask.legacyClaim});
   }catch(error){next(error)}
 });
 
