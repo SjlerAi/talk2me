@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
   "request_id": "tk2m-pr463-upgrade-record-actions-20261216-01",
   "release_branch": "release/tk2m-pr463-upgrade-record-actions-20261216",
   "release_sha": "10a35a02e5c630c31b73833c442c607f1777e854",
-  "expected_previous_sha": "19d8da83506954c6fcf005c0458bf57e0f0aa8ec",
+  "expected_previous_sha": "10a35a02e5c630c31b73833c442c607f1777e854",
   "production_cutover": true,
-  "owner_approved": true
+  "owner_approved": false
 }
