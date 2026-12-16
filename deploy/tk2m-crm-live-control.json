@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr458-460-ownership-20261216-01",
-  "release_branch": "release/tk2m-pr458-460-ownership-20261216",
-  "release_sha": "389c86d82a8edc60869a07c5d84caacc6d92bafb",
+  "request_id": "tk2m-pr462-zippy-report-parity-20261216-01",
+  "release_branch": "release/tk2m-pr462-zippy-report-parity-20261216",
+  "release_sha": "19d8da83506954c6fcf005c0458bf57e0f0aa8ec",
   "expected_previous_sha": "389c86d82a8edc60869a07c5d84caacc6d92bafb",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
