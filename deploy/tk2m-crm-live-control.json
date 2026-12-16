@@ -1,12 +1,18 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr464-owner-priorities-20261216-01",
-  "release_branch": "release/tk2m-pr463-upgrade-record-actions-20261216",
-  "release_sha": "10a35a02e5c630c31b73833c442c607f1777e854",
+  "request_id": "tk2m-pr464-owner-priorities-20261216-02",
+  "release_branch": "release/tk2m-pr464-owner-priorities-20261216",
+  "release_sha": "29f58598fc2249451513f1607c3d5aef56dd3611",
   "expected_previous_sha": "10a35a02e5c630c31b73833c442c607f1777e854",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true,
+  "migration": {
+    "file": "044_owner_priorities.sql",
+    "sha256": "fd2f0767a8e4f2fa6fa7debeb9c4f1c51311be99f50e591145212118eb2e856c",
+    "plan_sha256": "bbe661ec08d2a38c72e70ffcbe8fef1d1cce8dc826ee8e14f289b2a2fdf0ee98",
+    "owner_approved": true
+  }
 }
