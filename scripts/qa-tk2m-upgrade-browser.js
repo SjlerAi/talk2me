@@ -818,6 +818,13 @@ async function run(){
    await root.locator('[data-upgrade-queue="ready"]').click();
    await has(staff.p,'Check the decision before calling.');
    assert.deepEqual(await contract(103),{old:d.old,next:d.due,term:24});
+   // The requester acknowledges the owner's reply. Keep the subsequent
+   // worklist-only approval regression isolated from this ordinary task.
+   await goto(owner.p,url+'?panel=1');
+   await has(owner.p,'Synthetic decision to keep this record');
+   const ack=await staff.p.request.post(base+url+'/accept?panel=1',{form:{panel:'1'},maxRedirects:0});
+   assert.ok([302,303].includes(ack.status()));
+   assert.equal(await count("SELECT COUNT(*) n FROM staff_task_workflow WHERE task_id=? AND workflow_state='accepted'",[review.id]),1);
    console.log('TK2M_UPGRADE_OWNER_REQUEST_BROWSER_PASS');
   }
   await staff.p.setViewportSize({width:1280,height:900});
