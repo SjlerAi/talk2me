@@ -909,7 +909,9 @@ async function run(){
   await goto(owner.p,'/upgrade-centre?staff_id=10&window=overdue&panel=1');await has(owner.p,'1 upgrade lines in 1 account groups');
   await owner.p.getByRole('button',{name:'Review and send CRM worklist',exact:true}).click();await wait(owner.p,'/upgrade-worklists/preview');
   await owner.p.getByRole('button',{name:'Confirm and send CRM worklist'}).click();await owner.p.waitForURL(u=>u.pathname==='/upgrade-worklists'&&u.searchParams.get('existing')==='1');
-  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),2);
+  assert.equal(await count('SELECT COUNT(*) n FROM tk2m_upgrade_worklist_items'),3);assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks'),3);
+  assert.equal(await count('SELECT COUNT(*) n FROM staff_tasks t JOIN tk2m_upgrade_worklists w ON w.task_id=t.id'),2);
+  assert.equal(await count("SELECT COUNT(*) n FROM staff_tasks WHERE related_client_id=103 AND assigned_to=1 AND created_by=10 AND status='completed'"),1);
   await staff.p.setViewportSize({width:390,height:844});await goto(staff.p,'/upgrade-worklists/'+listId+'?panel=1');await shot(staff.p,'13-staff-mobile-completed');
   assert.equal(await staff.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   // Regression for the exact production 500: a CRM record supplied under
