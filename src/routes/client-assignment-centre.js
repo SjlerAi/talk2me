@@ -241,6 +241,8 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
     if(view==='review'&&!canReviewOwnership)return res.sendStatus(403);
     const proposalRequested=String(req.query.proposal||'')==='1';
     const canPreviewOwnership=req.session.user.role==='owner'&&canResolve;
+    const integrityFocus=String(req.query.focus||'')==='integrity';
+    if(integrityFocus&&!proposalRequested)return res.sendStatus(403);
     if(proposalRequested&&(!canPreviewOwnership||!reconciliationPreview.isOwnerPreview(req.session.user,view,true)))return res.sendStatus(403);
     if(view==='manage'&&!canAssign)return res.status(403).render('error',{title:'Access denied',message:'Account reassignment has not been granted.'});
     const q = clean(req.query.q, 200);
@@ -283,7 +285,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
         if (view === 'unassigned' && (group.fixed_only||group.assigned_staff_id||group.ownership_disputed||group.intentional_line_allocation)) return false;
         if (view === 'mine' && Number(group.assigned_staff_id) !== userId) return false;
         if (view === 'all' && !group.assigned_staff_id&&!group.ownership_disputed&&!group.intentional_line_allocation) return false;
-        if (view === 'review' && !group.ownership_disputed&&!group.ownership_incomplete&&!group.pending_claim_id) return false;
+        if (view === 'review' && (integrityFocus?!ownershipProposal?.integrity.byGroup.has(group):!group.ownership_disputed&&!group.ownership_incomplete&&!group.pending_claim_id)) return false;
         if(view==='manage'&&!q)return false;
         if (q && !group.search_text.includes(q.toLowerCase())) return false;
         return true;
@@ -315,7 +317,7 @@ router.get('/clients/assignment-centre', requireAuth, async (req, res, next) => 
       requests,
       counts,
       isManagement: management,
-      canAssign,canResolve,canReviewOwnership,canPreviewOwnership,ownershipProposal,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
+      canAssign,canResolve,canReviewOwnership,canPreviewOwnership,ownershipProposal,integrityFocus,assignmentStaff,assignmentCsrf:req.session.assignmentManagementCsrf||'',reassigned:req.query.reassigned==='1',assignmentError:clean(req.query.assignment_error,500),
       requested: req.query.requested,
       claimed: req.query.claimed,
       conflict: req.query.conflict,

@@ -615,6 +615,7 @@ async function run(){
       }
       return out;
     };
+    await fixture.query("INSERT INTO customer_accounts(id,account_number,account_number_normalised,display_name) VALUES(802,'QA-INTEGRITY-ONLY','QA-INTEGRITY-ONLY','Synthetic integrity only'); INSERT INTO clients(id,account_id,account_number,client_name,is_active,lifecycle_status,line_status) VALUES(802,802,'QA-INTEGRITY-ONLY','Synthetic no owner',1,'client','unknown')");
     const beforePreview=await snapshot();
     const preview=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1'}});
     assert.equal(preview.status,200);
@@ -640,6 +641,24 @@ async function run(){
     const managerView=await invoke(assignmentGet,{user:manager,query:{view:'review',q:'QA-PREVIEW'}});
     assert.equal(managerView.status,200);
     assert.doesNotMatch(renderAssignments(managerView,manager),/Generate reconciliation preview/);
+    const ordinary=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-INTEGRITY-ONLY',proposal:'1'}});
+    assert.equal(ordinary.locals.clients.length,0);
+    const focus=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-INTEGRITY-ONLY',proposal:'1',focus:'integrity'}});
+    assert.equal(focus.status,200);assert.equal(focus.locals.clients.length,1);
+    assert.equal(focus.locals.ownershipProposal.digest,plan.digest);
+    const focusGroup=focus.locals.clients[0],priority=focus.locals.ownershipProposal.integrity.byGroup.get(focusGroup);
+    assert.deepEqual(priority.reasons,['missing_canonical','no_direct_or_canonical']);
+    assert.equal(priority.withoutEither,1);
+    const focusHtml=renderAssignments(focus,owner);
+    assert.match(focusHtml,/Showing priority cases only/);
+    assert.match(focusHtml,/Priority integrity review/);
+    assert.match(focusHtml,/name="focus" value="integrity"/);
+    assert.match(focusHtml,/focus=integrity.*preview_refresh=/);
+    assert.equal((await invoke(assignmentGet,{user:owner,query:{view:'review',focus:'integrity'}})).status,403);
+    for(const actor of [manager,staff,reviewer,admin])assert.equal((await invoke(assignmentGet,{user:actor,query:{view:'review',proposal:'1',focus:'integrity'}})).status,403);
+    const readyFocus=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1',focus:'integrity'}});
+    assert.equal(readyFocus.locals.clients.length,0);
+    console.log('TK2M_PRIORITY_INTEGRITY_REAL_MARIADB_PASS: owner-only focused route, actual unowned group outside standard review, stable fingerprint, unchanged business tables');
     assert.deepEqual(await snapshot(),beforePreview);
     await fixture.query("UPDATE crm_master_customers SET verification_state='needs_identity_review' WHERE customer_key='fixture-preview'");
     const changed=await invoke(assignmentGet,{user:owner,query:{view:'review',q:'QA-PREVIEW',proposal:'1'}});
