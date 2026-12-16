@@ -362,7 +362,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert hashlib.sha1(("blob %d\0" % len(historical)).encode()+historical).hexdigest() == "7706de41dd9c759b604b3df6cf0d4cb158e7beba"
         candidate = plan.load_plan(actual_plan.read_bytes(), plan.repository_reader(str(ROOT.resolve())))
         assert candidate[:1] == plan.load_plan(historical, fixtures.read_file)
-        assert len(candidate) == 3 and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
+        assert len(candidate) == 4 and candidate[3].id == "044_owner_priorities" and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
         prior_042_doc = copy.deepcopy(committed)
         prior_042_doc["migrations"] = prior_042_doc["migrations"][:2]
         prior_042_raw = (json.dumps(prior_042_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -465,9 +465,10 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         snapshot_query = ("SELECT id,staff_id,planned_for,priority_rank,source_kind,source_id,state FROM tk2m_staff_priorities ORDER BY id;"
                           "SELECT * FROM tk2m_priority_audit ORDER BY id;")
         snapshot = db(snapshot_query, SOURCE)
+        prior_043 = dict(committed,migrations=committed["migrations"][:3])
         protected_backup = backup("exact-before-043", source_dump())
         v = attempt(protected_backup, previous=plan.digest(prior_042_raw),
-            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043}),
+            reviewed=(prior_043, {**first_files,file_042:sql_042,file_043:sql_043}),
             request=REQUEST+"-exact-043", table_count=20)
         assert v["migration"]["file"] == file_043 and v["migration"]["status"] == "applied"
         assert v["migration"]["newTables"] == ["tk2m_merge_case_locks","tk2m_merge_proposal_history","tk2m_merge_proposals"]
@@ -477,6 +478,20 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_merge_case_locks','tk2m_merge_proposals','tk2m_merge_proposal_history');", SOURCE) == "0"
         empty()
         print("TK2M_EXACT_043_REHEARSAL_PRESERVES_PRIORITIES_GRANTS_AND_CUSTOMER_DATA_PASS", flush=True)
+        raw_043 = (json.dumps(prior_043, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        (prior / "migrations" / file_043).write_bytes(sql_043)
+        (prior / "migrations" / "plan.json").write_bytes(raw_043)
+        db(sql_043.decode(), SOURCE)
+        db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('" + file_043 + "','" + latest["sha256"] + "','fixture');", SOURCE)
+        m = committed["migrations"][3]
+        data = (ROOT / m["file"]).read_bytes()
+        assert plan.digest(data) == m["sha256"]
+        v = attempt(backup("exact-before-044", source_dump()), previous=plan.digest(raw_043),
+            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data}),
+            request=REQUEST+"-exact-044", table_count=23)
+        assert v["migration"]["newTables"] == ["tk2m_owner_priorities"] and v["migration"]["status"] == "applied"
+        assert db(snapshot_query, SOURCE) == snapshot and db(grant_query, SOURCE) == grant_before
+        empty()
     print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
     # Remaining legacy refusal cases deliberately use the pre-plan fixture.
     (prior / "migrations" / "plan.json").unlink()

@@ -118,6 +118,7 @@
   const summary=current.summary,target=forToday?summary.day:summary.tomorrow;
   const saved=forToday?(summary.today||[]):(summary.next||[]);
   const heading=el('h3','',forToday?'Set My Priorities for Today':'Set My Priorities for Tomorrow');host.append(heading);
+
   if(saved.length){
    host.append(el('p',saved.length===3?'tk2m-prio-success':'tk2m-prio-meta',saved.length===3?'Saved: 3 priorities for '+target+'. Your earlier outstanding priorities remain on the list.':'An existing plan requires review. Saved priorities will not be replaced.'));return;
   }
@@ -167,6 +168,84 @@
   }
   return wrapper;
  }
+ function assignments(host,manage=false){
+  const section=el('section','tk2m-prio-assigned');
+  section.style.cssText='overflow-wrap:anywhere;min-width:0';
+  host.append(section);
+  const inbox=el('div'),notice=el('p','tk2m-prio-feedback'),controls=el('div');
+  notice.setAttribute('role','status');
+  section.append(inbox,controls,notice);
+  const action=(label,fn)=>button(label,'tk2m-prio-button',async e=>{
+   const b=e.currentTarget;b.disabled=true;
+   try{await fn();}catch(err){banner(notice,err.message,true);}finally{b.disabled=false;}
+  });
+  function card(row,today,tracking){
+   const box=el('article','tk2m-prio-card');
+   box.style.cssText='padding:10px;margin:6px 0;border-left:4px solid #ac303a;background:#f3f7fc;color:#163451';
+   const steps=['read_at','acknowledged_at','started_at','completed_at'];
+   const i=steps.findIndex(k=>!row[k]);
+   const state=i<0?'Completed':['Not read','Read','Acknowledged','In progress'][i];
+   box.append(el('strong','',tracking?row.recipient+' · '+row.sender:'Owner Priority — '+row.sender),
+    el('p','',row.instruction),el('p','','Due '+row.due+' · '+state+(i>=0&&row.due<today?' · Overdue':'')));
+   if(!tracking&&i>=0)box.append(action(['Mark as read','Acknowledge','Start work','Complete'][i],async()=>{
+    await request('/assigned/status',{id:row.id,step:steps[i]});
+    document.dispatchEvent(new Event('tk2m-assignment-change'));
+   }));
+   return box;
+  }
+  function manager(value){
+   const form=el('form','tk2m-prio-planner');form.hidden=true;
+   const toggle=action('Assign Priority',()=>{form.hidden=!form.hidden;});
+   const names=el('fieldset');names.append(el('legend','','Choose staff'));
+   const choices=value.staff.map(s=>{
+    const label=el('label'),input=el('input');input.type='checkbox';input.value=s.id;
+    label.style.display='block';label.append(input,' '+s.full_name);names.append(label);return input;
+   });
+   const title=el('textarea'),due=el('input');
+   title.maxLength=500;title.required=true;title.style.cssText='width:100%;box-sizing:border-box';
+   due.type='date';due.min=value.today;due.value=value.today;due.required=true;
+   const instruction=el('label','','Instruction'),date=el('label','','Complete by ');
+   instruction.append(title);date.append(due);
+   let requestId=crypto.randomUUID();
+   form.oninput=()=>{requestId=crypto.randomUUID();};
+   form.onsubmit=e=>e.preventDefault();
+   form.append(names,instruction,date,action('Send priority',async()=>{
+    if(!form.reportValidity())return;
+    const recipients=choices.filter(c=>c.checked).map(c=>Number(c.value));
+    if(!recipients.length)throw Error('Choose at least one staff member.');
+    await request('/assigned',{requestId,recipients,instruction:title.value,due:due.value});
+    form.reset();form.hidden=true;requestId=crypto.randomUUID();
+    banner(notice,'Priority assigned to '+recipients.length+' staff.');
+    await track(false);
+   }));
+   const report=el('div');
+   async function track(history,before){
+    const result=await request('/assigned?tracking=1'+(history?'&history=1':'')+(before?'&before='+before:''));
+    if(!before)report.replaceChildren(el('h4','',history?'Completed assignments':'Outstanding assignments'));
+    report.querySelector('[data-more]')?.remove();
+    if(!result.items.length)report.append(el('p','','No assignments.'));
+    for(const row of result.items)report.append(card(row,result.today,true));
+    if(result.more){const more=action('Show older',()=>track(true,result.items.at(-1).id));more.dataset.more='1';report.append(more);}
+   }
+   controls.append(toggle,form,action('Track priorities',()=>track(false)),action('Completed history',()=>track(true)),report);
+  }
+  let seq=0;
+  async function refresh(){
+   const version=++seq;
+   try{
+    const v=await request('/assigned');
+    if(version!==seq)return;
+    inbox.replaceChildren(...v.items.map(row=>card(row,v.today,false)));
+    if(!v.canAssign)controls.replaceChildren();
+    else if(manage&&!controls.childElementCount)manager(v);
+   }catch(err){banner(notice,err.message,true);}
+  }
+  const change=()=>{if(section.isConnected)void refresh();else cleanup();};
+  const cleanup=()=>{clearInterval(timer);document.removeEventListener('tk2m-assignment-change',change);};
+  document.addEventListener('tk2m-assignment-change',change);
+  const timer=setInterval(()=>{if(!section.isConnected)cleanup();else if(!document.hidden&&!section.contains(document.activeElement))void refresh();},60000);
+  void refresh();
+ }
  function mount(root){
   if(!root||root.dataset.priorityMounted==='1')return;root.dataset.priorityMounted='1';root.classList.add('tk2m-prio-panel');
   const header=el('div','tk2m-prio-header');header.append(el('h3','','My Priorities'));
@@ -175,7 +254,7 @@
    else banner(feedback,'My List unavailable. Refresh the CRM and try again.',true);
   }),refresh);root.append(header);
   const feedback=el('p','tk2m-prio-feedback','Loading priorities…');feedback.setAttribute('role','status');root.append(feedback);
-  const list=el('div'),planner=el('div','tk2m-prio-planner');root.append(list,planner);
+  const list=el('div'),planner=el('div','tk2m-prio-planner');assignments(root,true);root.append(list,planner);
   if(cfg.user?.role==='owner'){
    const controls=el('div','tk2m-prio-planner');
    controls.append(button('Daily Reminders — send or resend','tk2m-prio-button',()=>{
@@ -204,6 +283,7 @@
   // A voluntary reopen is ordinary My Day activity, not a second scheduled reminder receipt.
   const o=observer(kind==='current_list'?'my_day':kind,root,manual,onSuperseded);
   const heading=el('h3','','My Priorities');host.append(heading);
+  assignments(host);
   const list=el('div');host.append(list);
   const renderSummary=s=>{const current=kind==='current_list'?{...s,...Object.fromEntries(['today','older','next','future'].map(k=>[k,(s[k]||[]).filter(p=>!['completed','cancelled'].includes(p.status))]))}:s;list.replaceChildren(groups(current,{own:true,observe:o,compact:true}));};
   renderSummary(summary);

@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 // operational and owner-only capabilities cannot be granted by this candidate.
 const MANAGER_DELEGATION='staff.delegate_operational';
 const CATALOG = Object.freeze([
+  Object.freeze({key:'work.assign_priorities',label:'Assign Priority - send instructions and track your assignments in My Day',group:'Staff & team work',path:'/workspace',icon:'!',baseline:Object.freeze(['owner'])}),
   Object.freeze({key:MANAGER_DELEGATION,label:'Allocate staff responsibilities — designated Manager, operational grants only (no Owner permissions, onward delegation or staff identity changes)',group:'Staff & team work',path:'/my-responsibilities?allocate=1',icon:'✓',baseline:Object.freeze(['owner']),eligibleRoles:Object.freeze(['manager'])}),
   Object.freeze({key:'approvals.account',label:'Account Approvals — independently review manager-level provisional mobile/fixed official account-number requests (no Owner decisions or ownership conflict)',group:'Conflicts & approvals',path:'/approvals?tab=account_changes&responsibility=account',icon:'✓',baseline:Object.freeze(['owner','manager','admin'])}),
   Object.freeze({key:'approvals.customer',label:'Customer Approvals — approve or reject another employee’s ordinary customer details proposal (no protected identity, account linkage or contract-date changes)',group:'Conflicts & approvals',path:'/approvals?tab=customer_changes&responsibility=customer',icon:'✓',baseline:Object.freeze(['owner','manager'])}),
