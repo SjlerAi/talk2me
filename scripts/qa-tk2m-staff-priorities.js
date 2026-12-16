@@ -168,6 +168,7 @@ async function exercise(db,browser){
  try{
   await page.goto('https://crm.tk2m.co.za/qa-priority-brief');await page.bringToFront();
   const dialog=page.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.locator('[data-tk2m-brief-priorities]').getByText('Review stock',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Set My Priorities for Tomorrow'}).waitFor();
   await dialog.getByRole('combobox',{name:'Priority 1 source'}).selectOption('task:20');
   await dialog.getByRole('combobox',{name:'Priority 2 source'}).selectOption('manual');
@@ -217,6 +218,7 @@ async function exercise(db,browser){
  try{
   await morningPage.goto('https://crm.tk2m.co.za/qa-morning-priority-brief');await morningPage.bringToFront();
   const dialog=morningPage.locator('#tk2m-communications-brief');await dialog.waitFor({state:'visible'});
+  await dialog.locator('[data-tk2m-brief-priorities]').getByText('Review stock',{exact:true}).waitFor();
   await dialog.getByRole('heading',{name:'Set My Priorities for Today'}).waitFor();
   assert.equal(await dialog.locator('[data-tk2m-brief-priorities]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
   assert.equal(await dialog.locator('[data-tk2m-brief-list]').evaluate(node=>Boolean(node.compareDocumentPosition(document.querySelector('[data-tk2m-brief-planner]'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
