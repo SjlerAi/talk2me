@@ -61,8 +61,24 @@ test('Read-only owner CRM reports use bounded SELECTs and explain uncertainty',a
    {id:2,first_name:'Johnny',clock_in_at:null,login_at:'2026-10-22 08:00:00'},
    {id:3,first_name:'Johanna',clock_in_at:null,login_at:null}
   ]];
-  return [[{id:4,client_name:'Sample',next_upgrade_date:'2026-10-30',account_number:'ACC04'}]];
+  throw Error('Unexpected direct owner lookup SQL '+sql);
  }};
+ const sharedCalls=[];
+ const reportRow={id:4,client_name:'Sample',next_date:'2026-10-30',account_number:'ACC04',master_customer_key:'synthetic',is_active:1,assigned_staff_id:2,line_status:'active'};
+ db.getConnection=async()=>({
+  query:async sql=>{
+   sharedCalls.push(sql);
+   if(sql==='START TRANSACTION READ ONLY')return [[]];
+   if(sql.includes('AS ready'))return [[{today:'2026-10-22',ready:1}]];
+   if(sql.includes('FROM staff_users'))return [[{id:2,full_name:'Johnny Example'},{id:3,full_name:'Johanna Example'}]];
+   if(sql.includes('FROM clients raw'))return [[reportRow]];
+   if(sql.includes('FROM crm_v_master_actionable_upgrades'))return [[reportRow]];
+   if(sql.includes('FROM crm_v_master_service_register'))return [[]];
+   throw Error('Unexpected shared report SQL '+sql);
+  },
+  rollback:async()=>{sharedCalls.push('ROLLBACK');},
+  release:()=>{sharedCalls.push('RELEASE');}
+ });
  assert.equal(todaySA(fixed),'2026-10-22');
  assert.deepEqual(monthBounds('2026-12',fixed),{month:'2026-12',from:'2026-12-01',to:'2027-01-01'});
  const birth=await lookupOwnerCrm(db,{intent:'birthdays',language:'af-ZA'},fixed);
@@ -72,8 +88,14 @@ test('Read-only owner CRM reports use bounded SELECTs and explain uncertainty',a
  assert.equal(attendance.withoutEvidence,1);
  const upgrades=await lookupOwnerCrm(db,{intent:'upgrades',month:'2026-10',staff:'johnny'},fixed);
  assert.equal(upgrades.count,1);
- assert.equal(calls[2].params.staff,'johnny');
- assert.match(calls[2].sql,/LOWER\(su.first_name\)=:staff/);
+ assert.equal(upgrades.total_available,1);
+ assert.equal(upgrades.upgrades[0].id,4);
+ assert.equal(upgrades.upgrades[0].assigned_staff_id,2);
+ assert.equal(upgrades.source,'Talk2Me CRM — Upgrade Centre');
+ assert.equal(calls.length,2,'Upgrades must not execute the independent raw client lookup');
+ assert.ok(sharedCalls.some(sql=>sql.includes('FROM crm_v_master_actionable_upgrades')));
+ assert.ok(sharedCalls.every(sql=>/^(START TRANSACTION READ ONLY|SELECT |ROLLBACK|RELEASE)/.test(sql)));
+ assert.equal(sharedCalls.at(-1),'RELEASE');
  await assert.rejects(()=>lookupOwnerCrm(db,{intent:'unsafe_sql'},fixed),/Unsupported/);
 });
 test('Compact PWA keeps transcript editable and requires explicit Send',()=>{

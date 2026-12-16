@@ -220,6 +220,20 @@ function buildReport(snapshot,query={}){
   return {today,filters:{window:requested,staff_id:staffFilter,q},periods,periodOptions:PERIOD_OPTIONS,periodLabel:periodLabel(requested),futureThrough:dayPlus(today,90),staff,counts,groups:result,selected:result.reduce((n,g)=>n+g.lines.length,0)};
 }
 
+// Calendar-month selection is a shared CRM reporting operation, not a
+// separate Zippy eligibility calculation. Existing dispatch filters and their
+// fingerprints are unchanged. This helper is for read-only report consumers.
+function buildCalendarMonthReport(snapshot,month,query={}){
+  if(typeof month!=='string'||!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)){
+    throw Object.assign(Error('Choose a valid calendar month (YYYY-MM).'),{status:400,expose:true});
+  }
+  if(Object.hasOwn(query,'window')||Object.hasOwn(query,'periods')||Object.hasOwn(query,'periods_present'))throw periodError();
+  const same=month===date(snapshot.today).slice(0,7);
+  const report=buildReport(snapshot,{...query,window:same?'month':'all'});
+  const groups=same?report.groups:report.groups.map(g=>({...g,lines:g.lines.filter(l=>l.next_date.slice(0,7)===month)})).filter(g=>g.lines.length);
+  return {...report,calendarMonth:month,periodLabel:'Calendar month '+month,groups,selected:groups.reduce((n,g)=>n+g.lines.length,0)};
+}
+
 async function snapshot(db,{connection=null}={}){
   const conn=connection||await db.getConnection();
   try{
@@ -296,4 +310,4 @@ function reconcile(source,snap){
   return {today:snap.today,summary,comparisons,crmOnly};
 }
 const reportFingerprint=report=>crypto.createHash('sha256').update(JSON.stringify([report.today,report.filters,report.groups])).digest('hex');
-module.exports={parseSupplier,date,position,groupKey,selectContact,resolveReportContact,buildReport,snapshot,reconcile,reportFingerprint,reportFilters,decodePeriods,periodLabel,recordedPeriodLabel,matchesPeriod,REPORT_DAY_SQL};
+module.exports={parseSupplier,date,position,groupKey,selectContact,resolveReportContact,buildReport,buildCalendarMonthReport,snapshot,reconcile,reportFingerprint,reportFilters,decodePeriods,periodLabel,recordedPeriodLabel,matchesPeriod,REPORT_DAY_SQL};

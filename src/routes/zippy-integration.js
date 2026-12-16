@@ -105,10 +105,15 @@ router.post('/api/integrations/zippy/:action',requireSignedGerda,async(req,res)=
    // This operation cannot send messages or change CRM records.
    const intent=String(req.body?.intent||'');
    if(!['birthdays','attendance','upgrades'].includes(intent))return fail(res,400,'Unsupported CRM question.');
-   const data=await lookupOwnerCrm(db,{
-    intent,month:req.body?.month,staff:req.body?.staff,language:req.body?.language
-   });
-   return res.json({ok:true,...data});
+   try{
+    const data=await lookupOwnerCrm(db,{
+     intent,month:req.body?.month,window:req.body?.window,staff:req.body?.staff,language:req.body?.language
+    });
+    return res.json({ok:true,...data});
+   }catch(error){
+    if(error.status===400&&error.expose===true)return fail(res,400,error.message);
+    throw error;
+   }
   }
   if(req.params.action==='updates'){
    // Only tasks actually issued by this signed-in owner are visible. Staff chat
