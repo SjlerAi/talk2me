@@ -1,6 +1,6 @@
 const express = require('express');
 const db = require('../config/db');
-const {taskWorklistId}=require('../services/tk2m-upgrade-worklists');
+const {taskWorklistId,ownerReviewTask}=require('../services/tk2m-upgrade-worklists');
 const { requireAuth } = require('../middleware/auth');
 const multer = require('multer');
 const fs = require('fs');
@@ -864,7 +864,7 @@ router.get('/api/uat/tasks/:id', requireAuth, async (req, res, next) => {
         url: `${res.locals.basePath}/api/uat/tasks/${taskId}/attachments/${item.id}`
       })),
       permissions: {
-        canUpdate: !upgradeList && (isManager || assignee) && !waitingApproval && !archived,
+        canUpdate: !upgradeList && (isManager || assignee) && ((assignee && req.session.user.role==='owner') || !await ownerReviewTask(db,task)) && !waitingApproval && !archived,
         canReschedule: !upgradeList && (isManager || assignee || creator) && !waitingApproval && !archived,
         canApprove: (isManager || creator) && waitingApproval,
         canReturn: !upgradeList && (isManager || creator) && waitingApproval,
@@ -1076,6 +1076,7 @@ router.post('/api/uat/tasks/:id/status', requireAuth, async (req, res, next) => 
     const userId = Number(req.session.user.id);
     const isManager = management(req.session.user);
     if (!isManager && Number(task.assigned_to) !== userId) return res.sendStatus(403);
+    if((req.session.user.role!=='owner'||Number(task.assigned_to)!==userId)&&await ownerReviewTask(db,task))return res.sendStatus(403);
     if(await taskWorklistId(db,task))return res.status(409).json({ok:false,error:'Record each outcome in the CRM upgrade worklist; generic task completion is disabled.'});
     const status = String(req.body.status || '');
     if (!['seen','in_progress','completed','cancelled'].includes(status) || (status === 'cancelled' && !isManager)) return res.status(400).json({ ok: false, error: 'That task status is not available.' });
