@@ -713,9 +713,19 @@ async function run(){
   // Both My Day buttons open one inline section; no new page or popup.
   await goto(staff.p,'/workspace');
   const root=staff.p.locator('[data-home-upgrade-panel]');
-  const top=staff.p.locator('[data-home-upgrades]'),right=staff.p.locator('[data-home-upgrades-carry]');
-  assert.equal(await right.evaluate(node=>node.previousElementSibling?.hasAttribute('data-home-personal-priorities')),true,'My Priorities must immediately precede My Upgrades in the actual right-hand rail');
-  const waitCount=async n=>staff.p.waitForFunction(expected=>[...document.querySelectorAll('[data-my-upgrade-count]')].length===2&&[...document.querySelectorAll('[data-my-upgrade-count]')].every(e=>e.textContent===String(expected)),n);
+  const top=staff.p.locator('[data-home-upgrades]');
+  // My Upgrades lives in the top toolbar only; the old right-hand rail copy is gone (Stephan, 17 Dec 2026).
+  assert.equal(await staff.p.locator('[data-home-upgrades-carry]').count(),0,'No leftover My Upgrades button in the right-hand rail');
+  // The right-hand rail scrolls at every window size, and inner priority lists pass the wheel on.
+  const rail=staff.p.locator('.t2m-home-carry-panel');
+  for(const width of [1280,960,390]){
+   await staff.p.setViewportSize({width,height:800});
+   const css=await rail.evaluate(node=>({oy:getComputedStyle(node).overflowY,inner:[...node.querySelectorAll('.tk2m-prio-scroll')].map(e=>getComputedStyle(e).overscrollBehaviorY)}));
+   assert.equal(css.oy,'auto',width+'px: right-hand rail must be scrollable');
+   assert.ok(css.inner.every(v=>v==='auto'),width+'px: inner priority lists must not trap the mouse wheel');
+  }
+  await staff.p.setViewportSize({width:1280,height:900});
+  const waitCount=async n=>staff.p.waitForFunction(expected=>[...document.querySelectorAll('[data-my-upgrade-count]')].length===1&&[...document.querySelectorAll('[data-my-upgrade-count]')].every(e=>e.textContent===String(expected)),n);
   await waitCount(3);assert.equal(await staff.p.locator('[data-home-quick-send]').count(),1);
   assert.equal(await staff.p.locator('[data-os-app="messages"]').first().isVisible(),true);
   await staff.p.locator('[data-home-priority-open]').filter({hasText:'1 upgrade lines are ready'}).first().click();
@@ -723,7 +733,6 @@ async function run(){
   assert.equal(new URL(staff.p.url()).pathname,'/workspace');
   await root.getByRole('button',{name:'Back to My Day'}).click();
   await root.waitFor({state:'hidden'});
-  await right.click();await has(staff.p,'Synthetic Line 101');await root.getByRole('button',{name:'Back to My Day'}).click();
   await top.click();await has(staff.p,'Synthetic Line 101');await shot(staff.p,'05-staff-myday-inline-upgrades');
   assert.equal(staff.c.pages().length,1);
   // Production's approved blue/white theme is independent of the OS colour
