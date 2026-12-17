@@ -54,8 +54,8 @@ Preview → authoritative evidence → authorised decision → revalidate exact 
 ## 6. Shared ChatGPT + Claude operating rules (owner directive, 17 Dec 2026)
 
 - Both agents are permanent partners; neither replaces the other. Shared continuity is GitHub only (PRs, issues, journal, this document). No agent claims to read the other's private chat.
-- Start every task by reading current integration SHA, live receipt/HOLD, open PRs and the coordination issue. Work on separate focused branches; record scope before coding.
-- **One release operator at a time.** The current operator is recorded in the coordination issue. Handover = outgoing relinquishment + incoming acknowledgement + reconciled HOLD. No competing DEPLOY, migration or data operation.
+- Start every task by reading current integration SHA, live receipt/HOLD, open PRs and coordination issue #472. Work on separate focused branches; record scope before coding.
+- **One release operator at a time.** The current operator and handovers are recorded in the coordination issue [#472](https://github.com/SjlerAi/talk2me/issues/472). Handover = outgoing relinquishment + incoming acknowledgement + reconciled HOLD. No competing DEPLOY, migration or data operation.
 - Every build: candidate CI → owner-directed merge → integrated CI → guarded release → live test with the owner watching (Stephan's standing rule) → journal entry.
 
 ## 7. Claude commissioning evidence (17 Dec 2026)
