@@ -194,8 +194,14 @@
    return box;
   }
   function manager(value){
-   const form=el('form','tk2m-prio-planner');form.hidden=true;
-   const toggle=action('Assign Priority',()=>{form.hidden=!form.hidden;});
+   // Owner assignment opens as a centred pop-up, so it stays fully visible in a
+   // small window or on a phone, and closes as soon as the priority is sent.
+   const dialog=el('dialog','tk2m-prio-assign-dialog');
+   const titleId='tk2m-prio-assign-title-'+Math.random().toString(36).slice(2,10);
+   dialog.setAttribute('aria-labelledby',titleId);
+   const form=el('form','tk2m-prio-assign-form');form.hidden=true;
+   const head=el('div','tk2m-prio-assign-head'),heading=el('h3','','Assign Priority');heading.id=titleId;head.append(heading);
+   const body=el('div','tk2m-prio-assign-body');
    const names=el('fieldset');names.append(el('legend','','Choose staff'));
    const choices=value.staff.map(s=>{
     const label=el('label'),input=el('input');input.type='checkbox';input.value=s.id;
@@ -206,18 +212,39 @@
    due.type='date';due.min=value.today;due.value=value.today;due.required=true;
    const instruction=el('label','','Instruction'),date=el('label','','Complete by ');
    instruction.append(title);date.append(due);
+   const feedback=el('p','tk2m-prio-feedback');feedback.setAttribute('role','alert');feedback.hidden=true;
+   body.append(names,instruction,date,feedback);
    let requestId=crypto.randomUUID();
    form.oninput=()=>{requestId=crypto.randomUUID();};
    form.onsubmit=e=>e.preventDefault();
-   form.append(names,instruction,date,action('Send priority',async()=>{
+   const send=button('Send priority','tk2m-prio-button primary',async e=>{
+    const b=e.currentTarget;if(b.disabled)return;
+    banner(feedback,'');
     if(!form.reportValidity())return;
     const recipients=choices.filter(c=>c.checked).map(c=>Number(c.value));
-    if(!recipients.length)throw Error('Choose at least one staff member.');
-    await request('/assigned',{requestId,recipients,instruction:title.value,due:due.value});
-    form.reset();form.hidden=true;requestId=crypto.randomUUID();
-    banner(notice,'Priority assigned to '+recipients.length+' staff.');
-    await track(false);
-   }));
+    if(!recipients.length){banner(feedback,'Choose at least one staff member.',true);return;}
+    b.disabled=true;
+    try{
+     await request('/assigned',{requestId,recipients,instruction:title.value,due:due.value});
+     dialog.close();
+     banner(notice,'Priority assigned to '+recipients.length+' staff.');
+     await track(false);
+    }catch(err){banner(feedback,err.message,true);}
+    finally{b.disabled=false;}
+   });
+   const actions=el('div','tk2m-prio-assign-actions');
+   actions.append(send,button('Cancel','tk2m-prio-button',()=>dialog.close()));
+   form.append(head,body,actions);dialog.append(form);
+   const toggle=action('Assign Priority',()=>{
+    if(dialog.open)return;
+    form.hidden=false;banner(feedback,'');
+    dialog.showModal();
+    (choices[0]||title).focus();
+   });
+   dialog.addEventListener('close',()=>{
+    form.reset();due.value=value.today;banner(feedback,'');form.hidden=true;requestId=crypto.randomUUID();
+    if(toggle.isConnected)toggle.focus();
+   });
    const report=el('div');
    async function track(history,before){
     const result=await request('/assigned?tracking=1'+(history?'&history=1':'')+(before?'&before='+before:''));
@@ -227,7 +254,7 @@
     for(const row of result.items)report.append(card(row,result.today,true));
     if(result.more){const more=action('Show older',()=>track(true,result.items.at(-1).id));more.dataset.more='1';report.append(more);}
    }
-   controls.append(toggle,form,action('Track priorities',()=>track(false)),action('Completed history',()=>track(true)),report);
+   controls.append(toggle,dialog,action('Track priorities',()=>track(false)),action('Completed history',()=>track(true)),report);
   }
   let seq=0;
   async function refresh(){
