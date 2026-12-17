@@ -414,3 +414,49 @@ HP My Upgrades [PR463](https://github.com/SjlerAi/talk2me/pull/463) deployed and
 - **16 December 2026 — PR464 Owner Priorities exact merge**: Owner authorised merge and guarded rollout. [PR464](https://github.com/SjlerAi/talk2me/pull/464) exact head `7dfae9c05a39f71dac96d568c4c0d73e02ad9c5d`, [candidate CI 49764776027](https://github.com/SjlerAi/talk2me/actions/runs/49764776027) 3/3 PASS; merged integration `29f58598fc2249451513f1607c3d5aef56dd3611`, zero tree difference; immutable release `release/tk2m-pr464-owner-priorities-20261216` pinned. [Merged CI 49811045738](https://github.com/SjlerAi/talk2me/actions/runs/49811045738) pending at this checkpoint. Prior production `10a35a02e5c630c31b73833c442c607f1777e854` authenticated Owner receipt COMMITTED and scheduled HOLD `d4202dba3f3fa69e450ad4e43054353e876f2754`; source/worker, protected backup and recovery, database and no unresolved transactions checked. Additive migration 044 includes only new owner priority assignment storage and requires guarded backup, isolated recovery, schema admission and exact release proof. No DEPLOY armed or live data changes at this checkpoint. Next integrated CI -> exact guarded automatic DEPLOY -> fresh COMMITTED before HOLD -> natural HOLD -> real Edge Owner/Staff read-only QA, then owner acceptance.
 
 - **16 December 2026 — PR464 VERIFIED application migration 044 and natural HOLD.** Owner authorised [PR464](https://github.com/SjlerAi/talk2me/pull/464) candidate `7dfae9c05a39f71dac96d568c4c0d73e02ad9c5d`, merge/pin `29f58598fc2249451513f1607c3d5aef56dd3611`; [candidate CI 49764776027](https://github.com/SjlerAi/talk2me/actions/runs/49764776027) and [merged CI 49811045738](https://github.com/SjlerAi/talk2me/actions/runs/49811045738) each 3/3 PASS, same source tree. Initial unique DEPLOY -01 omitted explicit migration and did not promote; original release retained, safe HOLD `53b55253d73c8a45b724189958c479142459b194` naturally verified with no unresolved transaction. Corrected unique automatic request `tk2m-pr464-owner-priorities-20261216-02` control `1911a423e9d4f53b0f288da3f47b5630f52bb4d0` included approved migration 044 SHA256 `fd2f0767a8e4f2fa6fa7debeb9c4f1c51311be99f50e591145212118eb2e856c` and plan SHA256 `bbe661ec08d2a38c72e70ffcbe8fef1d1cce8dc826ee8e14f289b2a2fdf0ee98`. Authenticated Owner HTTPS 14:00:07Z independently verified COMMITTED release and boot worker `29f58598fc2249451513f1607c3d5aef56dd3611`, protected 16,712,245 byte backup sha256 `4e0b881e9bf9cd32b4cc6e8606c8570b9cad86b83b665a9b1de14a407d320c57`, isolated recovery 143 tables/8 views/1 trigger and preservation, migration 044 **applied_and_rehearsed**, healthy source/worker/database and no unresolved transactions. HOLD control `78a552e3e7e8672f0ac5d8eaa6170c448820b410` separately acknowledged **naturally** 14:02:05Z by fresh Owner HTTPS with matching request/release. Live Lenovo Owner My Day displayed Assign Priority / Track priorities / Completed history; Owner GET assigned route `ok=true canAssign=true`, six eligible recipients, zero existing owner assignments. Public post-HOLD /api/release matched exact worker and /api/health returned production/database connected. Synthetic MariaDB/Chromium tested staff read/acknowledge/start/complete, permissions, delegation withdrawal, history and 390px reminders. No live customer modification, staff assignment, permission changes or fabricated acceptance. **State: production technical and Owner read-only visual QA verified; Owner acceptance and live Staff-role/write test separately outstanding.**
+
+## 17 December 2026 — Claude joins as permanent development partner; PR465–PR470 released
+
+**Owner direction (Stephan):** Claude and ChatGPT both continue TK2M development as partners; GitHub is the single source of truth; existing V4.2 procedures apply unchanged. Stephan and Gerda are both business owners (either may accept). Standing rule: every build is tested live with the owner watching. Claude operated the releases below as the single release operator, using Stephan's authenticated Owner Edge on SJLER-HP through the BUILT-T Desktop MCP. No competing operator was active (no GitHub activity from other workstreams since 16 Dec).
+
+| PR | Merge SHA | Integrated CI | Request / DEPLOY control | COMMITTED (worker boot) | Natural HOLD (ack) |
+|---|---|---|---|---|---|
+| [465](https://github.com/SjlerAi/talk2me/pull/465) Claude CLAUDE.md/HANDOVER.md | `1b249ee5…` | docs, shipped with 466 | n/a | n/a | n/a |
+| [466](https://github.com/SjlerAi/talk2me/pull/466) Assign Priority centred pop-up | `a8618317…` | 3/3 | `tk2m-pr466-assign-popup-20261217-01` / `74c37193` | 07:41:09Z | `e2cd8e6e` 07:44:06Z |
+| [467](https://github.com/SjlerAi/talk2me/pull/467) Owner Priorities v2 (acknowledge pop-up, waiting, completed, attention, per-staff pop-up) | `dca4dbfa…` | [50008403826](https://github.com/SjlerAi/talk2me/actions/runs/50008403826) 3/3 | `tk2m-pr467-owner-priorities-v2-20261217-01` / `2d42d522` | 08:23:24Z | `bdde9b16` 08:26:08Z |
+| [468](https://github.com/SjlerAi/talk2me/pull/468) teal Assign header, Owner view auto-refresh | `4fc865ff…` | [50012455075](https://github.com/SjlerAi/talk2me/actions/runs/50012455075) 3/3 | `tk2m-pr468-assign-popup-teal-refresh-20261217-01` / `a09f59f6` | 08:47:17Z | `367ab6c1` 08:50:06Z |
+| [469](https://github.com/SjlerAi/talk2me/pull/469) My Day right rail scrolls at every size; leftover rail My Upgrades removed | `d19988be…` | [50018010967](https://github.com/SjlerAi/talk2me/actions/runs/50018010967) 3/3 | `tk2m-pr469-myday-rail-scroll-20261217-01` / `edd6c8b1` | 09:19:19Z | `be2b972c` 09:24:04Z |
+| [470](https://github.com/SjlerAi/talk2me/pull/470) Outstanding Work rail max 10, View all pop-up | `738fcbbe…` | [50022523348](https://github.com/SjlerAi/talk2me/actions/runs/50022523348) 3/3 | `tk2m-pr470-outstanding-popup-20261217-01` / `1a8a3e75` | 09:45:20Z | `66822fad` 09:50:06Z |
+
+Every release: candidate CI 3/3, owner-directed merge, merge tree identical to PR head, fresh pre-flight Owner receipt, unique automatic request, `committed_awaiting_hold` with verified source/worker/health, fresh protected backup with integrity verified, isolated recovery **144 tables / 8 views / 1 trigger** (143 before migration 044) with row counts/views/triggers/cleanup verified, migration `not_required`, compare-and-swap HOLD and natural acknowledgement. Sanitized evidence comments are on each PR. **No migrations and no business-data changes.**
+
+Live QA (HP Owner Edge plus Lenovo Sjlertest staff account, clearly labelled TEST priorities only):
+- the teal acknowledge pop-up appeared on staff, and Esc does not skip it;
+- acknowledge, then action taken – waiting, then completed all reflected in the Owner view;
+- since PR468, the Owner view updates without a reload (observed live);
+- the Assign pop-up has a teal header and Choose staff sits inside its box;
+- the right rail scrolls with the mouse wheel to the bottom, also with My Upgrades open;
+- the Outstanding Work rail shows 10 items, and View all 70 opens the pop-up (opened and closed only; no Reply or Done on real items).
+
+Owner (Stephan) confirmed the priorities flow and look are working. Owner acceptance of the split-screen layout remains with Stephan.
+
+**Database commissioning (Claude):**
+- Claude independently verified ChatGPT's database handover against source, control history, CI and PR evidence.
+- The verified shared procedure is recorded in `docs/tk2m-development/DATABASE_CHANGE_PROCEDURE.md` (draft [PR471](https://github.com/SjlerAi/talk2me/pull/471)).
+- New regressions:
+  - next-migration admission and recovery-dialect test (offline);
+  - real 041→044 chain plus synthetic 045 rehearse/apply/preserve/replay-refusal on disposable MariaDB;
+  - read-only `tk2m_migration_manifest.py` for the DEPLOY migration object.
+  CI [50029477803](https://github.com/SjlerAi/talk2me/actions/runs/50029477803) 3/3.
+- Investigations resolved:
+  - no GitHub one-off data-fix route exists;
+  - the 331 inserts remain a read-only proposal;
+  - production restore is not part of the release engine.
+
+**Current state:** live `738fcbbecdbae550a3a1ca3d44ba6be5e1c127ab`, HOLD `66822fad` acknowledged. Release operator: Claude (owner-directed); hand over through the coordination issue before any other agent arms DEPLOY.
+
+**Next:**
+- Owner review of PR471;
+- Release B (optional waiting note and ⭐ Important flag) needs explicit owner migration approval for 045;
+- close superseded PRs #403/#390/#365 on owner direction;
+- deactivate the Sjlertest test account when testing ends.
