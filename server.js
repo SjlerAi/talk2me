@@ -13,6 +13,11 @@ const { startNightlyLogoutWorker, ensureNightlyLogoutSchema } = require('./src/s
 
 const app = express();
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(require('./src/middleware/security-headers').securityHeaders({
+  hsts: String(process.env.CRM_LIVE_MODE || '').trim().toLowerCase() === 'true' ||
+    String(process.env.CRM_STAGE_MODE || '').trim().toLowerCase() === 'true'
+}));
 
 const configuredBasePath = String(process.env.BASE_PATH || '/talk2me').trim();
 const BASE_PATH = configuredBasePath === '/' ? '' : '/' + configuredBasePath.split('/').filter(Boolean).join('/');
