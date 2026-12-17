@@ -316,11 +316,12 @@ async function assigned(db,user,query={}){
    "COALESCE(SUM(p.id IS NOT NULL AND p.completed_at IS NULL AND p.acknowledged_at IS NULL),0) not_acknowledged,"+
    "COALESCE(SUM(p.id IS NOT NULL AND p.completed_at IS NULL AND p.started_at IS NOT NULL),0) waiting,"+
    "COALESCE(SUM(p.id IS NOT NULL AND p.completed_at IS NULL AND p.due_on<?),0) overdue,"+
-   "COALESCE(SUM(p.completed_at IS NOT NULL AND DATE(p.completed_at)=?),0) completed_today "+
+   "COALESCE(SUM(p.completed_at IS NOT NULL AND DATE(p.completed_at)=?),0) completed_today,"+
+   "COALESCE(SUM(p.id IS NOT NULL AND p.completed_at IS NULL AND p.important=1),0) important_open "+
    "FROM staff_users s LEFT JOIN tk2m_owner_priorities p ON p.staff_id=s.id"+(owner?'':' AND p.sender_id=?')+
    " WHERE "+targets+" GROUP BY s.id,s.full_name ORDER BY s.full_name,s.id",
    owner?[today,today]:[today,today,actor.id]);
-  return {ok:true,canAssign,today,people:people.map(r=>({id:int(r.id),name:r.full_name,open:Number(r.open_count),notAcknowledged:Number(r.not_acknowledged),waiting:Number(r.waiting),overdue:Number(r.overdue),completedToday:Number(r.completed_today)}))};
+  return {ok:true,canAssign,today,people:people.map(r=>({id:int(r.id),name:r.full_name,open:Number(r.open_count),notAcknowledged:Number(r.not_acknowledged),waiting:Number(r.waiting),overdue:Number(r.overdue),completedToday:Number(r.completed_today),important:Number(r.important_open)}))};
  }
  let filter=tracking?(owner?'1=1':'p.sender_id=?'):'p.staff_id=?';
  const params=filter==='1=1'?[]:[actor.id];
@@ -329,17 +330,20 @@ async function assigned(db,user,query={}){
  const history=query.history==='1';
  const cursor=int(query.before);
  const [items]=await db.execute(
-  "SELECT p.id,p.staff_id,p.instruction,DATE_FORMAT(p.due_on,'%Y-%m-%d') due,s.full_name sender,t.full_name recipient,p.read_at,p.acknowledged_at,p.started_at,p.completed_at,"+times+" "+
+  "SELECT p.id,p.staff_id,p.instruction,DATE_FORMAT(p.due_on,'%Y-%m-%d') due,s.full_name sender,t.full_name recipient,p.read_at,p.acknowledged_at,p.started_at,p.completed_at,p.important,p.waiting_note,"+times+" "+
   "FROM tk2m_owner_priorities p LEFT JOIN staff_users s ON s.id=p.sender_id LEFT JOIN staff_users t ON t.id=p.staff_id WHERE "+filter+
-  (history?" AND p.completed_at IS NOT NULL "+(cursor?"AND p.id<? ":"")+"ORDER BY p.id DESC LIMIT 51":" AND p.completed_at IS NULL ORDER BY p.due_on,p.id"),
+  (history?" AND p.completed_at IS NOT NULL "+(cursor?"AND p.id<? ":"")+"ORDER BY p.id DESC LIMIT 51":" AND p.completed_at IS NULL ORDER BY p.important DESC,p.due_on,p.id"),
   history&&cursor?[...params,cursor]:params);
  const more=history&&items.length>50;
  if(more)items.pop();
+ for(const row of items)row.important=Number(row.important)===1;
  const staff=canAssign&&!tracking&&!history?(await db.execute('SELECT id,full_name FROM staff_users WHERE '+targets+' AND id<>? ORDER BY full_name,id',[actor.id]))[0]:[];
  return {ok:true,canAssign,today,staff,items,more};
 }
 async function assign(db,user,body={}){
  const {requestId,due,recipients}=body;
+ if(body.important!==undefined&&typeof body.important!=='boolean')throw fail(400,'Invalid Important choice.');
+ const important=body.important===true?1:0;
  const instruction=typeof body.instruction==='string'?body.instruction.trim():'';
  if(!Array.isArray(recipients)||!recipients.length||recipients.length>100||recipients.some(n=>!Number.isSafeInteger(n)||n<1||n===Number(user.id))||
     typeof requestId!=='string'||!uuid.test(requestId)||!instruction||instruction.length>500||
@@ -349,14 +353,14 @@ async function assign(db,user,body={}){
  return tx(db,async c=>{
   const actor=await activeActor(c,user,{lock:true,operational:true});
   if(actor.role!=='owner'&&!await delegation.allowedInTransaction(c,actor,capability))throw fail(403,'Assignment access required.');
-  const [prior]=await c.execute("SELECT staff_id,instruction,DATE_FORMAT(due_on,'%Y-%m-%d') due FROM tk2m_owner_priorities WHERE sender_id=? AND request_id=? ORDER BY staff_id",[actor.id,requestId]);
+  const [prior]=await c.execute("SELECT staff_id,instruction,DATE_FORMAT(due_on,'%Y-%m-%d') due,important FROM tk2m_owner_priorities WHERE sender_id=? AND request_id=? ORDER BY staff_id",[actor.id,requestId]);
   if(prior.length){
-   if(prior.length===ids.length&&prior.every((row,i)=>Number(row.staff_id)===ids[i]&&row.instruction===instruction&&row.due===due))return {ok:true,replayed:true};
+   if(prior.length===ids.length&&prior.every((row,i)=>Number(row.staff_id)===ids[i]&&row.instruction===instruction&&row.due===due&&Number(row.important)===important))return {ok:true,replayed:true};
    throw fail(409,'Request already used. Refresh before assigning.');
   }
   const [valid]=await c.execute('SELECT id FROM staff_users WHERE '+targets+' AND id IN ('+ids.map(()=>'?').join(',')+') ORDER BY id FOR UPDATE',ids);
   if(valid.length!==ids.length)throw fail(400,'Staff list changed. Refresh before assigning.');
-  for(const id of ids)await c.execute('INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on) VALUES(?,?,?,?,?)',[actor.id,requestId,id,instruction,due]);
+  for(const id of ids)await c.execute('INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on,important) VALUES(?,?,?,?,?,?)',[actor.id,requestId,id,instruction,due,important]);
   return {ok:true};
  });
 }
@@ -368,18 +372,22 @@ const transitions={
  waiting:{set:'started_at=CURRENT_TIMESTAMP(6)',when:'acknowledged_at IS NOT NULL AND started_at IS NULL'},
  done:{set:'started_at=COALESCE(started_at,CURRENT_TIMESTAMP(6)),completed_at=CURRENT_TIMESTAMP(6)',when:'acknowledged_at IS NOT NULL'}
 };
-async function transition(db,user,id,step){
+async function transition(db,user,id,step,note){
  if(!int(id))throw fail(400,'Invalid action.');
  const t=transitions[step];
+ // Optional short note only when marking "Action taken - waiting".
+ if(note!==undefined&&(step!=='waiting'||typeof note!=='string'||note.trim().length>500))throw fail(400,'Note must be 500 characters or fewer.');
+ const text=step==='waiting'&&typeof note==='string'&&note.trim()?note.trim():null;
  return tx(db,async c=>{
   const actor=await activeActor(c,user,{lock:true,operational:true});
-  const [result]=await c.execute('UPDATE tk2m_owner_priorities SET '+t.set+' WHERE id=? AND staff_id=? AND completed_at IS NULL AND '+t.when,[id,actor.id]);
+  const [result]=await c.execute('UPDATE tk2m_owner_priorities SET '+t.set+(step==='waiting'?',waiting_note=?':'')+' WHERE id=? AND staff_id=? AND completed_at IS NULL AND '+t.when,
+   step==='waiting'?[text,id,actor.id]:[id,actor.id]);
   if(!result.affectedRows)throw fail(409,'Priority unavailable or changed. Refresh your list.');
   return {ok:true};
  });
 }
-async function advance(db,user,{id,step}={}){
- if(Object.hasOwn(transitions,String(step)))return transition(db,user,id,step);
+async function advance(db,user,{id,step,note}={}){
+ if(Object.hasOwn(transitions,String(step)))return transition(db,user,id,step,note);
  const index=steps.indexOf(step);
  if(!int(id)||index<0)throw fail(400,'Invalid action.');
  return tx(db,async c=>{
@@ -390,4 +398,16 @@ async function advance(db,user,{id,step}={}){
   return {ok:true};
  });
 }
-Object.assign(module.exports,{assigned,assign,advance});
+async function setImportant(db,user,{id,important}={}){
+ if(!int(id)||typeof important!=='boolean')throw fail(400,'Invalid action.');
+ return tx(db,async c=>{
+  const actor=await activeActor(c,user,{lock:true,operational:true});
+  const owner=actor.role==='owner';
+  if(!owner&&!await delegation.allowedInTransaction(c,actor,capability))throw fail(403,'Assignment access required.');
+  const [result]=await c.execute('UPDATE tk2m_owner_priorities SET important=? WHERE id=? AND completed_at IS NULL'+(owner?'':' AND sender_id=?'),
+   owner?[important?1:0,id]:[important?1:0,id,actor.id]);
+  if(!result.affectedRows)throw fail(409,'Priority unavailable or changed. Refresh your list.');
+  return {ok:true,important};
+ });
+}
+Object.assign(module.exports,{assigned,assign,advance,setImportant});

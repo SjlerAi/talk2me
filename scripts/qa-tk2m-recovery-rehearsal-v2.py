@@ -362,7 +362,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert hashlib.sha1(("blob %d\0" % len(historical)).encode()+historical).hexdigest() == "7706de41dd9c759b604b3df6cf0d4cb158e7beba"
         candidate = plan.load_plan(actual_plan.read_bytes(), plan.repository_reader(str(ROOT.resolve())))
         assert candidate[:1] == plan.load_plan(historical, fixtures.read_file)
-        assert len(candidate) == 4 and candidate[3].id == "044_owner_priorities" and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
+        assert len(candidate) == 5 and candidate[4].id == "045_owner_priority_note_important" and candidate[3].id == "044_owner_priorities" and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
         prior_042_doc = copy.deepcopy(committed)
         prior_042_doc["migrations"] = prior_042_doc["migrations"][:2]
         prior_042_raw = (json.dumps(prior_042_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -486,12 +486,36 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         m = committed["migrations"][3]
         data = (ROOT / m["file"]).read_bytes()
         assert plan.digest(data) == m["sha256"]
+        prior_044 = dict(committed, migrations=committed["migrations"][:4])
         v = attempt(backup("exact-before-044", source_dump()), previous=plan.digest(raw_043),
-            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data}),
+            reviewed=(prior_044, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data}),
             request=REQUEST+"-exact-044", table_count=23)
         assert v["migration"]["newTables"] == ["tk2m_owner_priorities"] and v["migration"]["status"] == "applied"
         assert db(snapshot_query, SOURCE) == snapshot and db(grant_query, SOURCE) == grant_before
         empty()
+        # Exact 045: first additive ALTER on an existing, populated table.
+        raw_044 = (json.dumps(prior_044, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        (prior / "migrations" / "044_owner_priorities.sql").write_bytes(data)
+        (prior / "migrations" / "plan.json").write_bytes(raw_044)
+        db(data.decode(), SOURCE)
+        db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('044_owner_priorities.sql','" + m["sha256"] + "','fixture');"
+           "INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on) VALUES (1,'00000000-0000-4000-8000-000000000045',2,'Synthetic owner priority','2026-12-17');", SOURCE)
+        owner_query = "SELECT id,sender_id,request_id,staff_id,instruction,due_on,assigned_at,read_at,acknowledged_at,started_at,completed_at FROM tk2m_owner_priorities ORDER BY id;"
+        owner_before = db(owner_query, SOURCE)
+        m5 = committed["migrations"][4]
+        data5 = (ROOT / m5["file"]).read_bytes()
+        assert plan.digest(data5) == m5["sha256"]
+        v = attempt(backup("exact-before-045", source_dump()), previous=plan.digest(raw_044),
+            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data,
+                                  "045_owner_priority_note_important.sql":data5}),
+            request=REQUEST+"-exact-045", table_count=23)
+        assert v["migration"]["newTables"] == [] and v["migration"]["status"] == "applied"
+        assert set(v["migration"]["beforeSchemaSha256"]) == {"tk2m_owner_priorities"}
+        assert v["migration"]["beforeSchemaSha256"] != v["migration"]["afterSchemaSha256"]
+        assert db(owner_query, SOURCE) == owner_before and db(snapshot_query, SOURCE) == snapshot
+        assert db("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tk2m_owner_priorities' AND COLUMN_NAME IN ('waiting_note','important');", SOURCE) == "0"
+        empty()
+        print("TK2M_EXACT_045_RECOVERY_REHEARSAL_ADDITIVE_ALTER_PRESERVES_OWNER_PRIORITIES_PASS", flush=True)
     print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
     # Remaining legacy refusal cases deliberately use the pre-plan fixture.
     (prior / "migrations" / "plan.json").unlink()

@@ -24,6 +24,7 @@ async function migrate(db){
  const sql=read('migrations/042_staff_daily_priorities.sql');
  await db.query(read('migrations/041_staff_delegations.sql').replaceAll('BIGINT UNSIGNED','BIGINT'));
  await db.query(read('migrations/044_owner_priorities.sql'));
+ await db.query(read('migrations/045_owner_priority_note_important.sql'));
  await db.query('CREATE TABLE IF NOT EXISTS audit_log(staff_id INT,action_type TEXT,entity_type TEXT,entity_id INT,description TEXT,before_json TEXT,after_json TEXT)');
  await db.query(sql);assert.deepEqual(await snapshot(),before);
  const [[p]]=await db.query('SELECT COUNT(*) n FROM tk2m_staff_priorities'),[[a]]=await db.query('SELECT COUNT(*) n FROM tk2m_priority_audit');
@@ -70,6 +71,36 @@ async function exercise(db,browser){
  await assert.rejects(svc.assigned(db,staff,{tracking:'1',summary:'1'}),{status:403},'Staff cannot see the per-staff overview');
  await db.query('DELETE FROM tk2m_owner_priorities WHERE instruction=?',['QA v2 flow']);
  console.log('TK2M_OWNER_PRIORITY_ACK_WAITING_COMPLETED_FLOW_PASS');
+ // Note when waiting + Important (migration 045).
+ const plain={requestId:require('crypto').randomUUID(),instruction:'QA plain',recipients:[41],due:'2099-12-01'};
+ const star={requestId:require('crypto').randomUUID(),instruction:'QA important',recipients:[41],due:'2099-12-31',important:true};
+ await svc.assign(db,owner,plain);await svc.assign(db,owner,star);
+ assert.deepEqual(await svc.assign(db,owner,star),{ok:true,replayed:true},'Exact replay with the same Important choice');
+ await assert.rejects(svc.assign(db,owner,{...star,important:false}),{status:409},'Changed Important on a used request is refused');
+ await assert.rejects(svc.assign(db,owner,{...star,requestId:require('crypto').randomUUID(),important:'yes'}),{status:400});
+ let starList=(await svc.assigned(db,flowStaff)).items.filter(r=>r.instruction.startsWith('QA '));
+ assert.deepEqual(starList.map(r=>[r.instruction,r.important]),[['QA important',true],['QA plain',false]],'Important first even with a later due date');
+ const starItem=starList[0],plainItem=starList[1];
+ await svc.advance(db,flowStaff,{id:starItem.id,step:'acknowledge'});
+ await assert.rejects(svc.advance(db,flowStaff,{id:starItem.id,step:'acknowledge',note:'x'}),{status:400},'Note only with waiting');
+ await assert.rejects(svc.advance(db,flowStaff,{id:starItem.id,step:'waiting',note:'x'.repeat(501)}),{status:400});
+ await svc.advance(db,flowStaff,{id:starItem.id,step:'waiting',note:'  Phoned client, waiting for reply  '});
+ const tracked=(await svc.assigned(db,owner,{tracking:'1',staffId:'41'})).items.find(r=>r.id===starItem.id);
+ assert.equal(tracked.waiting_note,'Phoned client, waiting for reply');assert.equal(tracked.important,true);
+ assert.equal((await svc.assigned(db,owner,{tracking:'1',summary:'1'})).people.find(p=>p.id===41).important,1);
+ await svc.advance(db,flowStaff,{id:plainItem.id,step:'acknowledge'});
+ await svc.advance(db,flowStaff,{id:plainItem.id,step:'waiting'});
+ const [[plainRow]]=await db.query('SELECT waiting_note,important FROM tk2m_owner_priorities WHERE id=?',[plainItem.id]);
+ assert.equal(plainRow.waiting_note,null);assert.equal(Number(plainRow.important),0);
+ await assert.rejects(svc.setImportant(db,flowStaff,{id:plainItem.id,important:true}),{status:403},'Staff cannot mark Important');
+ await svc.setImportant(db,owner,{id:plainItem.id,important:true});
+ await assert.rejects(svc.setImportant(db,owner,{id:plainItem.id,important:'1'}),{status:400});
+ assert.ok((await svc.assigned(db,flowStaff)).items.filter(r=>r.instruction.startsWith('QA ')).every(r=>r.important));
+ await svc.setImportant(db,owner,{id:starItem.id,important:false});
+ await svc.advance(db,flowStaff,{id:starItem.id,step:'done'});
+ await assert.rejects(svc.setImportant(db,owner,{id:starItem.id,important:true}),{status:409},'Completed items are not changed');
+ await db.query('DELETE FROM tk2m_owner_priorities WHERE instruction IN (?,?)',['QA plain','QA important']);
+ console.log('TK2M_OWNER_PRIORITY_WAITING_NOTE_AND_IMPORTANT_FLOW_PASS');
  await db.query("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'work.assign_priorities','manager','2020-01-01',1)");
  await svc.assign(db,manager,{...batch,recipients:[10]});
  assert.equal((await svc.assigned(db,manager,{tracking:'1'})).items.length,1);
@@ -333,6 +364,7 @@ async function exercise(db,browser){
    if(url.pathname==='/api/tk2m/priorities/assigned'&&method==='GET')return route.fulfill({json:{...await svc.assigned(db,owner,Object.fromEntries(url.searchParams)),csrf:'synthetic-csrf'}});
    if(url.pathname==='/api/tk2m/priorities'&&method==='GET')return route.fulfill({json:{...await svc.getMine(db,owner),csrf:'synthetic-csrf'}});
    if(url.pathname==='/api/tk2m/priorities/assigned'&&method==='POST')return route.fulfill({json:await svc.assign(db,owner,route.request().postDataJSON())});
+   if(url.pathname==='/api/tk2m/priorities/assigned/important'&&method==='POST')return route.fulfill({json:await svc.setImportant(db,owner,route.request().postDataJSON())});
   }catch(e){if(!e.status||e.status>=500)console.error('Owner assign fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
   return route.abort();
  });
@@ -369,8 +401,11 @@ async function exercise(db,browser){
   await popup.getByText('Choose at least one staff member.',{exact:true}).waitFor();
   assert.equal(await popup.isVisible(),true,'Validation stays inside the open pop-up');
   await popup.getByRole('checkbox',{name:'QA Staff B'}).check();
+  await popup.getByRole('checkbox',{name:/Important — show first/}).check();
   await popup.getByRole('button',{name:'Send priority',exact:true}).click();
   await popup.waitFor({state:'hidden'});
+  const [[starred]]=await db.query('SELECT important FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
+  assert.equal(Number(starred.important),1,'Important stored with the priority');
   await ownerPage.getByText('Priority assigned to 1 staff.',{exact:true}).waitFor();
   await ownerPage.getByText(popupInstruction,{exact:true}).first().waitFor();
   // Owner attention section lists the new, not yet acknowledged priority, and
@@ -378,11 +413,19 @@ async function exercise(db,browser){
   const attentionBox=ownerPage.locator('.tk2m-prio-attention');
   await attentionBox.getByText(popupInstruction,{exact:true}).waitFor();
   await attentionBox.getByText(/1 not acknowledged|[0-9]+ not acknowledged/).first().waitFor();
-  await attentionBox.getByRole('button',{name:/^QA Staff B — /}).click();
+  const firstAttention=attentionBox.locator('.tk2m-prio-card').first();
+  await firstAttention.getByText(popupInstruction,{exact:true}).waitFor();
+  await firstAttention.getByText('⭐ Important').waitFor();
+  await attentionBox.getByRole('button',{name:/QA Staff B — /}).click();
   const staffPopup=ownerPage.getByRole('dialog',{name:'QA Staff B — Owner Priorities'});
   await staffPopup.waitFor({state:'visible'});
   await staffPopup.getByText(popupInstruction,{exact:true}).waitFor();
   await staffPopup.getByText(/Not acknowledged/).first().waitFor();
+  const starCard=staffPopup.locator('.tk2m-prio-card').filter({hasText:popupInstruction});
+  await starCard.getByRole('button',{name:'Remove important'}).click();
+  await starCard.getByRole('button',{name:'⭐ Mark important'}).waitFor();
+  const [[unstarred]]=await db.query('SELECT important FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
+  assert.equal(Number(unstarred.important),0,'Owner can remove Important from the per-staff pop-up');
   const staffBox=await staffPopup.boundingBox();
   assert.ok(staffBox.width>=1024*.85&&staffBox.x>=0&&staffBox.x+staffBox.width<=1025&&staffBox.y+staffBox.height<=561,'Per-staff pop-up is large and inside the window');
   await staffPopup.getByRole('button',{name:'Close',exact:true}).click();
@@ -400,7 +443,7 @@ async function exercise(db,browser){
   assert.equal(Number(cancelled.n),0,'Cancelled draft was never sent');
   // Staff: new Owner Priority pops up and must be acknowledged; then waiting / completed.
   const ackStaff={id:41,role:'staff'},ackInstruction='QA pop-up acknowledge';
-  await svc.assign(db,owner,{requestId:require('crypto').randomUUID(),instruction:ackInstruction,recipients:[41],due:'2099-12-31'});
+  await svc.assign(db,owner,{requestId:require('crypto').randomUUID(),instruction:ackInstruction,recipients:[41],due:'2099-12-31',important:true});
   const ackContext=await browser.newContext({viewport:{width:1024,height:560}}),ackPage=await ackContext.newPage(),ackErrors=[];
   ackPage.on('pageerror',e=>ackErrors.push(e.message));
   await ackContext.route('**/*',async route=>{
@@ -419,6 +462,7 @@ async function exercise(db,browser){
    const ackPopup=ackPage.getByRole('dialog',{name:'New priority from the Owner'});
    await ackPopup.waitFor({state:'visible',timeout:10000});
    await ackPopup.getByText(ackInstruction,{exact:true}).waitFor();
+   await ackPopup.getByText('⭐ Important').waitFor();
    await ackPage.keyboard.press('Escape');
    assert.equal(await ackPopup.isVisible(),true,'Escape cannot skip acknowledgement');
    await ackPopup.getByRole('button',{name:'Acknowledge',exact:true}).click();
@@ -429,7 +473,12 @@ async function exercise(db,browser){
    await ackCard.getByText(/· Acknowledged/).waitFor();
    assert.equal(await ackCard.getByRole('button',{name:'Acknowledge',exact:true}).count(),0);
    await ackCard.getByRole('button',{name:'Action taken – waiting',exact:true}).click();
+   await ackCard.getByRole('textbox',{name:'Waiting note (optional)'}).fill('QA phoned client, waiting for reply');
+   await ackCard.getByRole('button',{name:'Save – waiting',exact:true}).click();
    await ackCard.getByText(/Action taken – waiting since/).waitFor();
+   await ackCard.getByText('Note: QA phoned client, waiting for reply',{exact:true}).waitFor();
+   const [[noted]]=await db.query('SELECT waiting_note FROM tk2m_owner_priorities WHERE instruction=?',[ackInstruction]);
+   assert.equal(noted.waiting_note,'QA phoned client, waiting for reply');
    assert.equal(await ackCard.getByRole('button').count(),1,'Only Completed remains while waiting');
    await ackCard.getByRole('button',{name:'Completed',exact:true}).click();
    await ackCard.waitFor({state:'detached'});
