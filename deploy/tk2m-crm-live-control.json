@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr464-owner-priorities-20261216-02",
-  "release_branch": "release/tk2m-pr464-owner-priorities-20261216",
-  "release_sha": "29f58598fc2249451513f1607c3d5aef56dd3611",
+  "request_id": "tk2m-pr466-assign-popup-20261217-01",
+  "release_branch": "release/tk2m-pr466-assign-popup-20261217",
+  "release_sha": "a86183171898818a58653acca0db647cbb6a343d",
   "expected_previous_sha": "29f58598fc2249451513f1607c3d5aef56dd3611",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
