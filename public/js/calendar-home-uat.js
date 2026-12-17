@@ -370,7 +370,6 @@
         <aside class="t2m-home-agenda${tk2mPreview?' t2m-home-carry-panel':''}">
           ${tk2mPreview ? `
             ${isLive?`<section data-home-personal-priorities aria-label="My Priorities"></section>`:'' }
-            <button type="button" data-home-upgrades-carry aria-label="Open My Upgrades from outstanding work" aria-expanded="false">My Upgrades <b data-my-upgrade-count>—</b></button>
             <header class="t2m-home-carry-header">
               <div><span>Unfinished instructions from previous days</span><strong>Outstanding Work</strong></div>
               <b data-home-carry-count>0</b>
@@ -431,7 +430,7 @@
     const reminderForm = workspace.querySelector('[data-home-reminder-form]');
     const reminderStatus = workspace.querySelector('[data-home-reminder-status]');
     const upgradePanel=workspace.querySelector('[data-home-upgrade-panel]');
-    const upgradeButtons=workspace.querySelectorAll('[data-home-upgrades],[data-home-upgrades-carry]');
+    const upgradeButtons=workspace.querySelectorAll('[data-home-upgrades]');
     const setUpgradeExpanded=expanded=>upgradeButtons.forEach(b=>b.setAttribute('aria-expanded',String(expanded)));
     const upgrades=window.Talk2MeMyUpgrades?.mount(upgradePanel,{
       basePath,

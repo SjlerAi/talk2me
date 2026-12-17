@@ -546,3 +546,27 @@
     min-height:320px!important;min-width:0!important;
   }
 }
+
+/* TK2M 17 Dec 2026 (Stephan): the right-hand rail (My Priorities, staff
+   buttons, Outstanding Work, selected date) must always scroll, at every
+   window size, including split screen and with My Upgrades open above. */
+:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-carry-panel{
+ overflow-y:auto!important;overflow-x:hidden!important;scrollbar-width:thin;
+}
+:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-carry-panel>*{flex-shrink:0!important}
+/* Inner priority lists must hand the wheel on to the rail, not trap it. */
+:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-carry-panel .tk2m-prio-scroll{overscroll-behavior:auto!important}
+#talk2me-os:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-calendar{
+ overflow-y:auto!important;overflow-x:hidden!important;
+}
+/* Never squeeze the calendar and rail to nothing when My Upgrades is open:
+   the page scrolls instead. */
+@media (min-width:1251px){
+ #talk2me-os:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-calendar-layout{min-height:440px!important}
+}
+@media (max-width:1250px){
+ #talk2me-os:is(.t2m-tk2m-test-shell,.t2m-approved-home-shell) .t2m-home-agenda.t2m-home-carry-panel{
+  min-height:min(640px,calc(100dvh - 140px))!important;
+  max-height:calc(100dvh - 120px);
+ }
+}
