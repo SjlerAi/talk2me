@@ -48,4 +48,5 @@ router.get('/backoffice/daily-reminders',requireAuth,async(req,res,next)=>{
 router.get('/api/tk2m/priorities/assigned',requireAuth,handle(req=>priority.assigned(db,req.session.user,req.query)));
 router.post('/api/tk2m/priorities/assigned',requireAuth,handle(req=>priority.assign(db,req.session.user,req.body),{write:true}));
 router.post('/api/tk2m/priorities/assigned/status',requireAuth,handle(req=>priority.advance(db,req.session.user,req.body),{write:true}));
+router.post('/api/tk2m/priorities/assigned/important',requireAuth,handle(req=>priority.setImportant(db,req.session.user,req.body),{write:true}));
 module.exports=router;

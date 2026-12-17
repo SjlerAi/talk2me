@@ -30,3 +30,7 @@ cgi-bin/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Python bytecode caches (never commit)
+__pycache__/
+*.pyc

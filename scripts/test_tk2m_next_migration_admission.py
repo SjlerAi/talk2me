@@ -2,7 +2,7 @@
 """Offline commissioning regression for the NEXT additive TK2M migration.
 
 No database, network or production access. Uses the real committed migration
-chain (039/040 anchors, 041-044) plus a synthetic `045_qa_commissioning_probe`
+chain (039/040 anchors, 041 onward) plus a synthetic next `046_qa_commissioning_probe`
 that exists only in a temporary directory and is never committed or released.
 Proves, for any operator (ChatGPT or Claude):
 
@@ -31,7 +31,7 @@ import tk2m_migration_plan as plan  # noqa: E402
 import tk2m_migration_manifest as manifest  # noqa: E402
 
 ROOT = HERE.parent
-PROBE_ID = "045_qa_commissioning_probe"
+PROBE_ID = "046_qa_commissioning_probe"
 PROBE_FILE = PROBE_ID + ".sql"
 # Same shape as the planned Owner Priorities follow-up (optional note and
 # Important flag), plus one new empty table, to cover all commissioned forms.
@@ -62,7 +62,7 @@ def probe_descriptor(sql=PROBE_SQL, ident=PROBE_ID):
             "after": [{"sql": COLUMNS, "sha256": plan.digest(b"2\n")},
                       {"sql": TABLE, "sha256": plan.digest(b"1\n")},
                       {"sql": "SELECT COUNT(*) FROM tk2m_qa_commissioning_probe;", "sha256": plan.digest(b"0\n")}],
-            "preserve": list(prior["preserve"]) + [OWNER_ROWS], "triggers": []}
+            "preserve": list(prior["preserve"]) + ([] if OWNER_ROWS in prior["preserve"] else [OWNER_ROWS]), "triggers": []}
 
 
 def load_recovery_helper():
@@ -107,7 +107,7 @@ class NextMigrationAdmission(unittest.TestCase):
                       [["M", "migrations/plan.json"], ["A", "migrations/" + PROBE_FILE]])
         self.assertEqual(ok.returncode, 0, ok.stderr)
         described = json.loads(ok.stdout.decode().split(" ", 1)[1])
-        self.assertEqual([m["id"] for m in described["migrations"]][-2:], ["044_owner_priorities", PROBE_ID])
+        self.assertEqual([m["id"] for m in described["migrations"]][-2:], [real_plan()["migrations"][-1]["id"], PROBE_ID])
         wrong = self.cli("0" * 64, obj["sha256"], [["M", "migrations/plan.json"], ["A", "migrations/" + PROBE_FILE]])
         self.assertEqual(wrong.returncode, 1)
         extra = self.cli(obj["plan_sha256"], obj["sha256"],
@@ -166,10 +166,26 @@ class NextMigrationAdmission(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             manifest.manifest_object(str(self.cand), PROBE_FILE, str(self.prior))
 
-    def test_real_044_reproduces_pr464_manifest(self):
-        obj = manifest.manifest_object(str(self.prior), "044_owner_priorities.sql")
-        self.assertEqual(obj["sha256"], "fd2f0767a8e4f2fa6fa7debeb9c4f1c51311be99f50e591145212118eb2e856c")
-        self.assertEqual(obj["plan_sha256"], "bbe661ec08d2a38c72e70ffcbe8fef1d1cce8dc826ee8e14f289b2a2fdf0ee98")
+    def test_real_044_prefix_reproduces_pr464_digests(self):
+        doc = real_plan()
+        prefix = dict(doc, migrations=[m for m in doc["migrations"] if int(m["id"][:3]) <= 44])
+        self.assertEqual(plan.digest(manifest.canonical(prefix)),
+                         "bbe661ec08d2a38c72e70ffcbe8fef1d1cce8dc826ee8e14f289b2a2fdf0ee98")
+        self.assertEqual(plan.digest((ROOT / "migrations/044_owner_priorities.sql").read_bytes()),
+                         "fd2f0767a8e4f2fa6fa7debeb9c4f1c51311be99f50e591145212118eb2e856c")
+
+    def test_real_045_is_append_only_after_live_044(self):
+        doc = real_plan()
+        self.assertEqual(doc["migrations"][-1]["id"], "045_owner_priority_note_important")
+        prefix = dict(doc, migrations=doc["migrations"][:-1])
+        (self.prior / "migrations" / "plan.json").write_bytes(manifest.canonical(prefix))
+        (self.prior / "migrations" / "045_owner_priority_note_important.sql").unlink()
+        obj = manifest.manifest_object(str(ROOT), "045_owner_priority_note_important.sql", str(self.prior))
+        self.assertEqual(obj["plan_sha256"], plan.digest((ROOT / "migrations/plan.json").read_bytes()))
+        loaded = plan.load_plan((ROOT / "migrations/plan.json").read_bytes(), plan.repository_reader(str(ROOT)))
+        created, changed = load_recovery_helper().reviewed_migration_inventory(
+            plan, loaded[-1], {"tk2m_owner_priorities": 3, "schema_migrations": 7}, set())
+        self.assertEqual((created, changed), (set(), {"tk2m_owner_priorities"}))
 
 
 if __name__ == "__main__":

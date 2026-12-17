@@ -86,3 +86,14 @@
 .tk2m-prio-people{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .tk2m-prio-people h4{flex-basis:100%}
 .tk2m-prio-button.tk2m-prio-person.attention{border-color:#ac303a!important;color:#ac303a!important}
+
+/* Important priorities: amber star badge, amber edge, always listed first. */
+.tk2m-prio-star{display:inline-block;padding:1px 7px;border-radius:999px;background:#ffe08a;color:#5c3d00;font-size:12px;font-weight:800;vertical-align:1px}
+.tk2m-prio-card.important{border-left-color:#d89b00!important;background:#fffaf0!important}
+.tk2m-prio-note{margin:4px 0!important;padding:5px 8px;border-radius:6px;background:#eef6f6;color:#17202b;font-size:13px}
+.tk2m-prio-note-form{display:grid;gap:6px;margin:6px 0}
+.tk2m-prio-note-form[hidden]{display:none!important}
+.tk2m-prio-note-form>.tk2m-prio-button{justify-self:start}
+.tk2m-prio-important-choice{display:block;margin:8px 0 2px;font-weight:700}
+.tk2m-prio-important-choice input{width:auto!important;min-height:0!important;margin:0 6px 0 0!important;vertical-align:middle}
+.tk2m-prio-star-toggle{margin-top:4px}
