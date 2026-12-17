@@ -460,3 +460,25 @@ Owner (Stephan) confirmed the priorities flow and look are working. Owner accept
 - Release B (optional waiting note and ⭐ Important flag) needs explicit owner migration approval for 045;
 - close superseded PRs #403/#390/#365 on owner direction;
 - deactivate the Sjlertest test account when testing ends.
+
+## 17 December 2026 13:35 SAST — PR471 merged; PR473 (migration 045) and PR474 released and live-tested (Claude)
+
+- [PR471](https://github.com/SjlerAi/talk2me/pull/471): database commissioning tests, manifest helper and `DATABASE_CHANGE_PROCEDURE.md`. Merged `1e0aeb22` on owner direction; tests and docs only, shipped with PR473.
+- [PR473](https://github.com/SjlerAi/talk2me/pull/473): optional staff waiting note and Owner ⭐ Important (shown first).
+  - Owner approval for the schema change: Stephan, 12:34 SAST.
+  - **Additive migration 045** `045_owner_priority_note_important.sql` (SQL `1673871a…3b6e`, plan `e08ffb3e…040f`).
+  - Merge `b9b7a6f2…`, integrated CI [50035282026](https://github.com/SjlerAi/talk2me/actions/runs/50035282026) 3/3.
+  - DEPLOY `0868cb1c` carried the migration object produced by `tk2m_migration_manifest.py`.
+  - `committed_awaiting_hold` 10:58:04Z: migration **045 `applied_and_rehearsed`** with preservation verified; backup 10:56:22Z integrity verified; recovery 144/8/1 verified.
+  - Natural HOLD `ab58dbc7` 11:02:07Z.
+  - First additive ALTER on an existing table through the automatic route.
+- [PR474](https://github.com/SjlerAi/talk2me/pull/474): the Outstanding assignments list refreshes itself, a fix for a gap found during the PR473 live test.
+  - Merge `9cc75591…`, CI [50040337408](https://github.com/SjlerAi/talk2me/actions/runs/50040337408) 3/3.
+  - DEPLOY `0eca81fa`, COMMITTED 11:25:31Z, migration `not_required`, natural HOLD `ca68ba39` 11:28:06Z.
+- Live QA (HP Owner plus Lenovo Sjlertest, TEST priorities only):
+  - Important tick on send gave ⭐ first in the Outstanding and attention lists;
+  - staff acknowledged, then waiting with note "phoned client waiting for client"; the note appeared on the Owner screen without a reload;
+  - Remove and Mark important updated both lists and counts;
+  - Completed cleared it;
+  - after PR474, the top list changed to "No assignments" by itself (5 done today).
+- **Current state:** live `9cc75591c39285ff073170b439ef21811ea3682c`, HOLD `ca68ba39` acknowledged, migrations through 045 applied (next is 046). Release operator: Claude. Owner decisions: old PRs #403/#390/#365 left open; Sjlertest kept for live tests; Stephan will point ChatGPT to coordination issue #472.
