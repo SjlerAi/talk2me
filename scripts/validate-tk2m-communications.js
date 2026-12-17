@@ -84,8 +84,15 @@ function verifyReplyRefreshGuards(){
  const activePanel={querySelector(){return {};},set innerHTML(value){destructiveWrites++;}};
  const priority=vm.runInNewContext(segment('    function renderPriority()','    function showCarryFeedback')+';renderPriority',{tk2mPreview:true,workspace:{querySelector(){return activePanel;}},state:{carryBusy:false}});
  priority();
- const carry=vm.runInNewContext(segment('    function renderCarry()','    function renderFocus()')+';renderCarry',{tk2mPreview:true,carryList:activePanel,carryCount:{},state:{carryBusy:false}});
+ const carry=vm.runInNewContext(segment('    function renderCarry()','    function renderFocus()')+';renderCarry',{tk2mPreview:true,carryList:activePanel,carryCount:{},state:{carryBusy:false},renderCarryDialog(){}});
  carry();assert.equal(destructiveWrites,0,'Open draft forms must never be reconstructed');
+ // Outstanding Work pop-up: same draft protection, and the rail stays at most 10 items.
+ const carryDialogRender=vm.runInNewContext(segment('    function renderCarryDialog()','    function openCarryDialog()')+';renderCarryDialog',{carryDialog:{open:true,querySelector(sel){return sel==='[data-carry-dialog-list]'?activePanel:{};}},state:{carryBusy:false}});
+ carryDialogRender();assert.equal(destructiveWrites,0,'Open draft replies in the Outstanding Work pop-up must never be reconstructed');
+ assert(cal.includes('const CARRY_RAIL_LIMIT=10;'),'My Day rail shows at most 10 outstanding items');
+ assert(cal.includes('all.slice(0,CARRY_RAIL_LIMIT)'),'Rail must use the 10-item limit');
+ assert(cal.includes('data-carry-open-all')&&cal.includes('dialog.showModal()'),'View all must open the Outstanding Work pop-up');
+ assert(!cal.includes('carryExpanded'),'Outstanding Work must not expand inline in the rail');
  const unified=read('public/js/tk2m-unified-communications.js');
  assert(unified.includes('if(loading||hasOpenReply())return;'));
  assert(unified.indexOf('if(hasOpenReply())return;',unified.indexOf('async function load('))<unified.indexOf('list.replaceChildren()',unified.indexOf('async function load(')));

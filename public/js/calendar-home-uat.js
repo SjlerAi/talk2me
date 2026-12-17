@@ -410,7 +410,6 @@
       communications: [],
       outstanding: [],
       outstandingTotal: 0,
-      carryExpanded: false,
       carryBusy: false,
       attentionError: null,
       agendaExpanded: false,
@@ -629,30 +628,19 @@
         };
       });
     }
+    // Outstanding Work: the rail shows at most CARRY_RAIL_LIMIT items; the rest open in a
+    // large pop-up so the rail never fills with 70 instructions (Stephan, 17 Dec 2026).
+    const CARRY_RAIL_LIMIT=10;
+    let carryDialog=null;
     function showCarryFeedback(message,isError=false){
-      if(!carryFeedback)return;
-      carryFeedback.hidden=false;
-      carryFeedback.textContent=String(message||'');
-      carryFeedback.classList.toggle('is-error',!!isError);
+      for(const node of [carryFeedback,carryDialog?.open?carryDialog.querySelector('[data-carry-dialog-feedback]'):null]){
+        if(!node)continue;
+        node.hidden=false;
+        node.textContent=String(message||'');
+        node.classList.toggle('is-error',!!isError);
+      }
     }
-    function renderCarry(){
-      if(!tk2mPreview||!carryList||!carryCount||state.carryBusy||carryList.querySelector('[data-carry-form]:not([hidden])'))return;
-      const filtered=state.staffFilter&&isManagement&&state.scope==='team';
-      const all=filtered?state.outstanding.filter(item=>
-        staffKey({assignedTo:item.assignedTo,assignedName:item.recipient})===state.staffFilter)
-        :state.outstanding;
-      const total=filtered?all.length:state.outstandingTotal;
-      carryCount.textContent=String(total);
-      if(state.attentionError){
-        carryList.innerHTML='<div class="t2m-home-carry-empty">Outstanding work could not load. Open Communications to retry.</div>';
-        return;
-      }
-      if(!all.length){
-        carryList.innerHTML='<div class="t2m-home-carry-empty">Nothing carried over from previous days.</div>';
-        return;
-      }
-      const shown=state.carryExpanded?all:all.slice(0,5);
-      carryList.innerHTML=shown.map(item=>{
+    const carryItemHtml=item=>{
         const id=Number(item.id);
         const sender=shortStaffName(item.sender);
         const recipient=shortStaffName(item.recipient);
@@ -679,19 +667,15 @@
             </div>
           </form>
         </article>`;
-      }).join('')+(all.length>5
-        ?`<button type="button" class="t2m-home-carry-more" data-carry-expand>${state.carryExpanded?'Show fewer':'View all '+total+' outstanding'}</button>`
-        :'');
-      carryList.querySelector('[data-carry-expand]')?.addEventListener('click',()=>{
-        state.carryExpanded=!state.carryExpanded;
-        renderCarry();
-      });
-      carryList.querySelectorAll('[data-carry-upgrade]').forEach(button=>button.onclick=()=>{
+      };
+    function bindCarry(host,all){
+      host.querySelectorAll('[data-carry-upgrade]').forEach(button=>button.onclick=()=>{
+        const inDialog=host.closest('dialog');if(inDialog?.open)inDialog.close();
         const item=state.outstanding.find(row=>Number(row.id)===Number(button.dataset.carryUpgrade));
         if(item?.direction==='received')openMyUpgrades({worklist:item.worklistId});
         else if(item?.worklistId)openWorkWindow({id:'upgrade-list:'+item.worklistId,title:'Upgrade allocation',url:basePath+'/upgrade-worklists/'+item.worklistId,width:1050,height:700});
       });
-      carryList.querySelectorAll('[data-carry-reply]').forEach(button=>{
+      host.querySelectorAll('[data-carry-reply]').forEach(button=>{
         button.onclick=()=>{
           const item=button.closest('.t2m-home-carry-item');
           const form=item?.querySelector('[data-carry-form]');
@@ -700,13 +684,13 @@
           form.querySelector('textarea')?.focus();
         };
       });
-      carryList.querySelectorAll('[data-carry-cancel]').forEach(button=>{
+      host.querySelectorAll('[data-carry-cancel]').forEach(button=>{
         button.onclick=()=>{
           const form=button.closest('[data-carry-form]');
           if(form&&!state.carryBusy){form.hidden=true;form.reset();renderCarry();}
         };
       });
-      carryList.querySelectorAll('[data-carry-form]').forEach(form=>{
+      host.querySelectorAll('[data-carry-form]').forEach(form=>{
         form.addEventListener('submit',async event=>{
           event.preventDefault();
           if(state.carryBusy)return;
@@ -727,7 +711,7 @@
           finally{state.carryBusy=false;}
         });
       });
-      carryList.querySelectorAll('[data-carry-done]').forEach(button=>{
+      host.querySelectorAll('[data-carry-done]').forEach(button=>{
         button.onclick=async()=>{
           if(state.carryBusy)return;
           const taskId=Number(button.dataset.carryDone);
@@ -755,6 +739,69 @@
           }finally{state.carryBusy=false;}
         };
       });
+    }
+    function carryRows(){
+      const filtered=state.staffFilter&&isManagement&&state.scope==='team';
+      const all=filtered?state.outstanding.filter(item=>
+        staffKey({assignedTo:item.assignedTo,assignedName:item.recipient})===state.staffFilter)
+        :state.outstanding;
+      return {all,total:filtered?all.length:state.outstandingTotal};
+    }
+    function ensureCarryDialog(){
+      if(carryDialog)return carryDialog;
+      carryDialog=document.createElement('dialog');
+      carryDialog.className='t2m-home-carry-dialog';
+      carryDialog.setAttribute('aria-labelledby','t2m-home-carry-dialog-title');
+      carryDialog.innerHTML=`<header class="t2m-home-carry-dialog-head">
+          <div><span>Unfinished instructions from previous days</span><strong id="t2m-home-carry-dialog-title">Outstanding Work</strong></div>
+          <b data-carry-dialog-count>0</b>
+          <button type="button" data-carry-dialog-close>Close</button>
+        </header>
+        <div class="t2m-home-carry-feedback" data-carry-dialog-feedback role="status" aria-live="polite" hidden></div>
+        <p class="t2m-home-carry-dialog-note" data-carry-dialog-note hidden></p>
+        <div class="t2m-home-carry-dialog-list" data-carry-dialog-list></div>`;
+      carryDialog.querySelector('[data-carry-dialog-close]').addEventListener('click',()=>carryDialog.close());
+      carryDialog.addEventListener('close',()=>{const f=carryDialog.querySelector('[data-carry-dialog-feedback]');f.hidden=true;f.textContent='';renderCarry();});
+      (carryList.closest('section.t2m-home-calendar')||carryList.parentElement).append(carryDialog);
+      return carryDialog;
+    }
+    function renderCarryDialog(){
+      if(!carryDialog?.open||state.carryBusy)return;
+      const list=carryDialog.querySelector('[data-carry-dialog-list]');
+      if(list.querySelector('[data-carry-form]:not([hidden])'))return;
+      const {all,total}=carryRows();
+      carryDialog.querySelector('[data-carry-dialog-count]').textContent=String(total);
+      const note=carryDialog.querySelector('[data-carry-dialog-note]');
+      note.hidden=!(total>all.length);
+      note.textContent=total>all.length?'Showing the latest '+all.length+' of '+total+'. Open Communications for older items.':'';
+      list.innerHTML=all.length?all.map(carryItemHtml).join('').replaceAll('"carry-reply-','"carry-dialog-reply-'):'<div class="t2m-home-carry-empty">Nothing carried over from previous days.</div>';
+      bindCarry(list,all);
+    }
+    function openCarryDialog(){
+      const dialog=ensureCarryDialog();
+      if(!dialog.open)dialog.showModal();
+      renderCarryDialog();
+      dialog.querySelector('[data-carry-dialog-close]')?.focus();
+    }
+    function renderCarry(){
+      renderCarryDialog();
+      if(!tk2mPreview||!carryList||!carryCount||state.carryBusy||carryList.querySelector('[data-carry-form]:not([hidden])'))return;
+      const {all,total}=carryRows();
+      carryCount.textContent=String(total);
+      if(state.attentionError){
+        carryList.innerHTML='<div class="t2m-home-carry-empty">Outstanding work could not load. Open Communications to retry.</div>';
+        return;
+      }
+      if(!all.length){
+        carryList.innerHTML='<div class="t2m-home-carry-empty">Nothing carried over from previous days.</div>';
+        return;
+      }
+      const shown=all.slice(0,CARRY_RAIL_LIMIT);
+      carryList.innerHTML=shown.map(carryItemHtml).join('')+(total>shown.length
+        ?`<button type="button" class="t2m-home-carry-more" data-carry-open-all>View all ${total} outstanding</button>`
+        :'');
+      carryList.querySelector('[data-carry-open-all]')?.addEventListener('click',openCarryDialog);
+      bindCarry(carryList,all);
     }
     function renderFocus() {
       if (!tk2mPreview) return;
