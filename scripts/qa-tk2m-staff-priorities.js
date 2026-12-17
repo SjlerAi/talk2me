@@ -414,10 +414,10 @@ async function exercise(db,browser){
    const [[acked]]=await db.query('SELECT read_at,acknowledged_at,started_at,completed_at FROM tk2m_owner_priorities WHERE instruction=?',[ackInstruction]);
    assert.ok(acked.read_at&&acked.acknowledged_at&&!acked.started_at&&!acked.completed_at,'Acknowledge records seen and accepted only');
    const ackCard=ackPage.locator('.tk2m-prio-assigned .tk2m-prio-card').filter({hasText:ackInstruction});
-   await ackCard.getByText(/Acknowledged/).waitFor();
+   await ackCard.getByText(/· Acknowledged/).waitFor();
    assert.equal(await ackCard.getByRole('button',{name:'Acknowledge',exact:true}).count(),0);
    await ackCard.getByRole('button',{name:'Action taken – waiting',exact:true}).click();
-   await ackCard.getByText(/Action taken – waiting/).first().waitFor();
+   await ackCard.getByText(/Action taken – waiting since/).waitFor();
    assert.equal(await ackCard.getByRole('button').count(),1,'Only Completed remains while waiting');
    await ackCard.getByRole('button',{name:'Completed',exact:true}).click();
    await ackCard.waitFor({state:'detached'});
