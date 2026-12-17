@@ -74,7 +74,11 @@
 .tk2m-prio-ack-dialog::backdrop,.tk2m-prio-staff-dialog::backdrop{background:rgba(15,30,50,.45)}
 .tk2m-prio-ack-head{padding:14px 16px;background:#38a8ae;color:#17202b}
 .tk2m-prio-ack-head h3{margin:0!important;font-size:16px!important;color:#17202b!important}
-.tk2m-prio-staff-dialog .tk2m-prio-assign-head{background:#38a8ae}
+.tk2m-prio-staff-dialog .tk2m-prio-assign-head,.tk2m-prio-assign-dialog .tk2m-prio-assign-head{background:#38a8ae;border-bottom-color:#17656a}
+.tk2m-prio-assign-dialog{border-color:#17656a!important}
+/* "Choose staff" sits inside its box, not on the border line. */
+.tk2m-prio-assign-body fieldset>legend{float:left;width:100%;margin:0 0 4px!important;padding:0!important;font-weight:600;color:#17202b}
+.tk2m-prio-assign-body fieldset>legend+*,.tk2m-prio-assign-body fieldset>label{clear:left}
 .tk2m-prio-ack-dialog .tk2m-prio-assign-body,.tk2m-prio-staff-dialog .tk2m-prio-assign-body{flex:1 1 auto;min-height:0;overflow:auto}
 .tk2m-prio-attention{margin-top:9px;padding-top:10px;border-top:1px solid #d8dee8}
 .tk2m-prio-attention h4{margin:6px 0!important;font-size:14px!important;color:#17202b!important}

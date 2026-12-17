@@ -349,6 +349,12 @@ async function exercise(db,browser){
   };
   await open.click();await popup.waitFor({state:'visible'});
   await fits(1024,560,'Reduced desktop window');
+  // Same teal header as the other priority pop-ups; "Choose staff" sits inside its box.
+  assert.equal(await popup.locator('.tk2m-prio-assign-head').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(56, 168, 174)','Assign pop-up header is priority teal');
+  const fieldBox=await popup.locator('fieldset').boundingBox(),legendBox=await popup.locator('fieldset > legend').boundingBox();
+  assert.ok(legendBox.y>=fieldBox.y+1&&legendBox.x>=fieldBox.x+1,'Choose staff is inside the staff box, not on its border');
+  const firstChoice=await popup.getByRole('checkbox').first().boundingBox();
+  assert.ok(firstChoice.y>=legendBox.y+legendBox.height-1,'Staff names start below Choose staff');
   await popup.getByRole('checkbox',{name:'QA Staff B'}).check();
   await popup.getByRole('textbox',{name:'Instruction'}).fill(cancelledInstruction);
   await popup.getByRole('button',{name:'Cancel',exact:true}).click();
@@ -381,6 +387,12 @@ async function exercise(db,browser){
   assert.ok(staffBox.width>=1024*.85&&staffBox.x>=0&&staffBox.x+staffBox.width<=1025&&staffBox.y+staffBox.height<=561,'Per-staff pop-up is large and inside the window');
   await staffPopup.getByRole('button',{name:'Close',exact:true}).click();
   await staffPopup.waitFor({state:'detached'});
+  // Staff acknowledges on another machine: Refresh must update the Owner view without a page reload.
+  const [[sentRow]]=await db.query('SELECT id FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
+  await svc.advance(db,{id:20,role:'staff'},{id:sentRow.id,step:'acknowledge'});
+  await ownerPage.getByRole('button',{name:'Refresh',exact:true}).click();
+  await attentionBox.locator('.tk2m-prio-card').filter({hasText:popupInstruction}).getByText(/Acknowledged/).waitFor({timeout:5000});
+  console.log('TK2M_OWNER_VIEW_REFRESHES_AFTER_STAFF_ACKNOWLEDGES_PASS');
   console.log('TK2M_OWNER_ATTENTION_AND_PER_STAFF_POPUP_PASS');
   const [sent]=await db.query('SELECT sender_id,staff_id FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
   assert.deepEqual(sent.map(r=>[Number(r.sender_id),Number(r.staff_id)]),[[1,20]],'Exactly one priority from the Owner to the chosen staff member');
