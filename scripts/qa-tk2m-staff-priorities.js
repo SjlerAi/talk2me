@@ -436,6 +436,11 @@ async function exercise(db,browser){
   await ownerPage.getByRole('button',{name:'Refresh',exact:true}).click();
   await attentionBox.locator('.tk2m-prio-card').filter({hasText:popupInstruction}).getByText(/Acknowledged/).waitFor({timeout:5000});
   console.log('TK2M_OWNER_VIEW_REFRESHES_AFTER_STAFF_ACKNOWLEDGES_PASS');
+  // Without any click, the shown Outstanding assignments list catches up on its own.
+  await svc.advance(db,{id:20,role:'staff'},{id:sentRow.id,step:'waiting',note:'QA auto refresh'});
+  const reportCard=ownerPage.locator('.tk2m-prio-assigned h4',{hasText:'Outstanding assignments'}).locator('xpath=..').locator('.tk2m-prio-card').filter({hasText:popupInstruction});
+  await reportCard.getByText('Note: QA auto refresh',{exact:true}).waitFor({timeout:45000});
+  console.log('TK2M_OUTSTANDING_ASSIGNMENTS_LIST_AUTO_REFRESH_PASS');
   console.log('TK2M_OWNER_ATTENTION_AND_PER_STAFF_POPUP_PASS');
   const [sent]=await db.query('SELECT sender_id,staff_id FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
   assert.deepEqual(sent.map(r=>[Number(r.sender_id),Number(r.staff_id)]),[[1,20]],'Exactly one priority from the Owner to the chosen staff member');
