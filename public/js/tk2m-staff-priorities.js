@@ -211,7 +211,11 @@
    }catch(err){banner(feedback,err.message,true);section.append(feedback);}
   }
   void render();
-  document.addEventListener('tk2m-assignment-change',()=>{if(section.isConnected)void render();});
+  // Staff acknowledge on their own machines, so the Owner view must look again by itself.
+  const onChange=()=>{if(section.isConnected)void render();else stop();};
+  const timer=setInterval(()=>{if(!section.isConnected)stop();else if(!document.hidden&&!document.querySelector('dialog[open]')&&!section.contains(document.activeElement))void render();},30000);
+  function stop(){clearInterval(timer);document.removeEventListener('tk2m-assignment-change',onChange);}
+  document.addEventListener('tk2m-assignment-change',onChange);
   return section;
  }
  // Big pop-up with one staff member's Owner Priorities: open first, then completed.
@@ -363,8 +367,10 @@
     form.reset();due.value=value.today;banner(feedback,'');form.hidden=true;requestId=crypto.randomUUID();
     if(toggle.isConnected)toggle.focus();
    });
-   const report=el('div');
+   const report=el('div');let shown=null;
+   document.addEventListener('tk2m-assignment-change',()=>{if(report.isConnected&&shown!==null)void track(shown);});
    async function track(history,before){
+    if(!before)shown=Boolean(history);
     const result=await request('/assigned?tracking=1'+(history?'&history=1':'')+(before?'&before='+before:''));
     if(!before)report.replaceChildren(el('h4','',history?'Completed assignments':'Outstanding assignments'));
     report.querySelector('[data-more]')?.remove();
@@ -394,7 +400,7 @@
  function mount(root){
   if(!root||root.dataset.priorityMounted==='1')return;root.dataset.priorityMounted='1';root.classList.add('tk2m-prio-panel');
   const header=el('div','tk2m-prio-header');header.append(el('h3','','My Priorities'));
-  const refresh=button('Refresh','tk2m-prio-button',()=>void load(true));header.append(button('View My List','tk2m-prio-button current-list',()=>{
+  const refresh=button('Refresh','tk2m-prio-button',()=>{void load(true);document.dispatchEvent(new Event('tk2m-assignment-change'));});header.append(button('View My List','tk2m-prio-button current-list',()=>{
    if(window.Talk2MeCommunications?.openMyList)void window.Talk2MeCommunications.openMyList();
    else banner(feedback,'My List unavailable. Refresh the CRM and try again.',true);
   }),refresh);root.append(header);
