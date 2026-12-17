@@ -409,6 +409,11 @@
    });
    const report=el('div');let shown=null;
    document.addEventListener('tk2m-assignment-change',()=>{if(report.isConnected&&shown!==null)void track(shown);});
+   // Staff act on their own machines: keep the shown Outstanding/Completed list current too.
+   const reportTimer=setInterval(()=>{
+    if(!report.isConnected){clearInterval(reportTimer);return;}
+    if(shown!==null&&!document.hidden&&!document.querySelector('dialog[open]')&&!report.contains(document.activeElement))void track(shown);
+   },30000);
    async function track(history,before){
     if(!before)shown=Boolean(history);
     const result=await request('/assigned?tracking=1'+(history?'&history=1':'')+(before?'&before='+before:''));
