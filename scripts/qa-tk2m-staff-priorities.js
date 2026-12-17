@@ -291,5 +291,68 @@ async function exercise(db,browser){
   console.log('TK2M_REOPEN_MORNING_LIST_PRESERVES_SCHEDULED_ACK_AND_PRIORITIES_PASS');
  }finally{await morningContext.close();}
  console.log('TK2M_MORNING_OPTIONAL_BOTTOM_PLANNER_FIRST_DAY_ATOMIC_PRESERVATION_PASS');
+ // Owner "Assign Priority" must open as a centred pop-up that stays fully
+ // visible in a reduced desktop window and on a phone, then close on send.
+ const ownerJs=read('public/js/tk2m-staff-priorities.js'),ownerCss=read('public/css/tk2m-staff-priorities.css');
+ const popupInstruction='QA owner pop-up assignment',cancelledInstruction='QA cancelled pop-up draft';
+ const ownerContext=await browser.newContext({viewport:{width:1024,height:560}}),ownerPage=await ownerContext.newPage(),ownerErrors=[];
+ ownerPage.on('pageerror',e=>ownerErrors.push(e.message));
+ await ownerContext.route('**/*',async route=>{
+  const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
+  if(url.pathname==='/qa-owner-assign')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+ownerCss+'</style></head><body style="margin:0"><div style="height:500px">Calendar placeholder</div><section id="qa-owner-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:owner,basePath:''})+'</script><script>'+ownerJs+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-owner-priorities"));</script></body></html>'});
+  try{
+   const method=route.request().method();
+   if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
+   if(url.pathname==='/api/tk2m/priorities/assigned'&&method==='GET')return route.fulfill({json:{...await svc.assigned(db,owner,Object.fromEntries(url.searchParams)),csrf:'synthetic-csrf'}});
+   if(url.pathname==='/api/tk2m/priorities'&&method==='GET')return route.fulfill({json:{...await svc.getMine(db,owner),csrf:'synthetic-csrf'}});
+   if(url.pathname==='/api/tk2m/priorities/assigned'&&method==='POST')return route.fulfill({json:await svc.assign(db,owner,route.request().postDataJSON())});
+  }catch(e){if(!e.status||e.status>=500)console.error('Owner assign fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+  return route.abort();
+ });
+ try{
+  await ownerPage.goto('https://crm.tk2m.co.za/qa-owner-assign');
+  const open=ownerPage.getByRole('button',{name:'Assign Priority',exact:true});await open.waitFor();
+  const popup=ownerPage.getByRole('dialog',{name:'Assign Priority'});
+  const fits=async(width,height,label)=>{
+   const box=await popup.boundingBox();
+   assert.ok(box&&box.x>=0&&box.y>=0&&box.x+box.width<=width+1&&box.y+box.height<=height+1,label+': pop-up fits the window');
+   assert.ok(Math.abs(box.x+box.width/2-width/2)<=2,label+': pop-up is centred');
+   const sendBox=await popup.getByRole('button',{name:'Send priority',exact:true}).boundingBox();
+   assert.ok(sendBox&&sendBox.y>=0&&sendBox.y+sendBox.height<=height+1,label+': Send is visible without scrolling the page');
+  };
+  await open.click();await popup.waitFor({state:'visible'});
+  await fits(1024,560,'Reduced desktop window');
+  await popup.getByRole('checkbox',{name:'QA Staff B'}).check();
+  await popup.getByRole('textbox',{name:'Instruction'}).fill(cancelledInstruction);
+  await popup.getByRole('button',{name:'Cancel',exact:true}).click();
+  await popup.waitFor({state:'hidden'});
+  await open.click();await popup.waitFor({state:'visible'});
+  assert.equal(await popup.getByRole('checkbox',{name:'QA Staff B'}).isChecked(),false,'Cancelled draft recipients are cleared');
+  assert.equal(await popup.getByRole('textbox',{name:'Instruction'}).inputValue(),'','Cancelled draft text is cleared');
+  await ownerPage.keyboard.press('Escape');await popup.waitFor({state:'hidden'});
+  await open.click();await popup.waitFor({state:'visible'});
+  await popup.getByRole('textbox',{name:'Instruction'}).fill(popupInstruction);
+  await popup.getByRole('button',{name:'Send priority',exact:true}).click();
+  await popup.getByText('Choose at least one staff member.',{exact:true}).waitFor();
+  assert.equal(await popup.isVisible(),true,'Validation stays inside the open pop-up');
+  await popup.getByRole('checkbox',{name:'QA Staff B'}).check();
+  await popup.getByRole('button',{name:'Send priority',exact:true}).click();
+  await popup.waitFor({state:'hidden'});
+  await ownerPage.getByText('Priority assigned to 1 staff.',{exact:true}).waitFor();
+  await ownerPage.getByText(popupInstruction,{exact:true}).waitFor();
+  const [sent]=await db.query('SELECT sender_id,staff_id FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
+  assert.deepEqual(sent.map(r=>[Number(r.sender_id),Number(r.staff_id)]),[[1,20]],'Exactly one priority from the Owner to the chosen staff member');
+  const [[cancelled]]=await db.query('SELECT COUNT(*) n FROM tk2m_owner_priorities WHERE instruction=?',[cancelledInstruction]);
+  assert.equal(Number(cancelled.n),0,'Cancelled draft was never sent');
+  await ownerPage.setViewportSize({width:390,height:700});
+  await open.click();await popup.waitFor({state:'visible'});
+  await fits(390,700,'Phone');
+  await popup.getByRole('button',{name:'Cancel',exact:true}).click();await popup.waitFor({state:'hidden'});
+  assert.deepEqual(ownerErrors,[]);
+  console.log('TK2M_OWNER_ASSIGN_PRIORITY_CENTRED_POPUP_PASS');
+ }finally{
+  await ownerContext.close();
+  await db.query('DELETE FROM tk2m_owner_priorities WHERE instruction IN (?,?)',[popupInstruction,cancelledInstruction]);
+ }
 }
 module.exports={migrate,exercise};
