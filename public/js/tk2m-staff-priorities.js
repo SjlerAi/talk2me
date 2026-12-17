@@ -168,6 +168,121 @@
   }
   return wrapper;
  }
+ function stateText(row){
+  if(row.completed_at)return 'Completed'+(row.completed_when?' '+row.completed_when:'');
+  if(row.started_at)return 'Action taken – waiting'+(row.started_when?' since '+row.started_when:'');
+  if(row.acknowledged_at)return 'Acknowledged'+(row.acknowledged_when?' '+row.acknowledged_when:'');
+  return 'Not acknowledged';
+ }
+ function trackingCard(row,today){
+  const box=el('article','tk2m-prio-card');
+  box.style.cssText='padding:10px;margin:6px 0;border-left:4px solid #ac303a;background:#f3f7fc;color:#163451';
+  box.append(el('strong','',row.recipient+' · from '+row.sender),el('p','',row.instruction),
+   el('p','','Due '+row.due+' · '+stateText(row)+(!row.completed_at&&row.due<today?' · Overdue':'')));
+  if(row.assigned_when)box.append(el('p','tk2m-prio-meta','Sent '+row.assigned_when));
+  return box;
+ }
+ // Owner (or delegate): what needs attention first, then one button per staff member.
+ function attention(host){
+  const section=el('section','tk2m-prio-attention');host.append(section);
+  const feedback=el('p','tk2m-prio-feedback');feedback.hidden=true;
+  async function render(){
+   try{
+    const [open,summary]=await Promise.all([request('/assigned?tracking=1'),request('/assigned?tracking=1&summary=1')]);
+    const today=open.today,items=open.items;
+    const notAck=items.filter(r=>!r.acknowledged_at);
+    const overdue=items.filter(r=>r.acknowledged_at&&r.due<today);
+    const dueToday=items.filter(r=>r.acknowledged_at&&!r.started_at&&r.due===today);
+    const waiting=items.filter(r=>r.started_at).length;
+    section.replaceChildren(el('h4','','Owner Priorities — needs your attention'),
+     el('p','tk2m-prio-meta',notAck.length+' not acknowledged · '+overdue.length+' overdue · '+dueToday.length+' due today · '+waiting+' action taken – waiting · '+items.length+' open'));
+    const list=[...notAck,...overdue,...dueToday];
+    for(const row of list.slice(0,10))section.append(trackingCard(row,today));
+    if(list.length>10)section.append(el('p','tk2m-prio-meta','+'+(list.length-10)+' more — open a staff member below.'));
+    if(!list.length)section.append(el('p','tk2m-prio-meta','Nothing needs your attention.'));
+    const people=el('div','tk2m-prio-people');
+    people.append(el('h4','','Staff members'));
+    for(const person of summary.people){
+     const label=person.name+' — '+person.open+' open'+(person.notAcknowledged?' · '+person.notAcknowledged+' not acknowledged':'')+(person.overdue?' · '+person.overdue+' overdue':'')+(person.completedToday?' · '+person.completedToday+' done today':'');
+     const b=button(label,'tk2m-prio-button tk2m-prio-person'+(person.notAcknowledged||person.overdue?' attention':''),()=>void staffDialog(person));
+     people.append(b);
+    }
+    section.append(people,feedback);
+   }catch(err){banner(feedback,err.message,true);section.append(feedback);}
+  }
+  void render();
+  document.addEventListener('tk2m-assignment-change',()=>{if(section.isConnected)void render();});
+  return section;
+ }
+ // Big pop-up with one staff member's Owner Priorities: open first, then completed.
+ async function staffDialog(person){
+  const dialog=el('dialog','tk2m-prio-staff-dialog');
+  const titleId='tk2m-prio-staff-title-'+person.id;dialog.setAttribute('aria-labelledby',titleId);
+  const head=el('div','tk2m-prio-assign-head'),h=el('h3','',person.name+' — Owner Priorities');h.id=titleId;head.append(h);
+  const body=el('div','tk2m-prio-assign-body'),actions=el('div','tk2m-prio-assign-actions');
+  actions.append(button('Close','tk2m-prio-button',()=>dialog.close()));
+  dialog.append(head,body,actions);document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove());
+  body.append(el('p','tk2m-prio-meta','Loading…'));
+  dialog.showModal();
+  try{
+   const [open,done]=await Promise.all([request('/assigned?tracking=1&staffId='+person.id),request('/assigned?tracking=1&history=1&staffId='+person.id)]);
+   body.replaceChildren(el('h4','','Open ('+open.items.length+')'));
+   for(const row of open.items)body.append(trackingCard(row,open.today));
+   if(!open.items.length)body.append(el('p','tk2m-prio-meta','No open Owner Priorities.'));
+   body.append(el('h4','','Completed (latest '+done.items.length+')'));
+   for(const row of done.items)body.append(trackingCard(row,done.today));
+   if(!done.items.length)body.append(el('p','tk2m-prio-meta','None completed yet.'));
+  }catch(err){body.replaceChildren(el('p','tk2m-prio-feedback tk2m-prio-error',err.message));}
+ }
+ // Staff: a new Owner Priority pops up within ~15 seconds and must be acknowledged.
+ function startAcknowledgeWatch(){
+  if(cfg.priorityPopup===false||String(cfg.user?.role||'').toLowerCase()==='owner')return;
+  let dialog=null,list=null,busy=false;
+  const shown=new Map();
+  function ensure(){
+   if(dialog)return;
+   dialog=el('dialog','tk2m-prio-ack-dialog');dialog.setAttribute('aria-labelledby','tk2m-prio-ack-title');
+   const head=el('div','tk2m-prio-ack-head'),h=el('h3','','New priority from the Owner');h.id='tk2m-prio-ack-title';head.append(h);
+   list=el('div','tk2m-prio-assign-body');
+   dialog.append(head,list);document.body.append(dialog);
+   dialog.addEventListener('cancel',e=>e.preventDefault());
+  }
+  function add(row){
+   if(shown.has(row.id))return;
+   const box=el('article','tk2m-prio-card');shown.set(row.id,box);
+   box.style.cssText='padding:10px;margin:6px 0;border-left:4px solid #ac303a;background:#f3f7fc;color:#163451';
+   const feedback=el('p','tk2m-prio-feedback');feedback.hidden=true;
+   const ack=button('Acknowledge','tk2m-prio-button primary',async e=>{
+    const b=e.currentTarget;b.disabled=true;
+    try{
+     await request('/assigned/status',{id:row.id,step:'acknowledge'});
+     box.remove();shown.delete(row.id);
+     if(!list.querySelector('.tk2m-prio-card'))dialog.close();
+     document.dispatchEvent(new Event('tk2m-assignment-change'));
+    }catch(err){banner(feedback,err.message,true);b.disabled=false;}
+   });
+   box.append(el('strong','','Owner Priority — '+row.sender),el('p','',row.instruction),el('p','','Due '+row.due),ack,feedback);
+   list.append(box);
+  }
+  async function check(){
+   if(busy||document.hidden||document.body.classList.contains('tk2m-brief-active'))return;
+   busy=true;
+   try{
+    const v=await request('/assigned');
+    const fresh=v.items.filter(r=>!r.acknowledged_at&&!r.completed_at),ids=new Set(fresh.map(r=>r.id));
+    for(const [id,box] of shown)if(!ids.has(id)){box.remove();shown.delete(id);}
+    if(dialog?.open&&!list.querySelector('.tk2m-prio-card'))dialog.close();
+    if(!fresh.length)return;
+    ensure();
+    for(const row of fresh)add(row);
+    if(!dialog.open&&list.querySelector('.tk2m-prio-card'))dialog.showModal();
+   }catch(_){/* Next check retries; the panel and briefs still show the priority. */}
+   finally{busy=false;}
+  }
+  setTimeout(()=>void check(),2000);
+  setInterval(()=>void check(),15000);
+ }
  function assignments(host,manage=false){
   const section=el('section','tk2m-prio-assigned');
   section.style.cssText='overflow-wrap:anywhere;min-width:0';
@@ -182,15 +297,17 @@
   function card(row,today,tracking){
    const box=el('article','tk2m-prio-card');
    box.style.cssText='padding:10px;margin:6px 0;border-left:4px solid #ac303a;background:#f3f7fc;color:#163451';
-   const steps=['read_at','acknowledged_at','started_at','completed_at'];
-   const i=steps.findIndex(k=>!row[k]);
-   const state=i<0?'Completed':['Not read','Read','Acknowledged','In progress'][i];
-   box.append(el('strong','',tracking?row.recipient+' · '+row.sender:'Owner Priority — '+row.sender),
-    el('p','',row.instruction),el('p','','Due '+row.due+' · '+state+(i>=0&&row.due<today?' · Overdue':'')));
-   if(!tracking&&i>=0)box.append(action(['Mark as read','Acknowledge','Start work','Complete'][i],async()=>{
-    await request('/assigned/status',{id:row.id,step:steps[i]});
-    document.dispatchEvent(new Event('tk2m-assignment-change'));
-   }));
+   box.append(el('strong','',tracking?row.recipient+' · from '+row.sender:'Owner Priority — '+row.sender),
+    el('p','',row.instruction),el('p','','Due '+row.due+' · '+stateText(row)+(!row.completed_at&&row.due<today?' · Overdue':'')));
+   if(tracking&&row.assigned_when)box.append(el('p','tk2m-prio-meta','Sent '+row.assigned_when));
+   if(!tracking&&!row.completed_at){
+    const step=async name=>{await request('/assigned/status',{id:row.id,step:name});document.dispatchEvent(new Event('tk2m-assignment-change'));};
+    if(!row.acknowledged_at)box.append(action('Acknowledge',()=>step('acknowledge')));
+    else{
+     if(!row.started_at)box.append(action('Action taken – waiting',()=>step('waiting')));
+     box.append(action('Completed',()=>step('done')));
+    }
+   }
    return box;
   }
   function manager(value){
@@ -229,6 +346,7 @@
      dialog.close();
      banner(notice,'Priority assigned to '+recipients.length+' staff.');
      await track(false);
+     document.dispatchEvent(new Event('tk2m-assignment-change'));
     }catch(err){banner(feedback,err.message,true);}
     finally{b.disabled=false;}
    });
@@ -264,7 +382,7 @@
     if(version!==seq)return;
     inbox.replaceChildren(...v.items.map(row=>card(row,v.today,false)));
     if(!v.canAssign)controls.replaceChildren();
-    else if(manage&&!controls.childElementCount)manager(v);
+    else if(!controls.childElementCount){if(manage)manager(v);attention(controls);}
    }catch(err){banner(notice,err.message,true);}
   }
   const change=()=>{if(section.isConnected)void refresh();else cleanup();};
@@ -330,4 +448,5 @@
   return o;
  }
  window.Talk2MePriorities={mount,showBrief,ownerSummary,refresh:()=>{latest=null;notify();}};
+ startAcknowledgeWatch();
 })();

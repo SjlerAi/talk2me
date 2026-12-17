@@ -43,6 +43,33 @@ async function exercise(db,browser){
  await assert.rejects(svc.advance(db,staff,{id:assignedId,step:'completed_at'}),{status:409});
  for(const step of ['read_at','acknowledged_at','started_at','completed_at'])await svc.advance(db,staff,{id:assignedId,step});
  assert.equal((await svc.assigned(db,owner,{tracking:'1',history:'1'})).items.length,1);
+ // New staff flow: Acknowledge -> optional Action taken - waiting -> Completed.
+ const flowStaff={id:41,role:'staff'};
+ const flow={requestId:require('crypto').randomUUID(),instruction:'QA v2 flow',recipients:[41],due:'2099-12-31'};
+ await svc.assign(db,owner,flow);
+ const flowItem=(await svc.assigned(db,flowStaff)).items.find(r=>r.instruction==='QA v2 flow');
+ await assert.rejects(svc.advance(db,flowStaff,{id:flowItem.id,step:'done'}),{status:409},'Completed needs acknowledgement first');
+ await assert.rejects(svc.advance(db,flowStaff,{id:flowItem.id,step:'waiting'}),{status:409});
+ await assert.rejects(svc.advance(db,other,{id:flowItem.id,step:'acknowledge'}),{status:409},'Only the recipient acknowledges');
+ let summaryRow=(await svc.assigned(db,owner,{tracking:'1',summary:'1'})).people.find(p=>p.id===41);
+ assert.equal(summaryRow.notAcknowledged,1);assert.equal(summaryRow.open,1);
+ await svc.advance(db,flowStaff,{id:flowItem.id,step:'acknowledge'});
+ await assert.rejects(svc.advance(db,flowStaff,{id:flowItem.id,step:'acknowledge'}),{status:409});
+ await svc.advance(db,flowStaff,{id:flowItem.id,step:'waiting'});
+ summaryRow=(await svc.assigned(db,owner,{tracking:'1',summary:'1'})).people.find(p=>p.id===41);
+ assert.equal(summaryRow.notAcknowledged,0);assert.equal(summaryRow.waiting,1);
+ const perStaff=await svc.assigned(db,owner,{tracking:'1',staffId:'41'});
+ assert.ok(perStaff.items.length===1&&perStaff.items[0].started_when&&perStaff.items[0].acknowledged_when,'Per-staff list with times');
+ assert.ok((await svc.assigned(db,owner,{tracking:'1',staffId:'20'})).items.every(r=>Number(r.staff_id)===20));
+ await svc.advance(db,flowStaff,{id:flowItem.id,step:'done'});
+ const [[flowRow]]=await db.query('SELECT read_at,acknowledged_at,started_at,completed_at FROM tk2m_owner_priorities WHERE id=?',[flowItem.id]);
+ assert.ok(flowRow.read_at&&flowRow.acknowledged_at&&flowRow.started_at&&flowRow.completed_at);
+ assert.ok(+flowRow.started_at<=+flowRow.completed_at,'Waiting time kept before completion');
+ summaryRow=(await svc.assigned(db,owner,{tracking:'1',summary:'1'})).people.find(p=>p.id===41);
+ assert.equal(summaryRow.open,0);
+ await assert.rejects(svc.assigned(db,staff,{tracking:'1',summary:'1'}),{status:403},'Staff cannot see the per-staff overview');
+ await db.query('DELETE FROM tk2m_owner_priorities WHERE instruction=?',['QA v2 flow']);
+ console.log('TK2M_OWNER_PRIORITY_ACK_WAITING_COMPLETED_FLOW_PASS');
  await db.query("INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by) VALUES(2,'work.assign_priorities','manager','2020-01-01',1)");
  await svc.assign(db,manager,{...batch,recipients:[10]});
  assert.equal((await svc.assigned(db,manager,{tracking:'1'})).items.length,1);
@@ -154,7 +181,7 @@ async function exercise(db,browser){
  page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
-  if(url.pathname==='/qa-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script></body></html>'});
+  if(url.pathname==='/qa-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:'',priorityPopup:false})+'</script><script>'+js+'</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/assigned')return route.fulfill({json:await svc.assigned(db,other)});
    if(url.pathname==='/api/tk2m/communications/brief')return route.fulfill({json:await dailyBrief(db,20,afternoon,{includeActions:true,includePriorities:true})});
@@ -203,7 +230,7 @@ async function exercise(db,browser){
  morningPage.on('pageerror',e=>morningErrors.push(e.message));
  await morningContext.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
-  if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:''})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
+  if(url.pathname==='/qa-morning-priority-brief')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+css+'</style></head><body><section id="qa-my-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:other,basePath:'',priorityPopup:false})+'</script><script>'+js+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-my-priorities"));</script></body></html>'});
   try{
    if(url.pathname==='/api/tk2m/priorities/owner-reminders/pending')return route.fulfill({json:{ok:true,reminder:null}});
    if(url.pathname==='/api/tk2m/priorities/assigned')return route.fulfill({json:await svc.assigned(db,other)});
@@ -339,11 +366,69 @@ async function exercise(db,browser){
   await popup.getByRole('button',{name:'Send priority',exact:true}).click();
   await popup.waitFor({state:'hidden'});
   await ownerPage.getByText('Priority assigned to 1 staff.',{exact:true}).waitFor();
-  await ownerPage.getByText(popupInstruction,{exact:true}).waitFor();
+  await ownerPage.getByText(popupInstruction,{exact:true}).first().waitFor();
+  // Owner attention section lists the new, not yet acknowledged priority, and
+  // each staff member has a button that opens a large pop-up with their list.
+  const attentionBox=ownerPage.locator('.tk2m-prio-attention');
+  await attentionBox.getByText(popupInstruction,{exact:true}).waitFor();
+  await attentionBox.getByText(/1 not acknowledged|[0-9]+ not acknowledged/).first().waitFor();
+  await attentionBox.getByRole('button',{name:/^QA Staff B — /}).click();
+  const staffPopup=ownerPage.getByRole('dialog',{name:'QA Staff B — Owner Priorities'});
+  await staffPopup.waitFor({state:'visible'});
+  await staffPopup.getByText(popupInstruction,{exact:true}).waitFor();
+  await staffPopup.getByText(/Not acknowledged/).first().waitFor();
+  const staffBox=await staffPopup.boundingBox();
+  assert.ok(staffBox.width>=1024*.85&&staffBox.x>=0&&staffBox.x+staffBox.width<=1025&&staffBox.y+staffBox.height<=561,'Per-staff pop-up is large and inside the window');
+  await staffPopup.getByRole('button',{name:'Close',exact:true}).click();
+  await staffPopup.waitFor({state:'detached'});
+  console.log('TK2M_OWNER_ATTENTION_AND_PER_STAFF_POPUP_PASS');
   const [sent]=await db.query('SELECT sender_id,staff_id FROM tk2m_owner_priorities WHERE instruction=?',[popupInstruction]);
   assert.deepEqual(sent.map(r=>[Number(r.sender_id),Number(r.staff_id)]),[[1,20]],'Exactly one priority from the Owner to the chosen staff member');
   const [[cancelled]]=await db.query('SELECT COUNT(*) n FROM tk2m_owner_priorities WHERE instruction=?',[cancelledInstruction]);
   assert.equal(Number(cancelled.n),0,'Cancelled draft was never sent');
+  // Staff: new Owner Priority pops up and must be acknowledged; then waiting / completed.
+  const ackStaff={id:41,role:'staff'},ackInstruction='QA pop-up acknowledge';
+  await svc.assign(db,owner,{requestId:require('crypto').randomUUID(),instruction:ackInstruction,recipients:[41],due:'2099-12-31'});
+  const ackContext=await browser.newContext({viewport:{width:1024,height:560}}),ackPage=await ackContext.newPage(),ackErrors=[];
+  ackPage.on('pageerror',e=>ackErrors.push(e.message));
+  await ackContext.route('**/*',async route=>{
+   const url=new URL(route.request().url());if(url.hostname!=='crm.tk2m.co.za')return route.abort();
+   if(url.pathname==='/qa-staff-ack')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><head><meta charset="utf-8"><style>'+ownerCss+'</style></head><body><section id="qa-staff-priorities"></section><script id="talk2me-os-config" type="application/json">'+JSON.stringify({user:ackStaff,basePath:''})+'</script><script>'+ownerJs+'</script><script>window.Talk2MePriorities.mount(document.getElementById("qa-staff-priorities"));</script></body></html>'});
+   try{
+    const method=route.request().method();
+    if(url.pathname==='/api/tk2m/priorities/assigned'&&method==='GET')return route.fulfill({json:{...await svc.assigned(db,ackStaff,Object.fromEntries(url.searchParams)),csrf:'synthetic-csrf'}});
+    if(url.pathname==='/api/tk2m/priorities'&&method==='GET')return route.fulfill({json:{...await svc.getMine(db,ackStaff),csrf:'synthetic-csrf'}});
+    if(url.pathname==='/api/tk2m/priorities/assigned/status'&&method==='POST')return route.fulfill({json:await svc.advance(db,ackStaff,route.request().postDataJSON())});
+   }catch(e){if(!e.status||e.status>=500)console.error('Staff acknowledge fixture service failure:',url.pathname,e.code||'',e.message);return route.fulfill({status:e.status||500,json:{ok:false,error:e.message}});}
+   return route.abort();
+  });
+  try{
+   await ackPage.goto('https://crm.tk2m.co.za/qa-staff-ack');
+   const ackPopup=ackPage.getByRole('dialog',{name:'New priority from the Owner'});
+   await ackPopup.waitFor({state:'visible',timeout:10000});
+   await ackPopup.getByText(ackInstruction,{exact:true}).waitFor();
+   await ackPage.keyboard.press('Escape');
+   assert.equal(await ackPopup.isVisible(),true,'Escape cannot skip acknowledgement');
+   await ackPopup.getByRole('button',{name:'Acknowledge',exact:true}).click();
+   await ackPopup.waitFor({state:'hidden'});
+   const [[acked]]=await db.query('SELECT read_at,acknowledged_at,started_at,completed_at FROM tk2m_owner_priorities WHERE instruction=?',[ackInstruction]);
+   assert.ok(acked.read_at&&acked.acknowledged_at&&!acked.started_at&&!acked.completed_at,'Acknowledge records seen and accepted only');
+   const ackCard=ackPage.locator('.tk2m-prio-assigned .tk2m-prio-card').filter({hasText:ackInstruction});
+   await ackCard.getByText(/Acknowledged/).waitFor();
+   assert.equal(await ackCard.getByRole('button',{name:'Acknowledge',exact:true}).count(),0);
+   await ackCard.getByRole('button',{name:'Action taken – waiting',exact:true}).click();
+   await ackCard.getByText(/Action taken – waiting/).first().waitFor();
+   assert.equal(await ackCard.getByRole('button').count(),1,'Only Completed remains while waiting');
+   await ackCard.getByRole('button',{name:'Completed',exact:true}).click();
+   await ackCard.waitFor({state:'detached'});
+   const [[finished]]=await db.query('SELECT started_at,completed_at FROM tk2m_owner_priorities WHERE instruction=?',[ackInstruction]);
+   assert.ok(finished.started_at&&finished.completed_at);
+   assert.deepEqual(ackErrors,[]);
+   console.log('TK2M_STAFF_ACKNOWLEDGE_POPUP_WAITING_COMPLETED_BROWSER_PASS');
+  }finally{
+   await ackContext.close();
+   await db.query('DELETE FROM tk2m_owner_priorities WHERE instruction=?',[ackInstruction]);
+  }
   await ownerPage.setViewportSize({width:390,height:700});
   await open.click();await popup.waitFor({state:'visible'});
   await fits(390,700,'Phone');
