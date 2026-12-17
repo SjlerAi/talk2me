@@ -5,6 +5,7 @@ Claude review 17 Dec 2026: integration tip still `29f58598fc2249451513f1607c3d5a
 
 ## 1. Project and owners
 - **VERIFIED** TK2M is the operational Talk2Me CRM for customer and service records, upgrades, consultant ownership, tasks, priorities and reporting. See [live site](https://crm.tk2m.co.za), [ownership programme #457](https://github.com/SjlerAi/talk2me/issues/457) and [Owner Priorities #464](https://github.com/SjlerAi/talk2me/pull/464).
+- **VERIFIED 17 Dec 2026** Stephan Le Roux and Gerda are both business owners and either may give business acceptance (Stephan, in chat).
 - **VERIFIED** Gerda is the operational CRM Owner; managers and staff use role-scoped views. Stephan Le Roux directs development and authorises scoped release work. See [#445](https://github.com/SjlerAi/talk2me/issues/445), [#382](https://github.com/SjlerAi/talk2me/issues/382) and [PR464 approval](https://github.com/SjlerAi/talk2me/pull/464#issuecomment-7772806690). Confirm the authorised approver/operator for every new production scope.
 
 ## 2. Repository and source of truth
