@@ -160,7 +160,7 @@ async function main(){
     assert.equal((await applyReviewedPlan(pool,fourth,identity,opts(fourth,events,receipt4))).status,'applied');
     assert.deepEqual(events.map(x=>x.stage),['migration_intent','migration_verified']);
     // Exact 045: additive columns on an existing table with synthetic rows present.
-    const ownerRows="INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on) VALUES(1,'00000000-0000-4000-8000-000000000045',2,'Synthetic owner priority','2026-12-17')";
+    const ownerRows="INSERT INTO tk2m_owner_priorities(sender_id,request_id,staff_id,instruction,due_on,assigned_at) VALUES(1,'00000000-0000-4000-8000-000000000045',2,'Synthetic owner priority','2026-12-17','2026-12-17 08:00:00.000000')";
     await pool.query(ownerRows);cli(ownerRows+';');
     const ownerBefore=JSON.stringify((await pool.query('SELECT * FROM tk2m_owner_priorities ORDER BY id'))[0]);
     const receipt5=rehearse(fifth,[],['tk2m_owner_priorities']);

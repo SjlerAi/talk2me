@@ -508,7 +508,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         v = attempt(backup("exact-before-045", source_dump()), previous=plan.digest(raw_044),
             reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data,
                                   "045_owner_priority_note_important.sql":data5}),
-            request=REQUEST+"-exact-045", table_count=23)
+            request=REQUEST+"-exact-045", table_count=24)
         assert v["migration"]["newTables"] == [] and v["migration"]["status"] == "applied"
         assert set(v["migration"]["beforeSchemaSha256"]) == {"tk2m_owner_priorities"}
         assert v["migration"]["beforeSchemaSha256"] != v["migration"]["afterSchemaSha256"]
