@@ -514,7 +514,7 @@ async function run(){
      const links=[...root.querySelectorAll('a.t2m-admin-compact-link')];
      return {count:links.length,width:window.innerWidth,scroll:document.documentElement.scrollWidth,bottom:Math.max(...links.map(a=>a.getBoundingClientRect().bottom)),height:window.innerHeight,inside:links.every(a=>{const b=a.getBoundingClientRect();return b.left>=0&&b.right<=window.innerWidth+1&&b.height>=40;})};
    });
-   assert.equal(result.count,25);assert.ok(result.inside,JSON.stringify(result));
+   assert.equal(result.count,26);assert.ok(result.inside,JSON.stringify(result));
    assert.ok(result.scroll<=result.width+2,JSON.stringify(result));
    if(width===1150)assert.ok(result.bottom<=result.height+2,JSON.stringify(result));
    await shot(owner.p,'compact-administration-'+width);
