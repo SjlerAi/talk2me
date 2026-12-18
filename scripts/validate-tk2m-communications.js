@@ -161,14 +161,12 @@ async function main(){
  assert.match(client,/api\/uat\/tasks/);
  assert.match(client,/api\/tk2m\/communications\/brief\/ack/);
  assert.match(client,/window\.setInterval\(pollBrief,30000\)/);
- const thread=read('public/js/tk2m-quick-task-thread.js');
- assert.match(thread,/Talk2MeQuickTaskThread/);
- assert.match(thread,/status:'completed'/);
- assert.match(thread,/completion_note:reply\|\|'Completed'/);
- assert.match(thread,/api\/uat\/tasks\//);
- assert.match(read('public/js/tk2m-staff-attention.js'),/Talk2MeQuickTaskThread\.open/);
- assert.match(read('public/js/tk2m-quick-task-thread.js'),/open_task_reply/);
- assert.match(read('public/js/tk2m-quick-chat-reply.js'),/open_chat_reply/);
+ // The quick task thread and quick chat reply panels were retired from the
+ // shell and their files removed; callers keep a guarded fallback.
+ for(const retired of ['public/js/tk2m-quick-task-thread.js','public/js/tk2m-quick-chat-reply.js','public/css/tk2m-quick-task-thread.css'])
+  assert.equal(fs.existsSync(path.join(root,retired)),false,retired+' must stay removed');
+ assert.match(read('public/js/tk2m-staff-attention.js'),/typeof window\.Talk2MeQuickTaskThread\?\.open === 'function'/);
+ assert.match(read('public/js/tk2m-staff-attention.js'),/typeof window\.Talk2MeQuickChat\?\.open === 'function'/);
  assert.match(read('public/js/uat-work-widgets.js'),/return window\.Talk2MeQuickTaskThread\.open\(id\)/);
  assert.doesNotMatch(client,/data\.set\('due_at'/);
  assert.match(read('public/js/calendar-home-uat.js'),/data-home-quick-send/);
@@ -318,10 +316,6 @@ async function main(){
  assert.match(html,/tk2m-attention-inline-bootstrap/);
  assert.doesNotMatch(html,/tk2m-quick-task-thread-inline-bootstrap/);
  assert.doesNotMatch(html,/tk2m-quick-chat-inline-bootstrap/);
- assert.match(read('public/js/tk2m-staff-attention.js'),/Talk2MeQuickChat\.open/);
- const chatSource=read('public/js/tk2m-quick-chat-reply.js');
- require('node:vm').compileFunction(chatSource,[]);
- assert.match(chatSource,/Talk2MeQuickChat=/);
  assert.doesNotMatch(html,/tk2m-quick-task-thread/);
  assert.match(html,/tk2m-quick-communications\.css/);
  assert.match(read('server.js'),/require\('\.\/src\/routes\/tk2m-communications-brief'\)/);

@@ -151,6 +151,24 @@
     </header>
     <aside class="t2m-os-sidebar" aria-label="Talk2Me applications">
       <button class="t2m-os-sidebar-toggle" id="os-sidebar-toggle" type="button" aria-label="Collapse application sidebar" aria-expanded="true" title="Collapse application sidebar"><span aria-hidden="true">«</span><strong>Collapse sidebar</strong></button>
+      <% if (isStaging && isUat) { %>
+      <%# TK2M: the My Day navigation is rendered here directly. The older OS sections below are only for the retired UENT layout. %>
+      <% const navTools = (typeof delegatedTools!=='undefined' && Array.isArray(delegatedTools) ? delegatedTools : []).filter(tool => typeof tool?.path === 'string' && (/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path) || ['/upgrade-centre','/upgrade-worklists','/approvals?tab=client_claims'].includes(tool.path))); %>
+      <div class="t2m-os-sidebar-section t2m-simple-nav" data-server-rendered="1"><span class="t2m-os-sidebar-label">Navigate</span>
+        <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
+        <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
+        <button type="button" data-os-route="<%= basePath %>/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
+        <button type="button" data-os-route="<%= basePath %>/data-review" data-route-title="Data Review" data-route-icon="✓" aria-label="Data Review" title="Data Review"><span>✓</span><strong>Data Review</strong></button>
+        <% if (isManagement) { %><button type="button" data-os-route="<%= basePath %>/approvals" data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals" title="Approval Centre"><span>◆</span><strong>Approvals</strong><b data-approval-count <%= approvalCount ? '' : 'hidden' %>><%= approvalCount %></b></button>
+        <button type="button" data-os-route="<%= basePath %>/upgrade-centre" data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades" title="Upgrade Centre"><span>↗</span><strong>Upgrades</strong></button>
+        <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
+        <button type="button" data-os-route="<%= basePath %>/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button><% } %>
+        <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>
+        <% if (currentUser.role !== 'owner') { %><button type="button" data-os-route="<%= basePath %>/my-responsibilities" data-route-title="My Responsibilities" data-route-icon="◆" aria-label="My Responsibilities"><span>◆</span><strong>My Responsibilities</strong></button><% } %>
+        <% if (navTools.length) { %><span class="t2m-os-sidebar-label">Delegated responsibilities</span>
+        <% navTools.forEach(tool => { %><button type="button" data-os-route="<%= basePath + tool.path %>" data-route-title="<%= tool.label %>" data-route-icon="<%= tool.icon %>" data-delegated-capability="<%= tool.key %>" title="<%= tool.label %>" aria-label="<%= tool.label %>"><span><%= tool.icon %></span><strong><%= tool.label %></strong></button><% }) %><% } %>
+      </div>
+      <% } else { %>
       <div class="t2m-os-sidebar-section"><span class="t2m-os-sidebar-label">Work</span>
         <button type="button" data-os-app="queue" aria-label="Queue" title="Queue"><span>▤</span><strong>Queue</strong><b data-badge="queue" <%= status.queueCount ? '' : 'hidden' %>><%= status.queueCount %></b></button>
         <button type="button" data-os-app="work" aria-label="<%= isLive ? 'Communications' : 'Work' %>" title="<%= isLive ? 'Communications' : 'Work' %>"><span>✓</span><strong><%= isLive ? 'Communications' : 'Work' %></strong><b data-badge="work" <%= status.taskCount ? '' : 'hidden' %>><%= status.taskCount %></b></button>
@@ -165,6 +183,7 @@
       <div class="t2m-os-sidebar-section"><span class="t2m-os-sidebar-label">Delegated responsibilities</span>
         <% delegatedTools.forEach(tool=>{ %><button type="button" data-os-route="<%= basePath+tool.path %>" data-route-title="<%= tool.label %>" data-route-icon="<%= tool.icon %>" aria-label="<%= tool.label %>" title="<%= tool.label %>"><span><%= tool.icon %></span><strong><%= tool.label %></strong></button><% }) %>
       </div><% } %>
+      <% } %>
     </aside>
     <nav class="t2m-os-launcher" aria-label="Primary systems">
       <button class="t2m-os-launcher-arrow" type="button" data-launcher-scroll="previous" aria-label="Previous launcher">‹</button>
