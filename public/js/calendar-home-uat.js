@@ -213,44 +213,48 @@
       launcher?.setAttribute('hidden', '');
     }
 
-    sidebar.querySelectorAll(':scope > .t2m-os-sidebar-section').forEach(section => section.remove());
-    const section = document.createElement('div');
-    section.className = 't2m-os-sidebar-section t2m-simple-nav';
-    const approvalCount = Math.max(0, Number(topActions?.querySelector('[data-approval-count]')?.textContent || 0) || 0);
-    section.innerHTML = tk2mPreview ? `<span class="t2m-os-sidebar-label">Navigate</span>
-      <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
-      <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
-      <button type="button" data-os-route="${basePath}/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
-      <button type="button" data-os-route="${basePath}/data-review" data-route-title="Data Review" data-route-icon="✓" aria-label="Data Review" title="Data Review"><span>✓</span><strong>Data Review</strong></button>
-      ${isManagement ? `<button type="button" data-os-route="${basePath}/approvals" data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals" title="Approval Centre"><span>◆</span><strong>Approvals</strong><b data-approval-count ${approvalCount ? '' : 'hidden'}>${approvalCount}</b></button>
-      <button type="button" data-os-route="${basePath}/upgrade-centre" data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades" title="Upgrade Centre"><span>↗</span><strong>Upgrades</strong></button>
-      <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
-      <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
-      <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>` : `<span class="t2m-os-sidebar-label">Work</span>
-      <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
-      <button type="button" data-os-app="work" aria-label="Work" title="Work"><span>✓</span><strong>Work</strong></button>
-      <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
-      <button type="button" data-os-route="${basePath}/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
-      ${isManagement ? `<button type="button" data-os-route="${basePath}/command-centre" data-route-title="Team" data-route-icon="◆" aria-label="Team" title="Team"><span>◆</span><strong>Team</strong></button>
-      <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
-      <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
-      <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>`;
-    // The simplified shell replaces the server-rendered sections. Recreate only
-    // the exact server-resolved additional capabilities; destination guards are
-    // authoritative even when an old workspace still contains an expired link.
-    const tools=Array.isArray(config.delegatedTools)?config.delegatedTools:[];
-    if(tk2mPreview&&config.user?.role!=='owner'){
-      const entry=document.createElement('button');entry.type='button';entry.dataset.osRoute=basePath+'/my-responsibilities';entry.dataset.routeTitle='My Responsibilities';entry.dataset.routeIcon='◆';entry.setAttribute('aria-label','My Responsibilities');entry.innerHTML='<span>◆</span><strong>My Responsibilities</strong>';section.appendChild(entry);
+    // TK2M renders this navigation on the server (os-shell.ejs). Only the
+    // older UENT layout still needs its OS sections replaced here.
+    if (!sidebar.querySelector(':scope > .t2m-simple-nav[data-server-rendered]')) {
+      sidebar.querySelectorAll(':scope > .t2m-os-sidebar-section').forEach(section => section.remove());
+      const section = document.createElement('div');
+      section.className = 't2m-os-sidebar-section t2m-simple-nav';
+      const approvalCount = Math.max(0, Number(topActions?.querySelector('[data-approval-count]')?.textContent || 0) || 0);
+      section.innerHTML = tk2mPreview ? `<span class="t2m-os-sidebar-label">Navigate</span>
+        <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
+        <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
+        <button type="button" data-os-route="${basePath}/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
+        <button type="button" data-os-route="${basePath}/data-review" data-route-title="Data Review" data-route-icon="✓" aria-label="Data Review" title="Data Review"><span>✓</span><strong>Data Review</strong></button>
+        ${isManagement ? `<button type="button" data-os-route="${basePath}/approvals" data-route-title="Approval Centre" data-route-icon="◆" aria-label="Approvals" title="Approval Centre"><span>◆</span><strong>Approvals</strong><b data-approval-count ${approvalCount ? '' : 'hidden'}>${approvalCount}</b></button>
+        <button type="button" data-os-route="${basePath}/upgrade-centre" data-route-title="Upgrade Centre" data-route-icon="↗" aria-label="Upgrades" title="Upgrade Centre"><span>↗</span><strong>Upgrades</strong></button>
+        <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
+        <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
+        <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>` : `<span class="t2m-os-sidebar-label">Work</span>
+        <button type="button" class="is-current" data-home-today aria-label="My Day" title="My Day"><span>□</span><strong>My Day</strong></button>
+        <button type="button" data-os-app="work" aria-label="Work" title="Work"><span>✓</span><strong>Work</strong></button>
+        <button type="button" data-os-launch="customers" aria-label="Customers" title="Customers"><span>C</span><strong>Customers</strong></button>
+        <button type="button" data-os-route="${basePath}/library" data-route-title="Library" data-route-icon="L" aria-label="Library" title="Library"><span>L</span><strong>Library</strong></button>
+        ${isManagement ? `<button type="button" data-os-route="${basePath}/command-centre" data-route-title="Team" data-route-icon="◆" aria-label="Team" title="Team"><span>◆</span><strong>Team</strong></button>
+        <button type="button" data-os-app="reports" aria-label="Reports" title="Reports"><span>▦</span><strong>Reports</strong></button>
+        <button type="button" data-os-route="${basePath}/backoffice" data-route-title="Administration" data-route-icon="⚙" aria-label="Administration" title="Administration"><span>⚙</span><strong>Administration</strong></button>` : ''}
+        <button type="button" data-os-app="help" aria-label="Help" title="Help"><span>?</span><strong>Help</strong></button>`;
+      // The simplified shell replaces the server-rendered sections. Recreate only
+      // the exact server-resolved additional capabilities; destination guards are
+      // authoritative even when an old workspace still contains an expired link.
+      const tools=Array.isArray(config.delegatedTools)?config.delegatedTools:[];
+      if(tk2mPreview&&config.user?.role!=='owner'){
+        const entry=document.createElement('button');entry.type='button';entry.dataset.osRoute=basePath+'/my-responsibilities';entry.dataset.routeTitle='My Responsibilities';entry.dataset.routeIcon='◆';entry.setAttribute('aria-label','My Responsibilities');entry.innerHTML='<span>◆</span><strong>My Responsibilities</strong>';section.appendChild(entry);
+      }
+      if(tools.length){
+        const heading=document.createElement('span');heading.className='t2m-os-sidebar-label';heading.textContent='Delegated responsibilities';section.appendChild(heading);
+        tools.forEach(tool=>{
+          if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||['/upgrade-centre','/upgrade-worklists','/approvals?tab=client_claims'].includes(tool.path)))return;
+          const button=document.createElement('button');button.type='button';button.dataset.osRoute=basePath+tool.path;button.dataset.routeTitle=tool.label;button.dataset.routeIcon=tool.icon;button.dataset.delegatedCapability=tool.key;button.title=tool.label;button.setAttribute('aria-label',tool.label);
+          const icon=document.createElement('span');icon.textContent=tool.icon;const label=document.createElement('strong');label.textContent=tool.label;button.append(icon,label);section.appendChild(button);
+        });
+      }
+      sidebar.appendChild(section);
     }
-    if(tools.length){
-      const heading=document.createElement('span');heading.className='t2m-os-sidebar-label';heading.textContent='Delegated responsibilities';section.appendChild(heading);
-      tools.forEach(tool=>{
-        if(typeof tool?.path!=='string'||!(/^\/backoffice\/[a-z0-9/-]+$/.test(tool.path)||['/upgrade-centre','/upgrade-worklists','/approvals?tab=client_claims'].includes(tool.path)))return;
-        const button=document.createElement('button');button.type='button';button.dataset.osRoute=basePath+tool.path;button.dataset.routeTitle=tool.label;button.dataset.routeIcon=tool.icon;button.dataset.delegatedCapability=tool.key;button.title=tool.label;button.setAttribute('aria-label',tool.label);
-        const icon=document.createElement('span');icon.textContent=tool.icon;const label=document.createElement('strong');label.textContent=tool.label;button.append(icon,label);section.appendChild(button);
-      });
-    }
-    sidebar.appendChild(section);
 
     const launcherScroll = launcher?.querySelector('.t2m-os-launcher-scroll');
     if (shell.dataset.tk2mEnvironment !== 'TK2M LIVE' && launcherScroll && !launcherScroll.querySelector('[data-uat-work-launcher]')) {
