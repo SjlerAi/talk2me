@@ -67,4 +67,26 @@ assert.ok(!uentSidebar.includes('data-server-rendered'));
 assert.match(calendar, /if \(!sidebar\.querySelector\(':scope > \.t2m-simple-nav\[data-server-rendered\]'\)\) \{/);
 assert.ok(calendar.indexOf("data-server-rendered]')) {") < calendar.indexOf("section => section.remove()"), 'the remove step must sit inside the guard');
 
+// The old Command Centre injector must not add a button to the server-rendered
+// TK2M sidebar (staff would see an item that leads to Access denied).
+{
+  const vm = require('node:vm');
+  const code = fs.readFileSync(path.join(root, 'public/js/uat-command-centre-sidebar.js'), 'utf8');
+  const run = serverRendered => {
+    let created = 0;
+    const nav = { hasAttribute: name => serverRendered && name === 'data-server-rendered', querySelector: () => null,
+      appendChild() {}, insertBefore() {} };
+    const document = {
+      getElementById: () => ({ textContent: '{"basePath":""}' }),
+      querySelector: sel => sel === '.t2m-os-sidebar .t2m-simple-nav' ? nav : null,
+      createElement: () => { created++; return { dataset: {}, setAttribute() {} }; },
+      body: {}
+    };
+    vm.runInNewContext(code, { document, MutationObserver: class { observe() {} disconnect() {} }, setTimeout: () => 0 });
+    return created;
+  };
+  assert.equal(run(true), 0, 'Command Centre must not be injected into the server-rendered TK2M sidebar');
+  assert.equal(run(false), 1, 'retired client-built sidebar behaviour is unchanged');
+}
+
 console.log('TK2M_SERVER_NAV_PASS: TK2M sidebar rendered once on the server, old OS sections only on UENT, roles and delegated paths unchanged');
