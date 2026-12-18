@@ -20,7 +20,8 @@
       <a href="<%= basePath %>/data-review">Review queue</a>
       <a href="<%= basePath %>/data-review/history">Decision history</a>
       <a href="<%= basePath %>/workspace" data-tk2m-workspace-home>My Day</a>
-      <form method="post" action="<%= basePath %>/logout"><button>Log out</button></form>
+      <%# Inside a My Day window, signing out belongs to the workspace, not to this window. %>
+      <% if (!(typeof panelMode !== "undefined" && panelMode)) { %><form method="post" action="<%= basePath %>/logout"><button>Log out</button></form><% } %>
     </nav>
   </header>
   <main class="review-main">
