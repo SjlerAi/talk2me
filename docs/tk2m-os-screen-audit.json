@@ -1457,6 +1457,20 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/tk2m-offsite-backup.ejs",
+      "group": "management and reports",
+      "kind": "screen-or-state",
+      "route": "/backoffice/offsite-backup",
+      "purpose": "Owner-only setup and status of the nightly encrypted off-server backup to the Owner's OneDrive",
+      "scope": "Microsoft app IDs, public encryption key, device sign-in, connection test and manual run; never shows tokens, keys or customer data",
+      "roles": "Active Owner only (re-checked in the database); Manager, Admin and Staff denied",
+      "disposition": "One canonical Owner backup screen, linked from Administration",
+      "evidence": "Backup PR candidate; synthetic end-to-end proof with fake Microsoft Graph; live setup with Owner pending",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/tk2m-review-portal.ejs",
       "group": "data management and review",
       "kind": "screen-or-state",

@@ -70,7 +70,7 @@ if(failures.length){
 // package.json change as a dependency change and reinstalls node_modules.
 if(!process.exitCode){
   const {spawnSync}=require('node:child_process');
-  for(const v of ['validate-security-headers.js','validate-tk2m-server-nav.js','validate-tk2m-panel-logout.js']){
+  for(const v of ['validate-security-headers.js','validate-tk2m-server-nav.js','validate-tk2m-panel-logout.js','validate-tk2m-offsite-backup.js']){
     const r=spawnSync(process.execPath,[path.join(__dirname,v)],{stdio:'inherit'});
     if(r.status!==0){console.error('TK2M chained validator failed: '+v);process.exitCode=1;break}
   }

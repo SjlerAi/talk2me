@@ -442,6 +442,10 @@ if(CRM_LIVE_MODE){
   const portfolio=require('./src/routes/tk2m-staff-client-portfolio').createRouter({db,requireAuth,businessDate});
   app.use('/',portfolio);
   if(BASE_PATH)app.use(BASE_PATH,portfolio);
+  // Owner-only nightly off-server backup (encrypted, to the Owner's OneDrive).
+  const offsiteBackup=require('./src/routes/tk2m-offsite-backup').createRouter({db,requireAuth});
+  app.use('/',offsiteBackup);
+  if(BASE_PATH)app.use(BASE_PATH,offsiteBackup);
 }
 
 const clientAssignmentCentre = require('./src/routes/client-assignment-centre');
