@@ -125,7 +125,7 @@ const now=new Date('2026-11-17T13:00:00Z');
  assert.match(html,/Last logout \(SAST\)/);
  assert.match(html,/Alerts acknowledged/);
  assert.equal(service.CATALOG.filter(c=>c.key.startsWith('communications-')).length,4);
- assert.match(read('public/js/tk2m-unified-communications.js'),/open_inbox/);
+ assert.match(read('public/js/tk2m-mylist-actions.js'),/open_inbox/);
  assert.match(html,/automatic chat polling is excluded/i);
  const routes=read('src/routes/staff-usage-daily.js');
  assert.match(routes,/requireOwner/);

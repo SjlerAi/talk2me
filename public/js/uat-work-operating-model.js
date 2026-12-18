@@ -149,8 +149,8 @@
   }
 
   async function openWork(){
-    if(location.hostname==='crm.tk2m.co.za' && window.Talk2MeUnifiedInbox?.open)
-      return window.Talk2MeUnifiedInbox.open();
+    if(location.hostname==='crm.tk2m.co.za' && window.Talk2MeCommunications?.openMyList)
+      return window.Talk2MeCommunications.openMyList({view:'today'});
     ensureHeader();
     if(!showWidget())return;
     setActive('overview');
