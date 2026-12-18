@@ -78,6 +78,7 @@
         <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/office-tools" aria-label="Office Email, Word &amp; Excel" title="Office Email, Word &amp; Excel"><span class="t2m-admin-compact-icon" aria-hidden="true">📝</span><span class="t2m-admin-compact-label">Office Tools</span></a>
         <a class="t2m-admin-compact-link" href="https://zippy.tk2m.co.za/" target="_blank" rel="noopener noreferrer" aria-label="Zippy Assistant" title="Zippy Assistant"><span class="t2m-admin-compact-icon" aria-hidden="true">🐾</span><span class="t2m-admin-compact-label">Zippy</span></a>
         <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/contact-lists" aria-label="Contact Lists &amp; Communication" title="Contact Lists &amp; Communication"><span class="t2m-admin-compact-icon" aria-hidden="true">✉️</span><span class="t2m-admin-compact-label">Contact Lists</span></a>
+        <% if(typeof isLive!=='undefined' && isLive){ %><a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/offsite-backup" aria-label="Nightly backups to OneDrive" title="Nightly backups to OneDrive"><span class="t2m-admin-compact-icon" aria-hidden="true">🗄️</span><span class="t2m-admin-compact-label">Backups</span></a><% } %>
       <% } %>
       <a class="t2m-admin-compact-link" href="<%= basePath %>/backoffice/os-launchers" aria-label="Workstation Launchers" title="Workstation Launchers"><span class="t2m-admin-compact-icon" aria-hidden="true">⚙️</span><span class="t2m-admin-compact-label">Launchers</span></a>
     </div>

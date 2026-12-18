@@ -1,0 +1,67 @@
+<style>
+.tk2m-backup{max-width:980px;margin:0 auto;padding:18px;color:#20364b;display:grid;gap:14px;font-size:15px}
+.tk2m-backup *{box-sizing:border-box}.tk2m-backup h1{font-size:26px;margin:0 0 4px}.tk2m-backup h2{font-size:18px;margin:0 0 6px}
+.tk2m-backup p{line-height:1.5;margin:4px 0}.tk2m-backup .panel{background:#fff;border:1px solid #d5dfe9;border-radius:12px;padding:16px}
+.tk2m-backup .muted{color:#475569;font-size:13px}.tk2m-backup .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:8px 0}
+.tk2m-backup label{display:grid;gap:4px;font-weight:600;font-size:13px}.tk2m-backup input{min-height:40px;border:1px solid #b9c7d6;border-radius:8px;padding:0 10px;font:inherit}
+.tk2m-backup button{min-height:40px;border:0;border-radius:8px;padding:0 16px;font-weight:700;background:#1f4e79;color:#fff;cursor:pointer}
+.tk2m-backup button.secondary{background:#e8eef5;color:#1f4e79}.tk2m-backup button:disabled{opacity:.55;cursor:default}
+.tk2m-backup .ok{color:#166534;font-weight:700}.tk2m-backup .bad{color:#b51f31;font-weight:700}
+.tk2m-backup .code{font:700 28px/1.2 ui-monospace,Consolas,monospace;letter-spacing:3px;background:#f1f5f9;border-radius:8px;padding:8px 14px;display:inline-block}
+.tk2m-backup .step{display:flex;gap:10px;align-items:baseline}.tk2m-backup .num{flex:0 0 28px;height:28px;border-radius:50%;background:#1f4e79;color:#fff;display:grid;place-items:center;font-weight:700}
+.tk2m-backup .done .num{background:#166534}.tk2m-backup [hidden]{display:none!important}
+.tk2m-backup .warn{background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:10px;margin:8px 0}
+</style>
+<div class="tk2m-backup" data-backup-root data-csrf="<%= backupCsrf %>" data-base="<%= basePath %>">
+  <section class="panel">
+    <h1>Nightly backups</h1>
+    <p>Every night at about 01:30 the CRM encrypts last night's database backup and the uploaded files and sends them to your OneDrive. The newest days are kept on the server and in OneDrive; older ones are removed automatically. Only the holder of the private key file can open a backup.</p>
+    <p data-last-run class="muted">Loading…</p>
+    <p data-message role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" data-step="settings">
+    <div class="step"><span class="num">1</span><div><h2>Microsoft app details</h2>
+      <p class="muted">From Microsoft Entra (portal.azure.com) &gt; App registrations &gt; your “TK2M CRM Backup” app &gt; Overview. These IDs are not passwords.</p></div></div>
+    <div class="row">
+      <label>Application (client) ID<input data-field="clientId" autocomplete="off" spellcheck="false"></label>
+      <label>Directory (tenant) ID<input data-field="tenantId" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="row">
+      <label>OneDrive folder<input data-field="folder" autocomplete="off"></label>
+      <label>Keep this many days<input data-field="retentionDays" type="number" min="7" max="90"></label>
+      <label>Email me if a night fails<input data-field="alertEmail" type="email" autocomplete="email"></label>
+    </div>
+    <button type="button" data-action="save">Save details</button>
+  </section>
+
+  <section class="panel" data-step="key">
+    <div class="step"><span class="num">2</span><div><h2>Encryption key</h2>
+      <p class="muted">Your browser creates a key pair. The private key downloads to this computer and is never sent to the CRM; the server only receives the public half, which can lock backups but not open them.</p></div></div>
+    <p data-key-state class="muted"></p>
+    <div class="warn"><strong>Keep the private key file safe.</strong> Without it no backup can be opened. Anyone who has it can open the backups. Do not keep it in the same OneDrive folder as the backups; store it in a password manager or on a USB stick as well.</div>
+    <label style="display:flex;align-items:center;gap:8px;font-weight:600"><input type="checkbox" data-key-confirm style="min-height:auto;width:18px;height:18px"> I understand and will store the private key file safely</label>
+    <p><button type="button" data-action="key" disabled>Create key and download private key</button></p>
+  </section>
+
+  <section class="panel" data-step="connect">
+    <div class="step"><span class="num">3</span><div><h2>Connect your OneDrive</h2>
+      <p class="muted">Sign in with your own Microsoft account on any device. The CRM never sees your password.</p></div></div>
+    <p data-connect-state class="muted"></p>
+    <div data-device hidden>
+      <p>Go to <a data-device-link target="_blank" rel="noopener noreferrer"></a> and enter this code:</p>
+      <p><span class="code" data-device-code></span></p>
+      <p class="muted">This page updates by itself once you have signed in and accepted.</p>
+    </div>
+    <button type="button" data-action="connect">Connect OneDrive</button>
+  </section>
+
+  <section class="panel" data-step="test">
+    <div class="step"><span class="num">4</span><div><h2>Test and run</h2>
+      <p class="muted">The test writes one small text file (no customer data) to the OneDrive folder. “Back up now” runs tonight's job immediately.</p></div></div>
+    <p data-test-state class="muted"></p>
+    <button type="button" data-action="test" class="secondary">Test OneDrive connection</button>
+    <button type="button" data-action="run">Back up now</button>
+  </section>
+</div>
+<script src="<%= basePath %>/public/js/tk2m-offsite-backup.js?v=<%= encodeURIComponent(typeof assetVersion!=='undefined'&&assetVersion?assetVersion:'1') %>"></script>
