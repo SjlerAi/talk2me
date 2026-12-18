@@ -40,6 +40,7 @@ jobs:
           node --check src/routes/tk2m-staff-priorities.js
           node --check public/js/tk2m-staff-priorities.js
           node --check scripts/qa-tk2m-staff-priorities.js
+          node --check scripts/qa-tk2m-mylist-actions-browser.js
           node -e "const fs=require('fs'),ejs=require('ejs');['views/os-shell.ejs','views/staff-usage-daily.ejs'].forEach(file=>ejs.compile(fs.readFileSync(file,'utf8')));"
       - name: Validate canonical existing-customer edit field preservation
         run: |
@@ -315,6 +316,8 @@ jobs:
         run: node scripts/qa-tk2m-allocation-contrast.js
       - name: Verify single OS source-detail and Office Intelligence responsive presentation
         run: node scripts/qa-tk2m-single-os-visual.js
+      - name: Prove My List actions replace the retired red Communications pop-up in Chromium
+        run: node scripts/qa-tk2m-mylist-actions-browser.js
       - name: Prove actual owner to staff CRM upgrade workflow in Chromium
         env:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}

@@ -270,14 +270,14 @@
   '<div class="tk2m-brief-list" data-tk2m-brief-list></div>'+
    '<div data-tk2m-brief-planner></div>'+
   '<p class="tk2m-brief-error" data-tk2m-brief-error role="alert" hidden></p>'+
-  '<footer class="tk2m-brief-actions"><button type="button" data-tk2m-brief-open="communications">Open Communications</button>'+
+  '<footer class="tk2m-brief-actions"><button type="button" data-tk2m-brief-send hidden>+ Send</button>'+
 
   '<button type="button" class="primary" data-tk2m-brief-open="dismiss">Received — continue</button></footer>'+
   '</section>';
  document.body.appendChild(brief);
- let briefPriorityObserver=null,briefHasPriorities=false,briefGeneration=0;
+ let briefPriorityObserver=null,briefHasPriorities=false,briefGeneration=0,briefActions=null,reopenOptions={};
  const morningOrAfternoon=()=>briefOpen;
- function showBrief(kind,data){
+ function showBrief(kind,data,options={}){
    briefOpen=kind;
    const generation=++briefGeneration;
    const reopened=kind==='current_list';
@@ -314,13 +314,23 @@
    }
    renderActionBrief(data);
    const list=brief.querySelector('[data-tk2m-brief-list]');
-   list.replaceChildren();
-   const cutoff=data.day||'';
-   const tasks=(data.tasks||[]).filter(x=>!morning||String(x.createdAt||'').slice(0,10)<cutoff).slice(0,reopened?200:4);
-   const messages=(data.messages||[]).filter(x=>!morning||String(x.createdAt||'').slice(0,10)<cutoff).slice(0,reopened?200:3);
-   for(const item of tasks)list.appendChild(briefListItem(item.direction==='sent'?'SENT':'RECEIVED',item.title,item.direction==='sent'?'To '+item.recipient:'From '+item.sender));
-   for(const item of messages)list.appendChild(briefListItem('RECEIVED',item.preview,item.sender));
-   if(reopened&&(Number(counts.tasks)>tasks.length||Number(counts.unreadMessages)>messages.length))list.append(el('p','tk2m-brief-action-note','More communications are available. Open Communications to see the remaining items.'));
+   briefActions?.dispose();briefActions=null;
+   brief.querySelector('[data-tk2m-brief-send]').hidden=!reopened;
+   if(window.Talk2MeMyListActions?.mount){
+     // Act on every communication here: Received, Done, Reply, worklist, hide, clear.
+     briefActions=window.Talk2MeMyListActions.mount(list,{
+       view:options.view||(morning||reopened?'outstanding':'today'),scope:options.scope,focusTaskId:options.focusTaskId,
+       reviewMode:!reopened,onWorklist:()=>{if(reopened)finishBrief(kind,'dismiss');}
+     });
+   }else{
+     list.replaceChildren();
+     const cutoff=data.day||'';
+     const tasks=(data.tasks||[]).filter(x=>!morning||String(x.createdAt||'').slice(0,10)<cutoff).slice(0,reopened?200:4);
+     const messages=(data.messages||[]).filter(x=>!morning||String(x.createdAt||'').slice(0,10)<cutoff).slice(0,reopened?200:3);
+     for(const item of tasks)list.appendChild(briefListItem(item.direction==='sent'?'SENT':'RECEIVED',item.title,item.direction==='sent'?'To '+item.recipient:'From '+item.sender));
+     for(const item of messages)list.appendChild(briefListItem('RECEIVED',item.preview,item.sender));
+     if(reopened&&(Number(counts.tasks)>tasks.length||Number(counts.unreadMessages)>messages.length))list.append(el('p','tk2m-brief-action-note','More communications are available. Open Communications to see the remaining items.'));
+   }
    brief.querySelector('[data-tk2m-brief-error]').hidden=true;
    brief.hidden=false;
    document.body.classList.add('tk2m-brief-active');
@@ -364,10 +374,12 @@
  }
  function finishBrief(kind,where){
    briefOpen=null;brief.hidden=true;briefPriorityObserver?.dispose();briefPriorityObserver=null;briefHasPriorities=false;document.body.classList.remove('tk2m-brief-active');
-   if(where!=='dismiss')window.Talk2MeUnifiedInbox?.open?.({view:kind==='morning'||kind==='manual_morning'||kind==='current_list'?'outstanding':'today'});
+   briefActions?.dispose();briefActions=null;
+   const list=brief.querySelector('[data-tk2m-brief-list]');list.replaceChildren();list.classList.remove('tk2m-mylist');
  }
  async function acknowledgeBrief(where){
    if(briefBusy||!briefOpen)return;
+   if(briefActions?.blockClose())return;
    const kind=briefOpen;briefBusy=true;
    const errorEl=brief.querySelector('[data-tk2m-brief-error]');
    brief.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -381,12 +393,16 @@
    }catch(e){errorEl.textContent='Could not record the review: '+e.message;errorEl.hidden=false;}
    finally{
      briefBusy=false;brief.querySelectorAll('button').forEach(b=>b.disabled=false);
-     if(!briefOpen){if(reopenRequested)void openMyList();else void pollOwnerReminder().then(pollBrief);}
+     if(!briefOpen){if(reopenRequested)void openMyList(reopenOptions);else void pollOwnerReminder().then(pollBrief);}
    }
  }
  brief.addEventListener('scroll',event=>{if(briefPriorityObserver&&event.target?.scrollTop>0)void briefPriorityObserver.record('list_scrolled');},true);
  brief.querySelectorAll('[data-tk2m-brief-open]').forEach(btn=>
    btn.addEventListener('click',()=>acknowledgeBrief(btn.dataset.tk2mBriefOpen)));
+ brief.querySelector('[data-tk2m-brief-send]').addEventListener('click',()=>{
+   if(briefOpen!=='current_list'||briefBusy||briefActions?.blockClose())return;
+   finishBrief('current_list','dismiss');openQuick();
+ });
  async function pollOwnerReminder(){
    if(briefPolling||briefBusy||briefOpen)return;
    briefPolling=true;
@@ -399,7 +415,7 @@
     if(data.manualReminder?.id!==result.reminder.id||data.manualReminder?.kind!==result.reminder.kind)throw Error('Reminder identity differs');
     if(!briefOpen)showBrief('manual_'+result.reminder.kind,data);
    }catch(e){console.error('Talk2Me owner reminder check:',e.message);}
-   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList();}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList(reopenOptions);}
  }
  async function pollBrief(){
    if(briefPolling||briefBusy||briefOpen)return;
@@ -410,7 +426,7 @@
      else if(data.prompts?.morning?.pending)showBrief('morning',data);
      else if(data.prompts?.afternoon?.pending)showBrief('afternoon',data);
    }catch(e){console.error('Talk2Me daily communications check:',e.message);}
-   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList();}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList(reopenOptions);}
  }
  // Entrypoints work on My Day even if optional Work widgets fail to load.
  document.addEventListener('click',event=>{
@@ -433,16 +449,20 @@
      else if(!event.shiftKey&&i===controls.length-1){event.preventDefault();controls[0].focus();}
    }
  },true);
- async function openMyList(){
-   if(briefOpen){say('A review is already open.');return;}
-   if(briefBusy||briefPolling){reopenRequested=true;return;}
+ async function openMyList(options={}){
+   if(briefOpen){
+     if(briefActions&&(options.focusTaskId||options.view)){briefActions.focus(options.focusTaskId,options.view);return;}
+     say('A review is already open.');return;
+   }
+   if(briefBusy||briefPolling){reopenOptions=options;reopenRequested=true;return;}
+   reopenOptions={};
    reopenRequested=false;briefPolling=true;
    try{
      const data=await api('/api/tk2m/communications/brief?view=current');
      // Voluntary current view is independent of scheduled reminders.
-     showBrief('current_list',data);
+     showBrief('current_list',data,options);
    }catch(e){say('Could not open My List: '+e.message);}
-   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList();}
+   finally{briefPolling=false;if(reopenRequested&&!briefOpen&&!briefBusy)void openMyList(reopenOptions);}
  }
  const refreshBrief=()=>pollOwnerReminder().then(pollBrief);
  window.Talk2MeCommunications={open:openQuick,refreshBrief,openMyList};

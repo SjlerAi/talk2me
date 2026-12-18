@@ -502,7 +502,7 @@
       if(item?.worklistTask&&item.direction==='received')return openMyUpgrades({worklist:item.worklistId});
       const options={scope:isManagement&&state.scope==='team'?'team':'mine',view};
       if(item?.kind==='task')options.focusTaskId=Number(item.id);
-      if(window.Talk2MeUnifiedInbox?.open)return window.Talk2MeUnifiedInbox.open(options);
+      if(window.Talk2MeCommunications?.openMyList)return window.Talk2MeCommunications.openMyList(options);
       document.querySelector('[data-os-app="work"]')?.click();
     }
     function renderPriority() {
@@ -886,7 +886,7 @@
           const item = state.events.find(event => String(event.id) === String(button.dataset.openCalendarItem));
           if (!item?.url) return;
           if(item.source==='upgrade-followup'&&Number(item.assignedTo)===Number(config.user?.id)){openMyUpgrades({item:item.sourceId});return;}
-          if(tk2mPreview && item.source==='task' && window.Talk2MeUnifiedInbox?.open){
+          if(tk2mPreview && item.source==='task' && window.Talk2MeCommunications?.openMyList){
             openCommunications({kind:'task',id:item.sourceId});return;
           }
           const meta = eventMeta[item.type] || eventMeta.other;

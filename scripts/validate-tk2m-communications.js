@@ -93,9 +93,10 @@ function verifyReplyRefreshGuards(){
  assert(cal.includes('all.slice(0,CARRY_RAIL_LIMIT)'),'Rail must use the 10-item limit');
  assert(cal.includes('data-carry-open-all')&&cal.includes('dialog.showModal()'),'View all must open the Outstanding Work pop-up');
  assert(!cal.includes('carryExpanded'),'Outstanding Work must not expand inline in the rail');
- const unified=read('public/js/tk2m-unified-communications.js');
- assert(unified.includes('if(loading||hasOpenReply())return;'));
- assert(unified.indexOf('if(hasOpenReply())return;',unified.indexOf('async function load('))<unified.indexOf('list.replaceChildren()',unified.indexOf('async function load(')));
+ // My List actions replace the retired red Communications pop-up.
+ const unified=read('public/js/tk2m-mylist-actions.js');
+ assert(unified.includes('if(disposed||loading||hasOpenReply())return;'));
+ assert(unified.indexOf('if(disposed||hasOpenReply())return;',unified.indexOf('async function load('))<unified.indexOf('list.replaceChildren()',unified.indexOf('async function load(')),'An open reply draft is never replaced by a refresh');
  assert(cal.includes('[data-priority-form]:not([hidden])')&&cal.includes('data-priority-cancel'));
  vm.compileFunction(cal,[]);vm.compileFunction(unified,[]);
 }
@@ -153,7 +154,7 @@ async function main(){
  assert.match(client,/data-tk2m-quick-text/);
  assert.doesNotMatch(client,/data-tk2m-quick-action/);
  assert.match(client,/SEND COMMUNICATION/);
- assert.match(client,/Open Communications/);
+ assert.match(client,/data-tk2m-brief-send/);
  assert.doesNotMatch(client,/data-tk2m-brief-open="tasks"/);
  assert.match(client,/new FormData/);
  assert.doesNotMatch(client,/api\/uat\/chat\/messages/);
@@ -192,17 +193,31 @@ async function main(){
  assert.match(myDay,/!tk2mPreview && item\.details/);
  assert.match(read('public/css/tk2m-workspace-preview.css'),/t2m-home-priority-item/);
  assert.match(read('public/js/uat-work-widgets.js'),/Talk2MeCommunications/);
- assert.match(read('public/js/uat-work-widgets.js'),/Talk2MeUnifiedInbox/);
- assert.match(read('public/js/uat-work-operating-model.js'),/return window.Talk2MeUnifiedInbox.open\(\)/);
+ assert.match(read('public/js/uat-work-widgets.js'),/Talk2MeCommunications\.openMyList\(\{focusTaskId:id\}\)/);
+ assert.match(read('public/js/uat-work-operating-model.js'),/return window\.Talk2MeCommunications\.openMyList\(\{view:'today'\}\)/);
+ assert.match(read('public/js/calendar-home-uat.js'),/return window\.Talk2MeCommunications\.openMyList\(options\)/);
+ // The red pop-up is retired completely: no file, no style, no entry point.
+ for(const gone of ['public/js/tk2m-unified-communications.js','public/css/tk2m-unified-communications.css'])assert(!fs.existsSync(path.join(root,gone)),gone+' must stay removed');
+ for(const file of ['public/js/calendar-home-uat.js','public/js/uat-work-widgets.js','public/js/uat-work-operating-model.js','public/js/tk2m-quick-communications.js','public/js/tk2m-mylist-actions.js','views/os-shell.ejs'])
+   assert.doesNotMatch(read(file),/Talk2MeUnifiedInbox|tk2m-unified-communications|tk2m-unified-overlay/,file+' must not reference the retired red pop-up');
+ const brief=read('public/js/tk2m-quick-communications.js');
+ assert.match(brief,/Talk2MeMyListActions\.mount\(list,/,'Priority screen hosts the actionable list');
+ assert.doesNotMatch(brief,/data-tk2m-brief-open="communications"/,'No Open Communications detour');
+ assert.match(brief,/if\(briefActions\?\.blockClose\(\)\)return;/,'A review cannot be acknowledged over an open reply');
  assert.match(read('public/js/calendar-home-uat.js'),/recent communications/);
  assert.match(read('public/js/calendar-home-uat.js'),/Communications<\/button>/);
- const unified=read('public/js/tk2m-unified-communications.js');
+ const unified=read('public/js/tk2m-mylist-actions.js');
  require('node:vm').compileFunction(unified,[]);
  assert.match(unified,/Communications/);
- assert.match(unified,/data-tk2m-unified-list/);
+ assert.match(unified,/data-tk2m-mylist-list/);
  assert.match(unified,/api\/tk2m\/communications\/myday/);
- assert.match(unified,/data-tk2m-unified-view="today"/);
- assert.match(unified,/data-tk2m-unified-view="outstanding"/);
+ assert.match(unified,/tab\('today','Today'\)/);
+ assert.match(unified,/tab\('outstanding','Outstanding Work'\)/);
+ assert.match(unified,/actionButton\('Received','receipt',item\)/);
+ assert.match(unified,/actionButton\('Done','complete',item\)/);
+ assert.match(unified,/api\/staff-attention\/ack/);
+ assert.match(unified,/api\/uat\/tasks\/'\+item\.id\+'\/status/);
+ assert.match(unified,/api\/uat\/tasks\/'\+item\.id\+'\/comments/);
  assert.match(unified,/item.completeOnBehalf/);
  assert.match(unified,/api\/tk2m\/communications\/clear/);
  assert.match(unified,/actionButton\('Clear','clear',item\)/);
@@ -309,8 +324,9 @@ async function main(){
    osLaunchers:[],approvalCentreCount:0,unassignedClientCount:0,attendanceState:null
  },{filename:path.join(root,'views/os-shell.ejs')});
  assert.match(html,/tk2m-quick-communications-inline-bootstrap/);
- assert.match(html,/tk2m-unified-communications-inline-bootstrap/);
- assert.match(html,/tk2m-unified-communications\.css/);
+ assert.match(html,/tk2m-mylist-actions-inline-bootstrap/);
+ assert.doesNotMatch(html,/tk2m-unified-communications/);
+ assert.ok(html.indexOf('tk2m-mylist-actions-inline-bootstrap')<html.indexOf('tk2m-quick-communications-inline-bootstrap'));
  assert.match(html,/tk2m-quick-communication-modal/);
  assert.match(html,/api\/tk2m\/communications\/brief/);
  assert.match(html,/tk2m-attention-inline-bootstrap/);
