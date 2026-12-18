@@ -8,6 +8,10 @@
 
   function ensureCommandCentreButton() {
     const nav = document.querySelector('.t2m-os-sidebar .t2m-simple-nav');
+    // The TK2M sidebar is now rendered once on the server with the exact
+    // role-checked items. Never add an extra item there: it would show
+    // Command Centre to staff who are then refused at the destination.
+    if (nav && nav.hasAttribute('data-server-rendered')) return true;
     if (!nav || nav.querySelector('[data-uat-command-centre]')) return false;
 
     const button = document.createElement('button');
