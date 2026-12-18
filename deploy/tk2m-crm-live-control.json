@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr480-cleanup-batch-20261218-01",
-  "release_branch": "release/tk2m-pr480-cleanup-batch-20261218",
-  "release_sha": "4e447cec6f6132e6d60b1bf01353bd9d086d2572",
+  "request_id": "tk2m-pr481-command-centre-sidebar-20261218-01",
+  "release_branch": "release/tk2m-pr481-command-centre-sidebar-20261218",
+  "release_sha": "731c6e0f271e4746f47b9a4e5349f1fb4a48614b",
   "expected_previous_sha": "4e447cec6f6132e6d60b1bf01353bd9d086d2572",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
