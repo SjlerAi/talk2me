@@ -479,9 +479,10 @@ async function run(){
      const bottom=Math.max(...links.map(a=>a.getBoundingClientRect().bottom));
      return {links:links.map(a=>({href:a.getAttribute('href'),height:a.getBoundingClientRect().height,name:a.getAttribute('aria-label')})),bottom,viewport:window.innerHeight,scrollWidth:document.documentElement.scrollWidth,width:window.innerWidth};
    });
-   assert.equal(layout.links.length,actor===owner?25:20,'Every existing authorised launcher plus the permanent staff portfolio must be retained');
+   assert.equal(layout.links.length,actor===owner?26:20,'Every existing authorised launcher plus the permanent staff portfolio (and the Owner-only Backups screen) must be retained');
     assert.equal(layout.links.filter(a=>a.href.split('?')[0].endsWith('/backoffice/staff-client-portfolio')).length,1,'Permanent staff portfolio entry must be unique for management');
    assert.equal(layout.links.filter(a=>a.href.endsWith('/backoffice/daily-reminders')).length,actor===owner?1:0,'Daily Reminders entry must be unique and Owner-only');
+   assert.equal(layout.links.filter(a=>a.href.endsWith('/backoffice/offsite-backup')).length,actor===owner?1:0,'Backups entry must be unique and Owner-only');
    assert.equal(new Set(layout.links.map(a=>a.href)).size,layout.links.length);
    assert.ok(layout.links.every(a=>a.height>=40&&a.height<=64&&a.name),'Compact readable targets');
    assert.ok(layout.bottom<=layout.viewport+2,'Administration must fit the actual OS frame: '+JSON.stringify(layout));
