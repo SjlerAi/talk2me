@@ -1,18 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
   "request_id": "tk2m-pr490-repairs-cellbase-20261219-01",
   "release_branch": "release/tk2m-pr490-repairs-cellbase-20261219",
   "release_sha": "a12db01fa0564ede7d466087a078c80bb4cf0ab8",
-  "expected_previous_sha": "8c81823445dfbf9cd38f1b8a29752b0f1153a1d2",
+  "expected_previous_sha": "a12db01fa0564ede7d466087a078c80bb4cf0ab8",
   "production_cutover": true,
-  "owner_approved": true,
-  "migration": {
-    "file": "048_repair_cellbase_links.sql",
-    "sha256": "08c37e06ee6d82a4c36e39cd5aff43680d82948bda5704d6d71bad059ef116fd",
-    "plan_sha256": "5eb831f9b1067b8e9cf30a875575a7e00bf30f81316134466001b8e3526bd3d0",
-    "owner_approved": true
-  }
+  "owner_approved": false
 }
