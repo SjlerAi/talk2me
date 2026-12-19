@@ -1,0 +1,65 @@
+<% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); const d=v=>v?new Date(v).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',dateStyle:'medium',timeStyle:'short'}):''; const day=v=>v?String(v instanceof Date?v.toISOString():v).slice(0,10):''; const r=data.repair; %>
+<%- include('partials/tk2m-repairs-portal-top',{active:'list',eyebrow:'REPAIR #'+r.id,heading:r.customer_name,lead:[r.phone,r.imei?'IMEI '+r.imei:''].filter(Boolean).join(' · ')}) %>
+ <div class="rp-two">
+  <div class="cb-stack">
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Details</h2><span class="state-pill state-<%= r.status %>"><%= STATUS_LABELS[r.status] %></span></div>
+    <dl class="rp-dl">
+     <dt>Customer</dt><dd><%= r.customer_name %><% if (r.client_id) { %> · <a href="<%= withQ('/customers/'+r.client_id+'/360') %>">CRM customer<%= r.account_number?' '+r.account_number:'' %></a><% } %></dd>
+     <dt>Cell number</dt><dd><%= r.cell_nr||'—' %></dd>
+     <dt>Contact number</dt><dd><%= r.contact_nr||'—' %></dd>
+     <dt>Phone</dt><dd><%= r.phone||'—' %></dd>
+     <dt>IMEI</dt><dd><%= r.imei||'—' %></dd>
+     <dt>Repairer</dt><dd><%= r.supplier_name||'Not chosen yet' %></dd>
+     <dt>Loan phone</dt><dd><%= r.loan_phone?r.loan_phone+(r.loan_imei?' · '+r.loan_imei:'')+(r.status==='collected'?' (returned)':''):'None' %></dd>
+     <dt>Unlock code</dt><dd><% if (r.lock_code) { %><details><summary>Show</summary><span style="font-weight:800"><%= r.lock_code %></span></details><% } else { %>—<% } %></dd>
+     <dt>Booked</dt><dd><%= d(r.booked_at) %><%= r.booked_by_name?' by '+r.booked_by_name:'' %></dd>
+     <% if (r.collected_at) { %><dt>Collected</dt><dd><%= d(r.collected_at) %></dd><% } %>
+     <dt>Fault</dt><dd><p class="cb-pre" style="max-width:none"><%= r.fault_description %></p></dd>
+    </dl>
+    <div class="cb-actions" style="margin-top:16px">
+     <a class="cb-button" href="<%= withQ('/repairs/'+r.id+'/print') %>" target="_blank" rel="noopener">Print repair card</a>
+     <a class="cb-button" href="<%= withQ('/repairs/'+r.id+'/edit') %>">Edit details</a>
+     <a class="review-link" href="<%= withQ('/repairs') %>">Back to all repairs</a>
+    </div>
+   </section>
+   <section class="review-card">
+    <div class="cb-card-head"><h2>History</h2></div>
+    <ul class="rp-events">
+     <% data.events.forEach(e=>{ %><li class="kind-<%= e.kind %>"><strong><%= e.kind==='created'?'Created':e.kind==='status'?'Status updated':e.kind==='note'?'Note':'Details changed' %></strong><span class="cb-pre" style="display:block;max-width:none"><%= e.note %></span><small><%= d(e.created_at) %><%= e.staff_name?' · '+e.staff_name:'' %></small></li><% }) %>
+    </ul>
+   </section>
+   <% if (data.earlier.length || data.cellbase.length) { %>
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Earlier repairs of this phone</h2></div>
+    <div class="review-table-wrap"><table><thead><tr><th>Where</th><th>Booked</th><th>Status</th><th>Fault</th></tr></thead><tbody>
+     <% data.earlier.forEach(x=>{ %><tr><td><a href="<%= withQ('/repairs/'+x.id) %>">Repair #<%= x.id %></a></td><td><%= day(x.booked_at) %></td><td><span class="state-pill state-<%= x.status %>"><%= STATUS_LABELS[x.status] %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
+     <% data.cellbase.forEach(x=>{ %><tr><td>Cellbase #<%= x.cellbase_id %></td><td><%= day(x.date_booked) %></td><td><span class="state-pill"><%= x.ticket_status %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
+    </tbody></table></div>
+   </section>
+   <% } %>
+  </div>
+  <div class="cb-stack">
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Update status</h2></div>
+    <form method="post" action="<%= withQ('/repairs/'+r.id+'/status') %>" style="display:grid;gap:10px">
+     <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="revision" value="<%= r.revision %>">
+     <label class="rp-field">New status<select name="status"><% STATUSES.forEach(s=>{ %><option value="<%= s %>"<%= r.status===s?' selected':'' %>><%= STATUS_LABELS[s] %></option><% }) %></select></label>
+     <label class="rp-field">Sent to (repairer)<select name="supplier_id"><option value="">— Not chosen —</option><% let hasCurrent=false; suppliers.forEach(s=>{ if(s.id===r.supplier_id)hasCurrent=true; %><option value="<%= s.id %>"<%= s.id===r.supplier_id?' selected':'' %>><%= s.name %></option><% }); if(r.supplier_id&&!hasCurrent){ %><option value="<%= r.supplier_id %>" selected><%= r.supplier_name %> (retired)</option><% } %></select></label>
+     <label class="rp-field">Note (optional)<textarea name="note" maxlength="2000" style="min-height:70px" placeholder="e.g. Quoted R450, customer agreed"></textarea></label>
+     <p class="cb-muted" style="margin:0">Choosing Collected means the customer has the phone back. It returns any loan phone and deletes the unlock code.</p>
+     <button class="review-primary" type="submit">Update status</button>
+    </form>
+   </section>
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Add note</h2></div>
+    <form method="post" action="<%= withQ('/repairs/'+r.id+'/notes') %>" style="display:grid;gap:10px">
+     <input type="hidden" name="csrf" value="<%= csrf %>">
+     <label class="rp-field">Note<textarea name="note" required maxlength="2000" style="min-height:70px"></textarea></label>
+     <p class="cb-muted" style="margin:0">Don't put unlock codes in notes. Use the unlock code field under Edit details.</p>
+     <button class="cb-button" type="submit">Save note</button>
+    </form>
+   </section>
+  </div>
+ </div>
+<%- include('partials/tk2m-repairs-portal-end') %>

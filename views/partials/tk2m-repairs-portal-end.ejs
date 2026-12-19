@@ -1,0 +1,14 @@
+    </div>
+  </main>
+<script>
+  // Inside the OS, return to the original workspace without nesting a second shell.
+  document.querySelectorAll("[data-rp-href]").forEach(row => row.addEventListener("click", event => { if (event.target.closest("a,button,input,select,textarea,label")) return; location.href = row.dataset.rpHref; }));
+  document.querySelector('[data-tk2m-workspace-home]')?.addEventListener('click', event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || window.parent === window) return;
+    try {
+      if (window.parent.Talk2MeOS?.returnToWorkspace?.(event.currentTarget.href)) event.preventDefault();
+    } catch (_) { /* Standalone or unrelated embedding: retain normal navigation. */ }
+  });
+</script>
+</body>
+</html>

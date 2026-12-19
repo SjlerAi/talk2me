@@ -40,7 +40,7 @@ for (const old of ['data-os-app="queue"', 'data-os-app="work"', 'data-os-app="ca
   assert.ok(!ownerSidebar.includes(old), 'old OS sidebar item still rendered on TK2M: ' + old);
 }
 const ownerNav = navOf(tk2mOwner);
-for (const label of ['My Day', 'Customers', 'Library', 'Data Review', 'Cellbase', 'Approvals', 'Upgrades', 'Reports', 'Administration', 'Help']) {
+for (const label of ['My Day', 'Customers', 'Library', 'Data Review', 'Cellbase', 'Repairs', 'Approvals', 'Upgrades', 'Reports', 'Administration', 'Help']) {
   assert.ok(ownerNav.includes(`<strong>${label}</strong>`), 'owner navigation missing ' + label);
 }
 assert.match(ownerNav, /<b data-approval-count >4<\/b>/, 'approval count shown when above zero');
@@ -58,6 +58,10 @@ assert.ok(staffNav.includes('<strong>My Responsibilities</strong>'));
 assert.match(staffNav, /data-os-route="\/cellbase" data-route-title="Cellbase"/, 'staff navigation missing Cellbase window route');
 assert.match(ownerNav, /data-os-route="\/cellbase" data-route-title="Cellbase"/, 'owner navigation missing Cellbase window route');
 assert.ok(ownerNav.indexOf('<strong>Data Review</strong>') < ownerNav.indexOf('<strong>Cellbase</strong>'), 'Cellbase sits after Data Review');
+// Repairs opens as an OS window for every signed-in role, right after Cellbase.
+assert.match(staffNav, /data-os-route="\/repairs" data-route-title="Repairs"/, 'staff navigation missing Repairs window route');
+assert.match(ownerNav, /data-os-route="\/repairs" data-route-title="Repairs"/, 'owner navigation missing Repairs window route');
+assert.ok(ownerNav.indexOf('<strong>Cellbase</strong>') < ownerNav.indexOf('<strong>Repairs</strong>'), 'Repairs sits after Cellbase');
 assert.match(staffNav, /data-delegated-capability="staff\.usage\.daily"/);
 assert.ok(!staffNav.includes('bad.path') && !staffNav.includes('example.invalid'), 'unsafe delegated path must be filtered out');
 

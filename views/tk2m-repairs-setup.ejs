@@ -1,0 +1,38 @@
+<% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); %>
+<%- include('partials/tk2m-repairs-portal-top',{active:'setup',eyebrow:'REPAIRS SETUP',heading:'Repairers and loan phones',lead:'The repairers you send phones to and the loan phones you give customers. Retire one instead of deleting it, so old repairs keep their history.'}) %>
+ <div class="rp-two" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+  <section class="review-card">
+   <div class="cb-card-head"><h2>Repairers</h2><span class="type-pill"><%= suppliers.filter(s=>s.is_active).length %> active</span></div>
+   <form method="post" action="<%= withQ('/repairs/setup/suppliers') %>" class="cb-actions" style="margin-bottom:12px">
+    <input type="hidden" name="csrf" value="<%= csrf %>">
+    <label class="rp-field" style="flex:1;min-width:200px">New repairer<input name="name" required maxlength="160" placeholder="e.g. Procell Repairs 2nd Avenue"></label>
+    <button class="review-primary" type="submit" style="align-self:end">Add</button>
+   </form>
+   <% if (fromCellbase.length) { %>
+   <div style="margin-bottom:12px"><p class="cb-muted" style="margin:0 0 6px">Repairers used in Cellbase that aren't on this list yet:</p>
+    <div class="cb-actions"><% fromCellbase.forEach(n=>{ %><form method="post" action="<%= withQ('/repairs/setup/suppliers') %>"><input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="name" value="<%= n %>"><button class="cb-button" type="submit">Add <%= n %></button></form><% }) %></div>
+   </div>
+   <% } %>
+   <% if (!suppliers.length) { %><div class="review-empty">No repairers yet.</div><% } else { %>
+   <div class="review-table-wrap"><table style="min-width:0"><thead><tr><th>Repairer</th><th>State</th><th></th></tr></thead><tbody>
+    <% suppliers.forEach(s=>{ %><tr><td><strong><%= s.name %></strong></td><td><span class="state-pill <%= s.is_active?'state-linked':'state-history' %>"><%= s.is_active?'Active':'Retired' %></span></td>
+    <td><form method="post" action="<%= withQ('/repairs/setup/suppliers/'+s.id+'/active') %>"><input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="active" value="<%= s.is_active?'0':'1' %>"><button class="cb-button" type="submit"><%= s.is_active?'Retire':'Bring back' %></button></form></td></tr><% }) %>
+   </tbody></table></div><% } %>
+  </section>
+  <section class="review-card">
+   <div class="cb-card-head"><h2>Loan phones</h2><span class="type-pill"><%= loans.filter(l=>l.is_active&&!l.out_on_repair).length %> available</span></div>
+   <form method="post" action="<%= withQ('/repairs/setup/loan-devices') %>" class="cb-actions" style="margin-bottom:12px">
+    <input type="hidden" name="csrf" value="<%= csrf %>">
+    <label class="rp-field" style="flex:1;min-width:160px">Phone *<input name="phone" required maxlength="160" placeholder="e.g. Samsung A05"></label>
+    <label class="rp-field" style="flex:1;min-width:160px">IMEI<input name="imei" maxlength="80" inputmode="numeric"></label>
+    <button class="review-primary" type="submit" style="align-self:end">Add</button>
+   </form>
+   <% if (!loans.length) { %><div class="review-empty">No loan phones yet.</div><% } else { %>
+   <div class="review-table-wrap"><table style="min-width:0"><thead><tr><th>Loan phone</th><th>Where it is</th><th></th></tr></thead><tbody>
+    <% loans.forEach(l=>{ %><tr><td><strong><%= l.phone %></strong><small><%= l.imei %></small></td>
+    <td><% if (!l.is_active) { %><span class="state-pill state-history">Retired</span><% } else if (l.out_on_repair) { %><span class="state-pill state-review">Out</span><small>with <%= l.out_with %> · <a href="<%= withQ('/repairs/'+l.out_on_repair) %>">repair #<%= l.out_on_repair %></a></small><% } else { %><span class="state-pill state-linked">Available</span><% } %></td>
+    <td><% if (!l.out_on_repair) { %><form method="post" action="<%= withQ('/repairs/setup/loan-devices/'+l.id+'/active') %>"><input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="active" value="<%= l.is_active?'0':'1' %>"><button class="cb-button" type="submit"><%= l.is_active?'Retire':'Bring back' %></button></form><% } %></td></tr><% }) %>
+   </tbody></table></div><% } %>
+  </section>
+ </div>
+<%- include('partials/tk2m-repairs-portal-end') %>

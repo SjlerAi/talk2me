@@ -2,7 +2,7 @@
 """Offline commissioning regression for the NEXT additive TK2M migration.
 
 No database, network or production access. Uses the real committed migration
-chain (039/040 anchors, 041 onward) plus a synthetic next `047_qa_commissioning_probe`
+chain (039/040 anchors, 041 onward) plus a synthetic next `048_qa_commissioning_probe`
 that exists only in a temporary directory and is never committed or released.
 Proves, for any operator (ChatGPT or Claude):
 
@@ -31,7 +31,7 @@ import tk2m_migration_plan as plan  # noqa: E402
 import tk2m_migration_manifest as manifest  # noqa: E402
 
 ROOT = HERE.parent
-PROBE_ID = "047_qa_commissioning_probe"
+PROBE_ID = "048_qa_commissioning_probe"
 PROBE_FILE = PROBE_ID + ".sql"
 # Same shape as the planned Owner Priorities follow-up (optional note and
 # Important flag), plus one new empty table, to cover all commissioned forms.
@@ -152,11 +152,11 @@ class NextMigrationAdmission(unittest.TestCase):
 
     def test_two_new_migrations_refused(self):
         second_sql = b"CREATE TABLE tk2m_qa_second_probe (id INT PRIMARY KEY) ENGINE=InnoDB;\n"
-        second = probe_descriptor(second_sql, "048_qa_second_probe")
+        second = probe_descriptor(second_sql, "049_qa_second_probe")
         self.write_candidate([probe_descriptor(), second],
-                             {PROBE_FILE: PROBE_SQL, "048_qa_second_probe.sql": second_sql})
+                             {PROBE_FILE: PROBE_SQL, "049_qa_second_probe.sql": second_sql})
         with self.assertRaises(RuntimeError):
-            manifest.manifest_object(str(self.cand), "048_qa_second_probe.sql", str(self.prior))
+            manifest.manifest_object(str(self.cand), "049_qa_second_probe.sql", str(self.prior))
 
     def test_crlf_drift_and_noncanonical_plan_refused(self):
         self.write_candidate([probe_descriptor()], {PROBE_FILE: PROBE_SQL.replace(b"\n", b"\r\n")})
@@ -196,19 +196,40 @@ class NextMigrationAdmission(unittest.TestCase):
 
     def test_real_046_cellbase_history_is_append_only_after_045(self):
         doc = real_plan()
-        self.assertEqual(doc["migrations"][-1]["id"], "046_cellbase_history")
-        prefix = dict(doc, migrations=doc["migrations"][:-1])
+        ids = [m["id"] for m in doc["migrations"]]
+        upto = ids.index("046_cellbase_history") + 1
+        prefix = dict(doc, migrations=doc["migrations"][:upto - 1])
+        through = dict(doc, migrations=doc["migrations"][:upto])
         (self.prior / "migrations" / "plan.json").write_bytes(manifest.canonical(prefix))
-        (self.prior / "migrations" / "046_cellbase_history.sql").unlink()
-        obj = manifest.manifest_object(str(ROOT), "046_cellbase_history.sql", str(self.prior))
-        self.assertEqual(obj["plan_sha256"], plan.digest((ROOT / "migrations/plan.json").read_bytes()))
-        loaded = plan.load_plan((ROOT / "migrations/plan.json").read_bytes(), plan.repository_reader(str(ROOT)))
+        for later in doc["migrations"][upto - 1:]:
+            (self.prior / later["file"]).unlink()
+        (self.cand / "migrations" / "plan.json").write_bytes(manifest.canonical(through))
+        for later in doc["migrations"][upto:]:
+            (self.cand / later["file"]).unlink()
+        obj = manifest.manifest_object(str(self.cand), "046_cellbase_history.sql", str(self.prior))
+        self.assertEqual(obj["plan_sha256"], plan.digest(manifest.canonical(through)))
+        loaded = plan.load_plan(manifest.canonical(through), plan.repository_reader(str(self.cand)))
         baseline = {"clients": 5, "customer_accounts": 3, "tk2m_owner_priorities": 3, "schema_migrations": 8}
         created, changed = load_recovery_helper().reviewed_migration_inventory(plan, loaded[-1], baseline, set())
         self.assertEqual(changed, set())
         self.assertEqual(created, {"tk2m_cb_import_runs", "tk2m_cb_customers", "tk2m_cb_imeis", "tk2m_cb_repairs",
                                    "tk2m_cb_orders", "tk2m_cb_invoices", "tk2m_cb_invoice_lines", "tk2m_cb_devices",
                                    "tk2m_cb_claims", "tk2m_cb_customer_links"})
+
+    def test_real_047_repairs_is_append_only_after_046(self):
+        doc = real_plan()
+        self.assertEqual(doc["migrations"][-1]["id"], "047_repairs")
+        prefix = dict(doc, migrations=doc["migrations"][:-1])
+        (self.prior / "migrations" / "plan.json").write_bytes(manifest.canonical(prefix))
+        (self.prior / "migrations" / "047_repairs.sql").unlink()
+        obj = manifest.manifest_object(str(ROOT), "047_repairs.sql", str(self.prior))
+        self.assertEqual(obj["plan_sha256"], plan.digest((ROOT / "migrations/plan.json").read_bytes()))
+        loaded = plan.load_plan((ROOT / "migrations/plan.json").read_bytes(), plan.repository_reader(str(ROOT)))
+        baseline = {"clients": 5, "customer_accounts": 3, "tk2m_cb_repairs": 4, "tk2m_cb_customer_links": 4,
+                    "schema_migrations": 9}
+        created, changed = load_recovery_helper().reviewed_migration_inventory(plan, loaded[-1], baseline, set())
+        self.assertEqual(changed, set())
+        self.assertEqual(created, {"tk2m_repair_suppliers", "tk2m_loan_devices", "tk2m_repairs", "tk2m_repair_events"})
 
 
 if __name__ == "__main__":

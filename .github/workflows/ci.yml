@@ -25,9 +25,9 @@ jobs:
       - run: npm run check
       - name: Verify read-only ownership reconciliation preview
         run: node scripts/validate-tk2m-ownership-preview.js
-      - name: Validate exact additive migration plan (046 Cellbase history) and UI source
+      - name: Validate exact additive migration plan (047 Repairs) and UI source
         run: |
-          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 aab940b214435c108c483193a6b96f8bc4263f5da325b95924faf00d57fe764a --migration-file 046_cellbase_history.sql --migration-sha256 f1b2969877280fe57a9fa9ffcc0e6f628fc128917dda0d848042bdb5f224d6cb
+          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 9b36bdbebdc925b5913c355d5d5f0932ba1c1063a46423bb42b87c41af72b266 --migration-file 047_repairs.sql --migration-sha256 30bdb6a574d19a37b4239f432e62cd8c611323a5c74b5ef7f721796278bd0ab9
           node --check scripts/qa-tk2m-merge-planner-mariadb.js
           node --check src/services/tk2m-early-priority-review.js
           node --check scripts/qa-tk2m-early-priority-review.js
@@ -221,7 +221,7 @@ jobs:
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: python3 scripts/qa-tk2m-recovery-rehearsal-v2.py
 
-      - name: Prove real 041-046 chain and next additive migration rehearsal on disposable MariaDB
+      - name: Prove real 041-047 chain and next additive migration rehearsal on disposable MariaDB
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
@@ -302,6 +302,13 @@ jobs:
         run: |
           node --check src/services/tk2m-cellbase-history.js && node --check src/routes/tk2m-cellbase-history.js
           node scripts/qa-tk2m-cellbase-history-mariadb.js
+      - name: Prove Repairs book in, status flow, loan phones and history preserve CRM records
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: |
+          node --check src/services/tk2m-repairs.js && node --check src/routes/tk2m-repairs.js
+          node scripts/qa-tk2m-repairs-mariadb.js
       - name: Prepare isolated Chromium browser driver
         run: |
           set -euo pipefail

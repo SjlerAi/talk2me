@@ -1,0 +1,39 @@
+<% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); const f=form||{}; const isNew=mode==='new'; %>
+<%- include('partials/tk2m-repairs-portal-top',{active:isNew?'new':'list',eyebrow:isNew?'NEW REPAIR':'REPAIR #'+repair.id,heading:isNew?'Book in a repair':'Edit repair #'+repair.id,lead:isNew?'Find the customer in the CRM, or just type the name. Then fill in the phone and the fault, and save.':'Change the details of this repair. Status changes and notes are on the repair page.'}) %>
+ <% if (isNew) { %>
+ <section class="review-card">
+  <div class="cb-card-head"><h2>Customer</h2></div>
+  <form class="cb-search review-filters" method="get" action="<%= basePath %>/repairs/new">
+   <% if (pq) { %><input type="hidden" name="panel" value="1"><% } %>
+   <input type="search" name="find" value="<%= find %>" placeholder="Find a CRM customer by name or cell number" minlength="3" maxlength="80" aria-label="Find a CRM customer">
+   <button class="cb-button" type="submit">Find</button>
+  </form>
+  <% if (find && !matches.length) { %><p class="cb-muted" style="margin-top:10px">No CRM customer matches “<%= find %>”. You can still type the name below.</p><% } %>
+  <% if (matches.length) { %><div class="review-table-wrap" style="margin-top:10px"><table><thead><tr><th>Customer</th><th>Cell</th><th>Account</th><th></th></tr></thead><tbody>
+   <% matches.forEach(m=>{ %><tr><td><strong><%= m.client_name %></strong></td><td><%= m.cell_number %></td><td><%= m.account_number %></td><td><a class="cb-button" href="<%= withQ('/repairs/new','client='+m.id) %>">Use this customer</a></td></tr><% }) %>
+  </tbody></table></div><% } %>
+  <% if (picked) { %><p style="margin-top:10px"><span class="state-pill state-linked">CRM customer</span> <strong><%= picked.client_name %></strong> <span class="cb-muted"><%= picked.cell_number %><%= picked.account_number?' · account '+picked.account_number:'' %></span></p><% } %>
+ </section>
+ <% } %>
+ <section class="review-card">
+  <form method="post" action="<%= withQ(isNew?'/repairs':'/repairs/'+repair.id+'/edit') %>">
+   <input type="hidden" name="csrf" value="<%= csrf %>">
+   <% if (!isNew) { %><input type="hidden" name="revision" value="<%= f.revision %>"><% } %>
+   <input type="hidden" name="client_id" value="<%= picked?picked.id:'' %>">
+   <div class="rp-grid">
+    <label class="rp-field">Customer name *<input name="customer_name" value="<%= f.customer_name||'' %>" required maxlength="200" autocomplete="off"></label>
+    <label class="rp-field">Phone (make and model)<input name="phone" value="<%= f.phone||'' %>" maxlength="160" placeholder="e.g. Samsung A15"></label>
+    <label class="rp-field">IMEI<input name="imei" value="<%= f.imei||'' %>" maxlength="80" inputmode="numeric" autocomplete="off"></label>
+    <label class="rp-field">Cell number<input name="cell_nr" value="<%= f.cell_nr||'' %>" maxlength="60" inputmode="tel"></label>
+    <label class="rp-field">Contact number<input name="contact_nr" value="<%= f.contact_nr||'' %>" maxlength="60" inputmode="tel"></label>
+    <label class="rp-field">Repairer (sent to)<select name="supplier_id"><option value="">— Not chosen yet —</option><% suppliers.forEach(s=>{ %><option value="<%= s.id %>"<%= String(f.supplier_id||'')===String(s.id)?' selected':'' %>><%= s.name %></option><% }) %></select></label>
+    <label class="rp-field">Loan phone given to the customer<select name="loan_device_id"><option value="">— No loan phone —</option><% loans.forEach(l=>{ %><option value="<%= l.id %>"<%= String(f.loan_device_id||'')===String(l.id)?' selected':'' %>><%= l.phone %><%= l.imei?' · '+l.imei:'' %></option><% }) %></select></label>
+    <label class="rp-field">Unlock code (optional)<input name="lock_code" value="" maxlength="80" autocomplete="off" placeholder="<%= !isNew&&repair.lock_code?'Saved. Type a new one to replace it':'PIN or pattern, if the customer gives it' %>"></label>
+    <% if (isNew) { %><label class="rp-field">Status<select name="status"><% STATUSES.filter(s=>s!=='collected').forEach(s=>{ %><option value="<%= s %>"<%= (f.status||'booked_in')===s?' selected':'' %>><%= STATUS_LABELS[s] %></option><% }) %></select></label><% } %>
+    <label class="rp-field full">Fault description *<textarea name="fault_description" required maxlength="4000"><%= f.fault_description||'' %></textarea></label>
+   </div>
+   <p class="cb-muted" style="margin:12px 0">The unlock code is kept off the history and the printed card, and it is deleted when the phone is collected.<% if (!suppliers.length) { %> No repairers are set up yet<%= ['owner','manager'].includes(user.role)?': add them under Repairers and loan phones.':'. Ask a manager to add them.' %><% } %></p>
+   <div class="cb-actions"><button class="review-primary" type="submit"><%= isNew?'Book in the repair':'Save changes' %></button><a class="cb-button" href="<%= withQ(isNew?'/repairs':'/repairs/'+repair.id) %>">Cancel</a></div>
+  </form>
+ </section>
+<%- include('partials/tk2m-repairs-portal-end') %>

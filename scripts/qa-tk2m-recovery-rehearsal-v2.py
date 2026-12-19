@@ -362,7 +362,7 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert hashlib.sha1(("blob %d\0" % len(historical)).encode()+historical).hexdigest() == "7706de41dd9c759b604b3df6cf0d4cb158e7beba"
         candidate = plan.load_plan(actual_plan.read_bytes(), plan.repository_reader(str(ROOT.resolve())))
         assert candidate[:1] == plan.load_plan(historical, fixtures.read_file)
-        assert len(candidate) == 6 and candidate[5].id == "046_cellbase_history" and candidate[4].id == "045_owner_priority_note_important" and candidate[3].id == "044_owner_priorities" and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
+        assert len(candidate) == 7 and candidate[6].id == "047_repairs" and candidate[5].id == "046_cellbase_history" and candidate[4].id == "045_owner_priority_note_important" and candidate[3].id == "044_owner_priorities" and candidate[1].id == "042_staff_daily_priorities" and candidate[2].id == "043_merge_proposal_storage"
         prior_042_doc = copy.deepcopy(committed)
         prior_042_doc["migrations"] = prior_042_doc["migrations"][:2]
         prior_042_raw = (json.dumps(prior_042_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -529,8 +529,10 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         m6 = committed["migrations"][5]
         data6 = (ROOT / m6["file"]).read_bytes()
         assert plan.digest(data6) == m6["sha256"]
+        prior_046 = copy.deepcopy(committed)
+        prior_046["migrations"] = prior_046["migrations"][:6]
         v = attempt(backup("exact-before-046", source_dump()), previous=plan.digest(raw_045),
-            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data,
+            reviewed=(prior_046, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data,
                                   "045_owner_priority_note_important.sql":data5,"046_cellbase_history.sql":data6}),
             request=REQUEST+"-exact-046", table_count=24)
         assert v["migration"]["status"] == "applied"
@@ -539,6 +541,30 @@ with tempfile.TemporaryDirectory(prefix="tk2m-recovery-ci-") as raw:
         assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'tk2m_cb%';", SOURCE) == "0"
         empty()
         print("TK2M_EXACT_046_RECOVERY_REHEARSAL_NEW_EMPTY_CELLBASE_TABLES_PRESERVES_ROWS_PASS", flush=True)
+        # Exact 047: four new empty Repairs tables; Cellbase history and populated tables keep exact rows.
+        raw_046 = (json.dumps(prior_046, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        (prior / "migrations" / "046_cellbase_history.sql").write_bytes(data6)
+        (prior / "migrations" / "plan.json").write_bytes(raw_046)
+        db(data6.decode(), SOURCE)
+        db("INSERT INTO schema_migrations(migration_name,checksum,application_version) VALUES ('046_cellbase_history.sql','" + m6["sha256"] + "','fixture');", SOURCE)
+        db("INSERT INTO tk2m_cb_repairs(cellbase_id,customer_name,imei,ticket_status,import_run_id,imported_at) VALUES (1,'Synthetic','350000000000011','Collected',1,'2026-12-19 00:00:00');"
+           "INSERT INTO tk2m_cb_customer_links(cb_customer_id,client_id,account_id,match_method,match_state,import_run_id,created_at,updated_at) VALUES (1,NULL,NULL,'none','none',1,'2026-12-19 00:00:00','2026-12-19 00:00:00');", SOURCE)
+        cb_full = "SELECT cellbase_id,customer_name,imei,ticket_status FROM tk2m_cb_repairs ORDER BY cellbase_id;"
+        cb_before = db(cb_full, SOURCE)
+        m7 = committed["migrations"][6]
+        data7 = (ROOT / m7["file"]).read_bytes()
+        assert plan.digest(data7) == m7["sha256"]
+        v = attempt(backup("exact-before-047", source_dump()), previous=plan.digest(raw_046),
+            reviewed=(committed, {**first_files,file_042:sql_042,file_043:sql_043,"044_owner_priorities.sql":data,
+                                  "045_owner_priority_note_important.sql":data5,"046_cellbase_history.sql":data6,
+                                  "047_repairs.sql":data7}),
+            request=REQUEST+"-exact-047", table_count=34)
+        assert v["migration"]["status"] == "applied"
+        assert sorted(v["migration"]["newTables"]) == ["tk2m_loan_devices","tk2m_repair_events","tk2m_repair_suppliers","tk2m_repairs"]
+        assert db(cb_full, SOURCE) == cb_before and db(owner_full, SOURCE) == owner_full_before and db(snapshot_query, SOURCE) == snapshot
+        assert db("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'tk2m_repair%';", SOURCE) == "0"
+        empty()
+        print("TK2M_EXACT_047_RECOVERY_REHEARSAL_NEW_EMPTY_REPAIRS_TABLES_PRESERVES_ROWS_PASS", flush=True)
     print("TK2M_ACTUAL_RECOVERY_HELPER_REUSABLE_TRIGGER_PLAN_PASS", flush=True)
     # Remaining legacy refusal cases deliberately use the pre-plan fixture.
     (prior / "migrations" / "plan.json").unlink()

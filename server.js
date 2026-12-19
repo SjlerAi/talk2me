@@ -387,7 +387,10 @@ if (TK2M_SITE) {
   app.use('/', mergePlans);
   app.use('/', dataReview);
   app.use('/', cellbaseHistory);
-  if (BASE_PATH) { app.use(BASE_PATH, mergePlans); app.use(BASE_PATH, dataReview); app.use(BASE_PATH, cellbaseHistory); }
+  // Repairs: book in, send away, receive, complete and hand back (Cellbase-style workflow).
+  const repairsRoutes = require('./src/routes/tk2m-repairs');
+  app.use('/', repairsRoutes);
+  if (BASE_PATH) { app.use(BASE_PATH, mergePlans); app.use(BASE_PATH, dataReview); app.use(BASE_PATH, cellbaseHistory); app.use(BASE_PATH, repairsRoutes); }
 }
 
 const usageTelemetry = require('./src/routes/usage-telemetry');

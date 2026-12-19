@@ -187,7 +187,8 @@ def release(prior_doc, doc):
 real = nextm.real_plan()
 assert [m["id"] for m in real["migrations"]] == ["041_staff_delegations", "042_staff_daily_priorities",
                                                   "043_merge_proposal_storage", "044_owner_priorities",
-                                                  "045_owner_priority_note_important", "046_cellbase_history"]
+                                                  "045_owner_priority_note_important", "046_cellbase_history",
+                                                  "047_repairs"]
 prior = None
 synthetic_rows = {
     "041_staff_delegations": "INSERT INTO tk2m_staff_delegations(staff_id,capability,granted_role,starts_on,granted_by)"
@@ -201,6 +202,7 @@ synthetic_rows = {
                             "(1,'00000000-0000-4000-8000-000000000002',2,'Synthetic B','2026-12-18',NULL);",
     "045_owner_priority_note_important": "UPDATE tk2m_owner_priorities SET important=1,waiting_note='Synthetic note' WHERE id=3;",
     "046_cellbase_history": None,
+    "047_repairs": None,
 }
 for index in range(len(real["migrations"])):
     doc = dict(real, migrations=real["migrations"][:index + 1])
@@ -234,5 +236,5 @@ try:
 except RuntimeError:
     pass
 assert snapshot(source, SOURCE) == before_replay
-print("TK2M_REAL_041_046_CHAIN_AND_NEXT_047_REHEARSED_APPLIED_PRESERVED_PASS")
+print("TK2M_REAL_041_047_CHAIN_AND_NEXT_048_REHEARSED_APPLIED_PRESERVED_PASS")
 print("TK2M_NEXT_MIGRATION_REPLAY_REFUSED_SOURCE_UNCHANGED_PASS")
