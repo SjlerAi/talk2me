@@ -1,12 +1,18 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr481-command-centre-sidebar-20261218-01",
-  "release_branch": "release/tk2m-pr481-command-centre-sidebar-20261218",
-  "release_sha": "731c6e0f271e4746f47b9a4e5349f1fb4a48614b",
+  "request_id": "tk2m-pr484-cellbase-history-20261219-01",
+  "release_branch": "release/tk2m-pr484-cellbase-history-20261219",
+  "release_sha": "a2a7838c5e0b75b2b44c631fb3f2e39049fb58b7",
   "expected_previous_sha": "731c6e0f271e4746f47b9a4e5349f1fb4a48614b",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true,
+  "migration": {
+    "file": "046_cellbase_history.sql",
+    "sha256": "f1b2969877280fe57a9fa9ffcc0e6f628fc128917dda0d848042bdb5f224d6cb",
+    "plan_sha256": "aab940b214435c108c483193a6b96f8bc4263f5da325b95924faf00d57fe764a",
+    "owner_approved": true
+  }
 }
