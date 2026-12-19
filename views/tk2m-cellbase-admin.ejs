@@ -8,14 +8,16 @@
  <% if (error) { %><div class="error" role="alert"><%= error %></div><% } %>
  <section class="panel"><h2>Records</h2>
   <table><thead><tr><th>Cellbase data</th><th>In Cellbase copy</th><th>In the CRM</th></tr></thead><tbody>
-  <% Object.keys(labels).forEach(k=>{ %><tr><td><%= labels[k] %></td><td><%= (data.source[k]||0).toLocaleString('en-ZA') %></td><td><%= (data.target[k]||0).toLocaleString('en-ZA') %><% if ((data.target[k]||0)>=(data.source[k]||0) && data.source[k]) { %> <span class="tag auto">complete</span><% } %></td></tr><% }) %>
+  <% Object.keys(labels).forEach(k=>{ %><tr><td><%= labels[k] %></td><td><% if (data.sourceAvailable) { %><%= (data.source[k]||0).toLocaleString('en-ZA') %><% } else if (data.lastCounts && data.lastCounts.source && data.lastCounts.source[k]!=null) { %><%= Number(data.lastCounts.source[k]).toLocaleString('en-ZA') %> <span class="subtle">at last import</span><% } else { %><span class="subtle">not connected</span><% } %></td><td><%= (data.target[k]||0).toLocaleString('en-ZA') %><% const ref=data.sourceAvailable?data.source[k]:(data.lastCounts&&data.lastCounts.source?data.lastCounts.source[k]:null); if (ref && (data.target[k]||0)>=ref) { %> <span class="tag auto">complete</span><% } %></td></tr><% }) %>
   </tbody></table>
   <div class="metrics" style="margin-top:12px">
    <div class="metric"><strong><%= (data.links.auto||0)+(data.links.confirmed||0) %></strong>customers linked to the CRM</div>
    <div class="metric"><strong><%= data.links.review||0 %></strong>possible matches to check</div>
    <div class="metric"><strong><%= data.links.rejected||0 %></strong>kept as history after a check</div>
   </div>
-  <% if (user.role==='owner') { %>
+  <% if (!data.sourceAvailable) { %>
+  <p class="subtle" style="margin-top:14px">The import is switched off: the CRM can't read the Cellbase copy right now. That's normal between imports. Checking possible matches below still works.</p>
+  <% } else if (user.role==='owner') { %>
   <form method="post" action="<%= basePath %>/cellbase/admin/import" style="margin-top:14px;display:grid;gap:10px">
    <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="fingerprint" value="<%= data.fingerprint %>">
    <label><input type="checkbox" name="confirm" value="yes" required> I confirm: copy Cellbase into the CRM and refresh the customer links.</label>

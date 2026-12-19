@@ -145,16 +145,27 @@ function planLinks(customers,clients,existing){
  return {upserts,clear};
 }
 
+// The CRM login normally has no access to the Cellbase copy: the guarded
+// release refuses any neighbouring database grant. Access is switched on only
+// while an Owner runs the import. Without it the page still shows the CRM
+// copy, the last runs and the review queue; it never widens access itself.
+const SOURCE_UNAVAILABLE=new Set(['ER_TABLEACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_NO_SUCH_TABLE']);
 async function preview(db){
  const schema=sourceSchema();
  const conn=await db.getConnection();
  try{
-  const source=await sourceCounts(conn,schema);
+  let source=null;
+  try{source=await sourceCounts(conn,schema);}
+  catch(error){if(!SOURCE_UNAVAILABLE.has(error&&error.code))throw error;}
   const target=await targetCounts(conn);
   const [states]=await conn.query('SELECT match_state,COUNT(*) n FROM tk2m_cb_customer_links GROUP BY match_state');
   const [runs]=await conn.query('SELECT id,started_by,started_at,finished_at,status,counts_json FROM tk2m_cb_import_runs ORDER BY id DESC LIMIT 5');
-  return {schema,source,target,links:Object.fromEntries(states.map(r=>[r.match_state,Number(r.n)])),runs,
-   fingerprint:fingerprint(schema,source)};
+  let lastCounts=null;
+  const done=runs.find(r=>r.status==='completed'&&r.counts_json);
+  if(done){try{lastCounts=JSON.parse(done.counts_json);}catch(_){lastCounts=null;}}
+  return {schema,source,sourceAvailable:source!==null,target,lastCounts,
+   links:Object.fromEntries(states.map(r=>[r.match_state,Number(r.n)])),runs,
+   fingerprint:source===null?'':fingerprint(schema,source)};
  }finally{conn.release();}
 }
 
