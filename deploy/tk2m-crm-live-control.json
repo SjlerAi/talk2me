@@ -1,18 +1,12 @@
 {
   "schema": 2,
-  "action": "deploy",
-  "route": "automatic",
+  "action": "hold",
+  "route": "none",
   "environment": "tk2m-production",
   "request_id": "tk2m-pr489-repairs-20261219-01",
   "release_branch": "release/tk2m-pr489-repairs-20261219",
   "release_sha": "8c81823445dfbf9cd38f1b8a29752b0f1153a1d2",
-  "expected_previous_sha": "7a6644efbfd62018636e3cea097d03dd2552e03e",
+  "expected_previous_sha": "8c81823445dfbf9cd38f1b8a29752b0f1153a1d2",
   "production_cutover": true,
-  "owner_approved": true,
-  "migration": {
-    "file": "047_repairs.sql",
-    "sha256": "30bdb6a574d19a37b4239f432e62cd8c611323a5c74b5ef7f721796278bd0ab9",
-    "plan_sha256": "9b36bdbebdc925b5913c355d5d5f0932ba1c1063a46423bb42b87c41af72b266",
-    "owner_approved": true
-  }
+  "owner_approved": false
 }
