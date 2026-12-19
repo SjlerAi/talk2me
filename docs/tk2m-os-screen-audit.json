@@ -1598,6 +1598,24 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/tk2m-repairs-cellbase.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs/cellbase/:id",
+      "purpose": "Old Cellbase repair, read only, with its Cellbase notes behind a fold and a button to continue it in the CRM while it is not collected",
+      "scope": "Reads tk2m_cb_repairs and tk2m_cb_customer_links (migration 046); continuing writes tk2m_repairs, tk2m_repair_events and tk2m_repair_cellbase_links (migration 048)",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Repairs Cellbase PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/tk2m-repairs-form.ejs",
       "group": "data management and review",
       "kind": "screen-or-state",
