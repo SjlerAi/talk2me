@@ -171,6 +171,19 @@ async function run(){
   assert.equal((await post(owner,'/cellbase/admin/import',{csrf,fingerprint:fp})).status,400);
   res=await post(owner,'/cellbase/admin/import',{csrf,fingerprint:fp,confirm:'yes'});assert.equal(res.status,200);assert.match(await res.text(),/Import finished/);
   const [[runs]]=await db.query("SELECT COUNT(*) n FROM tk2m_cb_import_runs WHERE status='completed'");assert.equal(Number(runs.n),4);
+  // Between imports the CRM login cannot read the Cellbase copy. The admin
+  // page must still load, show the CRM copy and last-import counts, keep the
+  // review queue usable and offer no import.
+  process.env.CELLBASE_SOURCE_DB='tk2m_cellbase_absent_qa';
+  for(const who of [owner,manager]){
+   res=await get(who,'/cellbase/admin');assert.equal(res.status,200);html=await res.text();
+   assert.match(html,/The import is switched off/);assert.doesNotMatch(html,/Run the Cellbase import/);
+   assert.match(html,/at last import/);assert.match(html,/Possible matches to check/);
+  }
+  const offPreview=await svc.preview(db);assert.equal(offPreview.sourceAvailable,false);assert.equal(offPreview.fingerprint,'');
+  assert.ok(offPreview.target.tk2m_cb_imeis>0,'CRM copy counts still shown');
+  await assert.rejects(svc.runImport(db,{actor:users.owner,expectedFingerprint:fp}),'no import without the source');
+  process.env.CELLBASE_SOURCE_DB=SRC;
   assert.equal(await crmSnapshot(),before);
   console.log('TK2M_CELLBASE_HISTORY_IMPORT_LINKS_LOOKUPS_ROUTES_PRESERVE_CRM_PASS');
  }finally{
