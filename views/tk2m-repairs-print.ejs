@@ -1,0 +1,52 @@
+<% const r=data.repair; const d=v=>v?new Date(v).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',dateStyle:'medium',timeStyle:'short'}):''; %>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <title><%= title %> | Talk2Me CRM</title>
+  <link rel="stylesheet" data-tk2m-blue-refresh href="<%= basePath %>/public/css/tk2m-blue-red-refresh.css?v=<%= encodeURIComponent(assetVersion || (typeof appVersion!=='undefined'?appVersion:'1')) %>-blue20261119a">
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;background:#eef2f6}
+    .sheet{width:210mm;min-height:297mm;margin:12px auto;background:#fff;padding:12mm;display:grid;gap:8mm}
+    .copy{border:1px solid #333;border-radius:6px;padding:7mm;display:grid;gap:4mm}
+    .head{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:2px solid #c8102e;padding-bottom:3mm}
+    .head img{height:34px}
+    .head h1{font-size:20px;margin:0}
+    .head .who{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:#555;text-align:right}
+    table{width:100%;border-collapse:collapse;font-size:13px}
+    th{text-align:left;width:34mm;color:#444;padding:3px 6px 3px 0;vertical-align:top;font-weight:700}
+    td{padding:3px 0;vertical-align:top;white-space:pre-wrap}
+    .sign{display:grid;grid-template-columns:1fr 1fr;gap:8mm;margin-top:4mm;font-size:12px}
+    .sign div{border-top:1px solid #333;padding-top:2mm}
+    .tools{text-align:center;margin:12px}
+    .tools button{font-size:15px;padding:10px 18px;border-radius:8px;border:0;background:#145f9c;color:#fff;cursor:pointer}
+    @media print{body{background:#fff}.sheet{margin:0;width:auto;min-height:0;padding:0}.tools{display:none}}
+  </style>
+</head>
+<body>
+  <div class="tools"><button type="button" onclick="window.print()">Print repair card</button></div>
+  <div class="sheet">
+  <% ['Customer copy','Shop copy'].forEach(copy=>{ %>
+    <section class="copy">
+      <div class="head"><img src="<%= basePath %>/public/images/talk2me-logo.png" alt="Talk2Me"><h1>Repair card #<%= r.id %></h1><div class="who"><%= copy %></div></div>
+      <table>
+        <tr><th>Booked</th><td><%= d(r.booked_at) %><%= r.booked_by_name?' by '+r.booked_by_name:'' %></td></tr>
+        <tr><th>Customer</th><td><%= r.customer_name %></td></tr>
+        <tr><th>Cell number</th><td><%= r.cell_nr||'' %></td></tr>
+        <tr><th>Contact number</th><td><%= r.contact_nr||'' %></td></tr>
+        <tr><th>Phone</th><td><%= r.phone||'' %></td></tr>
+        <tr><th>IMEI</th><td><%= r.imei||'' %></td></tr>
+        <tr><th>Fault</th><td><%= r.fault_description %></td></tr>
+        <tr><th>Repairer</th><td><%= r.supplier_name||'' %></td></tr>
+        <tr><th>Loan phone</th><td><%= r.loan_phone?r.loan_phone+(r.loan_imei?' · IMEI '+r.loan_imei:''):'None' %></td></tr>
+        <tr><th>Status</th><td><%= STATUS_LABELS[r.status] %></td></tr>
+      </table>
+      <div class="sign"><div>Customer signature (booked in)</div><div>Customer signature and date (collected)</div></div>
+    </section>
+  <% }) %>
+  </div>
+</body>
+</html>

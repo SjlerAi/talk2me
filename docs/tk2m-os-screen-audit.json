@@ -1149,6 +1149,34 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/partials/tk2m-repairs-portal-end.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": "Shared page end, row links and My Day return for the Repairs screens",
+      "scope": null,
+      "roles": null,
+      "disposition": "shared Cellbase history support template",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/partials/tk2m-repairs-portal-top.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": "Shared Data Review style header and navigation for the Repairs screens",
+      "scope": null,
+      "roles": null,
+      "disposition": "shared Cellbase history support template",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/propose-change.ejs",
       "group": "data management and review",
       "kind": "screen-or-state",
@@ -1547,6 +1575,95 @@
       "roles": "Active Owner only; Manager, Admin and Staff denied management control; selected staff may receive and acknowledge own request",
       "disposition": "One canonical Owner control centre, linked from administration, My Priorities and usage audit",
       "evidence": "PR401 candidate; CI and live multi-browser acceptance pending",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-repairs-detail.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs/:id",
+      "purpose": "Repair page: details, status update, notes, history, earlier repairs of the phone",
+      "scope": "Repairs in tk2m_repairs, tk2m_repair_events, tk2m_repair_suppliers and tk2m_loan_devices (migration 047)",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Repairs PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-repairs-form.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs/new",
+      "purpose": "Book in a repair (find CRM customer) and edit repair details",
+      "scope": "Repairs in tk2m_repairs, tk2m_repair_events, tk2m_repair_suppliers and tk2m_loan_devices (migration 047)",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Repairs PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-repairs-list.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs",
+      "purpose": "Repairs list with status tabs, counts and search",
+      "scope": "Repairs in tk2m_repairs, tk2m_repair_events, tk2m_repair_suppliers and tk2m_loan_devices (migration 047)",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Repairs PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-repairs-print.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs/:id/print",
+      "purpose": "Printable repair card (customer and shop copy)",
+      "scope": "Repairs in tk2m_repairs, tk2m_repair_events, tk2m_repair_suppliers and tk2m_loan_devices (migration 047)",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Repairs PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-repairs-setup.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/repairs/setup",
+      "purpose": "Repairers and loan phones",
+      "scope": "Repairs in tk2m_repairs, tk2m_repair_events, tk2m_repair_suppliers and tk2m_loan_devices (migration 047)",
+      "roles": [
+        "owner",
+        "manager"
+      ],
+      "disposition": "new in Repairs PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-repairs-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
       "functionalAcceptance": "outstanding",
       "liveRoleAcceptance": "outstanding",
       "mobileAcceptance": "outstanding"
