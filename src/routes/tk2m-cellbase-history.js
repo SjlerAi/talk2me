@@ -35,7 +35,7 @@ const owners=[requireAuth,noStore,roles('owner')];
 router.get('/cellbase',viewers,async(req,res,next)=>{
  try{
   const result=await history.search(db,req.query.q);
-  res.render('tk2m-cellbase-search',{title:'Cellbase history',result,user:req.session.user});
+  res.render('tk2m-cellbase-search',portal(req,res,{title:'Cellbase history',result}));
  }catch(error){next(error);}
 });
 
@@ -43,7 +43,7 @@ router.get('/cellbase/customer/:id',viewers,async(req,res,next)=>{
  try{
   const data=await history.customerHistory(db,req.params.id);
   if(!data)return res.status(404).render('error',{title:'Not found',message:'That Cellbase customer was not found.'});
-  res.render('tk2m-cellbase-customer',{title:'Cellbase customer',mode:'customer',data,user:req.session.user});
+  res.render('tk2m-cellbase-customer',portal(req,res,{title:'Cellbase customer',mode:'customer',data}));
  }catch(error){next(error);}
 });
 
@@ -51,15 +51,21 @@ router.get('/cellbase/client/:id',viewers,async(req,res,next)=>{
  try{
   const data=await history.accountHistory(db,req.params.id);
   if(!data)return res.status(404).render('error',{title:'Not found',message:'That CRM customer was not found.'});
-  res.render('tk2m-cellbase-customer',{title:'Cellbase history',mode:'client',data,user:req.session.user});
+  res.render('tk2m-cellbase-customer',portal(req,res,{title:'Cellbase history',mode:'client',data}));
  }catch(error){next(error);}
 });
+
+// Cellbase pages use the same stand-alone portal design as Data Review, not the legacy layout.
+function portal(req,res,locals){
+ return {layout:false,basePath:res.locals.basePath||'',assetVersion:res.locals.assetVersion,
+  user:req.session.user,currentUser:req.session.user,...locals};
+}
 
 async function adminPage(req,res,{status=200,notice='',error='',result=null}={}){
  const data=await history.preview(db);
  const queue=await history.reviewQueue(db,100);
- res.status(status).render('tk2m-cellbase-admin',{title:'Cellbase import',data,queue,notice,error,result,
-  csrf:csrfToken(req),user:req.session.user});
+ res.status(status).render('tk2m-cellbase-admin',portal(req,res,{title:'Cellbase import',data,queue,notice,error,result,
+  csrf:csrfToken(req)}));
 }
 
 router.get('/cellbase/admin',managers,async(req,res,next)=>{

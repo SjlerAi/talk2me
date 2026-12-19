@@ -1,50 +1,46 @@
-<%- include('partials/tk2m-cellbase-style') %>
 <% const labels={tk2m_cb_customers:'Customers',tk2m_cb_imeis:'IMEIs',tk2m_cb_repairs:'Repairs',tk2m_cb_orders:'Orders',tk2m_cb_invoices:'Invoices',tk2m_cb_invoice_lines:'Invoice lines',tk2m_cb_devices:'Devices',tk2m_cb_claims:'Open claims'}; %>
-<div class="tk2m-cb">
- <div><div class="eyebrow">Cellbase</div><h1>Import and matching</h1>
- <p class="subtle">The import copies every Cellbase record into the CRM and links Cellbase customers to CRM accounts. It never changes an existing CRM customer, line or assignment. Running it again refreshes the copy.</p>
- <p><a class="btn" href="<%= basePath %>/cellbase">Cellbase search</a></p></div>
- <% if (notice) { %><div class="notice" role="status"><%= notice %></div><% } %>
- <% if (error) { %><div class="error" role="alert"><%= error %></div><% } %>
- <section class="panel"><h2>Records</h2>
-  <table><thead><tr><th>Cellbase data</th><th>In Cellbase copy</th><th>In the CRM</th></tr></thead><tbody>
-  <% Object.keys(labels).forEach(k=>{ %><tr><td><%= labels[k] %></td><td><% if (data.sourceAvailable) { %><%= (data.source[k]||0).toLocaleString('en-ZA') %><% } else if (data.lastCounts && data.lastCounts.source && data.lastCounts.source[k]!=null) { %><%= Number(data.lastCounts.source[k]).toLocaleString('en-ZA') %> <span class="subtle">at last import</span><% } else { %><span class="subtle">not connected</span><% } %></td><td><%= (data.target[k]||0).toLocaleString('en-ZA') %><% const ref=data.sourceAvailable?data.source[k]:(data.lastCounts&&data.lastCounts.source?data.lastCounts.source[k]:null); if (ref && (data.target[k]||0)>=ref) { %> <span class="tag auto">complete</span><% } %></td></tr><% }) %>
-  </tbody></table>
-  <div class="metrics" style="margin-top:12px">
-   <div class="metric"><strong><%= (data.links.auto||0)+(data.links.confirmed||0) %></strong>customers linked to the CRM</div>
-   <div class="metric"><strong><%= data.links.review||0 %></strong>possible matches to check</div>
-   <div class="metric"><strong><%= data.links.rejected||0 %></strong>kept as history after a check</div>
-  </div>
+<%- include('partials/tk2m-cellbase-portal-top',{active:'admin',eyebrow:'CELLBASE',heading:'Import and matching',lead:'The import copies every Cellbase record into the CRM and links Cellbase customers to CRM accounts. It never changes an existing CRM customer, line or assignment. Running it again refreshes the copy.'}) %>
+ <% if (notice) { %><div class="review-notice" role="status"><%= notice %></div><% } %>
+ <% if (error) { %><div class="cb-error" role="alert"><%= error %></div><% } %>
+ <section class="review-stats cb-stats3" aria-label="Customer links">
+  <div><small>Customers linked to the CRM</small><strong><%= ((data.links.auto||0)+(data.links.confirmed||0)).toLocaleString('en-ZA') %></strong></div>
+  <div><small>Possible matches to check</small><strong><%= (data.links.review||0).toLocaleString('en-ZA') %></strong></div>
+  <div><small>Kept as history after a check</small><strong><%= (data.links.rejected||0).toLocaleString('en-ZA') %></strong></div>
+ </section>
+ <section class="review-card"><div class="cb-card-head"><h2>Records</h2></div>
+  <div class="review-table-wrap"><table><thead><tr><th>Cellbase data</th><th>In Cellbase copy</th><th>In the CRM</th></tr></thead><tbody>
+  <% Object.keys(labels).forEach(k=>{ %><tr><td><strong><%= labels[k] %></strong></td><td><% if (data.sourceAvailable) { %><%= (data.source[k]||0).toLocaleString('en-ZA') %><% } else if (data.lastCounts && data.lastCounts.source && data.lastCounts.source[k]!=null) { %><%= Number(data.lastCounts.source[k]).toLocaleString('en-ZA') %> <small>at last import</small><% } else { %><small>not connected</small><% } %></td><td><%= (data.target[k]||0).toLocaleString('en-ZA') %><% const ref=data.sourceAvailable?data.source[k]:(data.lastCounts&&data.lastCounts.source?data.lastCounts.source[k]:null); if (ref && (data.target[k]||0)>=ref) { %> <span class="state-pill state-linked">complete</span><% } %></td></tr><% }) %>
+  </tbody></table></div>
   <% if (!data.sourceAvailable) { %>
-  <p class="subtle" style="margin-top:14px">The import is switched off: the CRM can't read the Cellbase copy right now. That's normal between imports. Checking possible matches below still works.</p>
+  <p class="cb-muted" style="margin-top:14px">The import is switched off: the CRM can't read the Cellbase copy right now. That's normal between imports. Checking possible matches below still works.</p>
   <% } else if (user.role==='owner') { %>
-  <form method="post" action="<%= basePath %>/cellbase/admin/import" style="margin-top:14px;display:grid;gap:10px">
+  <form method="post" action="<%= basePath %>/cellbase/admin/import" style="margin-top:16px;display:grid;gap:10px">
    <input type="hidden" name="csrf" value="<%= csrf %>"><input type="hidden" name="fingerprint" value="<%= data.fingerprint %>">
-   <label><input type="checkbox" name="confirm" value="yes" required> I confirm: copy Cellbase into the CRM and refresh the customer links.</label>
-   <div><button class="primary" type="submit">Run the Cellbase import</button></div>
+   <label class="cb-confirm"><input type="checkbox" name="confirm" value="yes" required> I confirm: copy Cellbase into the CRM and refresh the customer links.</label>
+   <div><button class="review-primary" type="submit">Run the Cellbase import</button></div>
   </form>
-  <% } else { %><p class="subtle">Only an Owner can run the import.</p><% } %>
+  <% } else { %><p class="cb-muted" style="margin-top:14px">Only an Owner can run the import.</p><% } %>
   <% if (user.role==='owner' && data.runs.length) { %>
-  <form method="post" action="<%= basePath %>/cellbase/admin/relink" style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <form method="post" action="<%= basePath %>/cellbase/admin/relink" class="cb-actions" style="margin-top:14px">
    <input type="hidden" name="csrf" value="<%= csrf %>">
-   <button type="submit">Re-check matches</button>
-   <span class="subtle">Links a customer automatically only when it's certain: same ID number, the same number with the same surname, or the same number with the same phone (IMEI) on one CRM account. Uses the CRM copy, so the import doesn't need to be switched on.</span>
+   <button class="cb-button" type="submit">Re-check matches</button>
+   <span class="cb-muted" style="flex:1;min-width:240px">Links a customer automatically only when it's certain: same ID number, the same number with the same surname, or the same number with the same phone (IMEI) on one CRM account. Uses the CRM copy, so the import doesn't need to be switched on.</span>
   </form>
   <% } %>
-  <% if (result) { %><p class="subtle">Run <%= result.runId %> finished.</p><% } %>
-  <% if (data.runs.length) { %><p class="subtle">Last runs: <% data.runs.forEach((r,i)=>{ %><%= i?' · ':'' %>#<%= r.id %> <%= r.status %> <%= r.started_at?new Date(r.started_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'' %><% }) %></p><% } %>
+  <% if (result) { %><p class="cb-muted">Run <%= result.runId %> finished.</p><% } %>
+  <% if (data.runs.length) { %><p class="cb-muted">Last runs: <% data.runs.forEach((r,i)=>{ %><%= i?' · ':'' %>#<%= r.id %> <%= r.status %> <%= r.started_at?new Date(r.started_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'' %><% }) %></p><% } %>
  </section>
- <section class="panel"><h2>Possible matches to check (<%= queue.total %>)</h2>
-  <p class="subtle">These Cellbase customers share a phone number or ID number with a CRM account, but the name differs or more than one account fits. Pick the right account, or keep the customer as history only.</p>
-  <% if (!queue.rows.length) { %><p>Nothing waiting.</p><% } %>
+ <section class="review-card"><div class="cb-card-head"><h2>Possible matches to check</h2><span class="type-pill"><%= queue.total %></span></div>
+  <p>These Cellbase customers share a phone number or ID number with a CRM account, but the name differs or more than one account fits. Pick the right account, or keep the customer as history only.</p>
+  <% if (!queue.rows.length) { %><div class="review-empty">Nothing waiting.</div><% } %>
   <% queue.rows.forEach(r=>{ %>
-  <form method="post" action="<%= basePath %>/cellbase/admin/link/<%= r.id %>" style="border-top:1px solid #e3ebf1;padding:10px 0;display:grid;gap:8px">
+  <form method="post" action="<%= basePath %>/cellbase/admin/link/<%= r.id %>" class="cb-match">
    <input type="hidden" name="csrf" value="<%= csrf %>">
-   <div><strong><a href="<%= basePath %>/cellbase/customer/<%= r.cb_customer_id %>"><%= [r.name,r.surname].filter(Boolean).join(' ')||r.company_name||'(no name)' %></a></strong> <span class="subtle"><%= r.cell %><%= r.id_nr?' · ID on file':'' %></span> <span class="tag review"><%= r.match_method==='phone_name_differs'?'same number, different name':r.match_method==='phone_multiple'?'number on several accounts':'ID on several accounts' %></span></div>
+   <div class="cb-actions"><strong><a href="<%= basePath %>/cellbase/customer/<%= r.cb_customer_id %>"><%= [r.name,r.surname].filter(Boolean).join(' ')||r.company_name||'(no name)' %></a></strong> <span class="cb-muted"><%= r.cell %><%= r.id_nr?' · ID on file':'' %></span> <span class="state-pill state-review"><%= r.match_method==='phone_name_differs'?'same number, different name':r.match_method==='phone_multiple'?'number on several accounts':'ID on several accounts' %></span></div>
    <label>CRM account <select name="account_id"><% r.candidates.forEach(a=>{ %><option value="<%= a.id %>"><%= a.account_number %> · <%= a.names||a.display_name %></option><% }) %></select></label>
-   <input type="text" name="note" maxlength="500" placeholder="Optional note">
-   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="primary" name="action" value="confirm" type="submit">Link to this account</button><button name="action" value="reject" type="submit">Keep as history only</button></div>
+   <input type="text" name="note" maxlength="500" placeholder="Optional note" aria-label="Optional note">
+   <div class="cb-actions"><button class="review-primary" name="action" value="confirm" type="submit">Link to this account</button><button class="cb-button" name="action" value="reject" type="submit">Keep as history only</button></div>
   </form>
   <% }) %>
  </section>
-</div>
+<%- include('partials/tk2m-cellbase-portal-end') %>

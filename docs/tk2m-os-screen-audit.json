@@ -1093,11 +1093,25 @@
       "mobileAcceptance": "outstanding"
     },
     {
-      "template": "views/partials/tk2m-cellbase-style.ejs",
+      "template": "views/partials/tk2m-cellbase-portal-end.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",
       "route": null,
-      "purpose": null,
+      "purpose": "Shared page end and My Day return for the Cellbase screens",
+      "scope": null,
+      "roles": null,
+      "disposition": "shared Cellbase history support template",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/partials/tk2m-cellbase-portal-top.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": "Shared Data Review style header, navigation and page start for the Cellbase screens",
       "scope": null,
       "roles": null,
       "disposition": "shared Cellbase history support template",

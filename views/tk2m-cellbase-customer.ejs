@@ -1,29 +1,38 @@
-<%- include('partials/tk2m-cellbase-style') %>
-<div class="tk2m-cb">
- <p><a class="btn" href="<%= basePath %>/cellbase">Back to Cellbase search</a></p>
+<% const cbName=mode==='customer'?([data.customer.name,data.customer.surname].filter(Boolean).join(' ')||data.customer.company_name||'(no name)'):data.client.client_name; %>
+<%- include('partials/tk2m-cellbase-portal-top',{active:'customer',eyebrow:mode==='customer'?'CELLBASE CUSTOMER':'CELLBASE HISTORY FOR A CRM CUSTOMER',heading:cbName,lead:''}) %>
  <% if (mode==='customer') { const c=data.customer; %>
- <section class="panel">
-  <div class="eyebrow">Cellbase customer</div>
-  <h1><%= [c.name,c.surname].filter(Boolean).join(' ')||c.company_name||'(no name)' %></h1>
-  <p><% if (c.company_name) { %><%= c.company_name %> · <% } %><%= c.cell %><% if (c.tel) { %> · <%= c.tel %><% } %><% if (c.email) { %> · <%= c.email %><% } %></p>
-  <p class="subtle">Status <%= c.status||'unknown' %><% if (c.source) { %> · source <%= c.source %><% } %><% if (c.handset_preference) { %> · prefers <%= c.handset_preference %><% } %></p>
+ <section class="review-card">
+  <div class="cb-card-head"><h2>Customer details</h2><a class="review-link" href="<%= basePath %>/cellbase">Back to Cellbase search</a></div>
+  <div class="cb-facts">
+   <% if (c.company_name) { %><span><%= c.company_name %></span><% } %>
+   <% if (c.cell) { %><span>Cell <strong><%= c.cell %></strong></span><% } %>
+   <% if (c.tel) { %><span>Tel <%= c.tel %></span><% } %>
+   <% if (c.email) { %><span><%= c.email %></span><% } %>
+  </div>
+  <div class="cb-facts">
+   <span>Status <%= c.status||'unknown' %></span>
+   <% if (c.source) { %><span>Source <%= c.source %></span><% } %>
+   <% if (c.handset_preference) { %><span>Prefers <%= c.handset_preference %></span><% } %>
+  </div>
   <% const l=data.link; %>
+  <div class="cb-facts" style="margin-top:14px">
   <% if (l && ['auto','confirmed'].includes(l.match_state)) { %>
-   <p><span class="tag <%= l.match_state %>"><%= l.match_state==='auto'?'Linked automatically':'Link confirmed' %></span><% if (l.match_state==='auto' && l.match_method) { %> <span class="subtle"><%= ({id_number:'same ID number',phone_surname:'same number and surname',phone_imei:'same number and same phone (IMEI)'})[l.match_method]||'' %></span><% } %>
-   CRM: <a href="<%= basePath %>/cellbase/client/<%= l.client_id %>"><%= l.client_name||l.display_name %></a> (account <%= l.account_number %>)</p>
-  <% } else if (l && l.match_state==='review') { %><p><span class="tag review">Possible CRM match, waiting for a check</span></p>
-  <% } else { %><p class="subtle">Not linked to a CRM customer. Kept as Cellbase history.</p><% } %>
-  <% if (c.detail_text) { %><details><summary>Notes from Cellbase</summary><pre><%= c.detail_text %></pre></details><% } %>
+   <span class="state-pill state-linked"><%= l.match_state==='auto'?'Linked automatically':'Link confirmed' %></span>
+   <% if (l.match_state==='auto' && l.match_method) { %><span class="cb-muted"><%= ({id_number:'same ID number',phone_surname:'same number and surname',phone_imei:'same number and same phone (IMEI)'})[l.match_method]||'' %></span><% } %>
+   <span>CRM: <a href="<%= basePath %>/cellbase/client/<%= l.client_id %>"><strong><%= l.client_name||l.display_name %></strong></a> (account <%= l.account_number %>)</span>
+  <% } else if (l && l.match_state==='review') { %><span class="state-pill state-review">Possible CRM match, waiting for a check</span>
+  <% } else { %><span class="state-pill state-history">Not linked to a CRM customer. Kept as Cellbase history.</span><% } %>
+  </div>
+  <% if (c.detail_text) { %><details style="margin-top:14px"><summary>Notes from Cellbase</summary><p class="cb-pre" style="max-width:none;margin-top:8px"><%= c.detail_text %></p></details><% } %>
  </section>
  <% } else { const c=data.client; %>
- <section class="panel">
-  <div class="eyebrow">Cellbase history for a CRM customer</div>
-  <h1><%= c.client_name %></h1>
-  <p class="subtle">Lines on this account: <%= data.lines.map(x=>x.cell_number).filter(Boolean).join(', ')||'none' %></p>
-  <% if (data.customers.length) { %><p>Cellbase customer records: <% data.customers.forEach((x,i)=>{ %><%= i?', ':'' %><a href="<%= basePath %>/cellbase/customer/<%= x.cellbase_id %>"><%= [x.name,x.surname].filter(Boolean).join(' ')||x.company_name %></a><% }) %></p><% } else { %><p class="subtle">No Cellbase customer record is linked to this account.</p><% } %>
+ <section class="review-card">
+  <div class="cb-card-head"><h2>Linked Cellbase records</h2><a class="review-link" href="<%= basePath %>/cellbase">Back to Cellbase search</a></div>
+  <p>Lines on this account: <%= data.lines.map(x=>x.cell_number).filter(Boolean).join(', ')||'none' %></p>
+  <% if (data.customers.length) { %><p>Cellbase customer records: <% data.customers.forEach((x,i)=>{ %><%= i?', ':'' %><a href="<%= basePath %>/cellbase/customer/<%= x.cellbase_id %>"><%= [x.name,x.surname].filter(Boolean).join(' ')||x.company_name %></a><% }) %></p><% } else { %><p class="cb-muted">No Cellbase customer record is linked to this account.</p><% } %>
  </section>
  <% } %>
  <% const empty=!data.imeis.length&&!data.repairs.length&&!data.orders.length&&!data.claims.length; %>
- <% if (empty) { %><div class="panel"><p>No IMEIs, repairs, orders or claims found in Cellbase.</p></div><% } %>
+ <% if (empty) { %><div class="review-card review-empty">No IMEIs, repairs, orders or claims found in Cellbase.</div><% } %>
  <%- include('partials/tk2m-cellbase-tables',{imeis:data.imeis,repairs:data.repairs,orders:data.orders,claims:data.claims,invoices:[]}) %>
-</div>
+<%- include('partials/tk2m-cellbase-portal-end') %>
