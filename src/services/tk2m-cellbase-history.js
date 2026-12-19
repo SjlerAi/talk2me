@@ -107,7 +107,10 @@ function namesAgree(customer,client){
 }
 
 // Pure matching rules, kept separate so they can be tested without a database.
-function planLinks(customers,clients,existing){
+// imeiAccounts: phone9 -> Set of CRM account ids whose mobile events carry an
+// IMEI that Cellbase sold on that same number. Same number plus same device on
+// one account is a definite match even when the name is spelled differently.
+function planLinks(customers,clients,existing,imeiAccounts=new Map()){
  const byPhone=new Map(),byId=new Map();
  for(const c of clients){
   const p=phone9Of(c.cell_number_normalised||c.cell_number);
@@ -118,6 +121,15 @@ function planLinks(customers,clients,existing){
  const accounts=rows=>[...new Set(rows.map(r=>Number(r.account_id)))].sort((a,b)=>a-b);
  const decided=new Set(existing.filter(l=>['confirmed','rejected'].includes(l.match_state)).map(l=>Number(l.cb_customer_id)));
  const upserts=[],clear=[];
+ // Exactly one IMEI-confirmed account, and it must be one the number already
+ // points to; anything else stays for a person to check.
+ const imeiAccount=(p,candidates)=>{
+  const set=p?imeiAccounts.get(p):null;
+  if(!set||set.size!==1)return null;
+  const only=[...set][0];
+  return candidates.includes(only)?only:null;
+ };
+ const firstClient=(rows,account)=>Number(rows.filter(r=>Number(r.account_id)===account).sort((a,b)=>a.id-b.id)[0].id);
  for(const cust of customers){
   const id=Number(cust.cellbase_id);
   if(decided.has(id))continue;
@@ -132,12 +144,18 @@ function planLinks(customers,clients,existing){
   }else if(phoneAccounts.length===1){
    const sorted=phoneRows.slice().sort((a,b)=>a.id-b.id);
    const agreeing=sorted.find(r=>namesAgree(cust,r));
+   const imei=imeiAccount(cust.phone9,phoneAccounts);
    link=agreeing
     ?{method:'phone_surname',state:'auto',account:phoneAccounts[0],client:Number(agreeing.id),candidates:phoneAccounts}
-    :{method:'phone_name_differs',state:'review',account:null,client:null,candidates:phoneAccounts};
+    :imei!==null
+     ?{method:'phone_imei',state:'auto',account:imei,client:firstClient(phoneRows,imei),candidates:phoneAccounts}
+     :{method:'phone_name_differs',state:'review',account:null,client:null,candidates:phoneAccounts};
   }else if(idAccounts.length>1||phoneAccounts.length>1){
    const all=[...new Set([...idAccounts,...phoneAccounts])].sort((a,b)=>a-b);
-   link={method:idAccounts.length>1?'id_multiple':'phone_multiple',state:'review',account:null,client:null,candidates:all};
+   const imei=idAccounts.length>1?null:imeiAccount(cust.phone9,phoneAccounts);
+   link=imei!==null
+    ?{method:'phone_imei',state:'auto',account:imei,client:firstClient(phoneRows,imei),candidates:all}
+    :{method:idAccounts.length>1?'id_multiple':'phone_multiple',state:'review',account:null,client:null,candidates:all};
   }
   if(link)upserts.push({cb_customer_id:id,...link,candidates:link.candidates.slice(0,MAX_CANDIDATES),candidate_count:link.candidates.length});
   else clear.push(id);
@@ -161,12 +179,89 @@ async function preview(db){
   const [states]=await conn.query('SELECT match_state,COUNT(*) n FROM tk2m_cb_customer_links GROUP BY match_state');
   const [runs]=await conn.query('SELECT id,started_by,started_at,finished_at,status,counts_json FROM tk2m_cb_import_runs ORDER BY id DESC LIMIT 5');
   let lastCounts=null;
-  const done=runs.find(r=>r.status==='completed'&&r.counts_json);
-  if(done){try{lastCounts=JSON.parse(done.counts_json);}catch(_){lastCounts=null;}}
+  const [[done]]=await conn.query("SELECT counts_json FROM tk2m_cb_import_runs WHERE status='completed' AND source_schema<>'crm-copy' ORDER BY id DESC LIMIT 1");
+  if(done&&done.counts_json){try{lastCounts=JSON.parse(done.counts_json);}catch(_){lastCounts=null;}}
   return {schema,source,sourceAvailable:source!==null,target,lastCounts,
    links:Object.fromEntries(states.map(r=>[r.match_state,Number(r.n)])),runs,
    fingerprint:source===null?'':fingerprint(schema,source)};
  }finally{conn.release();}
+}
+
+const imeiKey=v=>{const d=String(v==null?'':v).replace(/\D/g,'');return d.length>=14&&d.length<=17?d:null;};
+async function imeiEvidence(conn){
+ let events=[];
+ try{
+  [events]=await conn.query("SELECT imei,account_id FROM mobile_events WHERE imei IS NOT NULL AND imei<>'' AND account_id IS NOT NULL");
+ }catch(error){if(error&&error.code==='ER_NO_SUCH_TABLE')return new Map();throw error;}
+ const byImei=new Map();
+ for(const e of events){const k=imeiKey(e.imei);if(!k)continue;if(!byImei.has(k))byImei.set(k,new Set());byImei.get(k).add(Number(e.account_id));}
+ const out=new Map();
+ if(!byImei.size)return out;
+ const [sold]=await conn.query('SELECT imei,phone9 FROM tk2m_cb_imeis WHERE phone9 IS NOT NULL');
+ for(const r of sold){
+  const k=imeiKey(r.imei);if(!k||!byImei.has(k))continue;
+  if(!out.has(r.phone9))out.set(r.phone9,new Set());
+  for(const a of byImei.get(k))out.get(r.phone9).add(a);
+ }
+ return out;
+}
+// Plans and writes customer links from the CRM copy only. Confirmed and
+// rejected decisions are never touched; nothing outside tk2m_cb_customer_links changes.
+async function writeLinks(conn,runId,now){
+ const [customers]=await conn.query('SELECT cellbase_id,name,surname,company_name,phone9,id_nr FROM tk2m_cb_customers');
+ const [clients]=await conn.query('SELECT id,account_id,id_number,first_name,surname,client_name,company_name,cell_number,cell_number_normalised FROM clients');
+ const [existing]=await conn.query('SELECT cb_customer_id,match_state FROM tk2m_cb_customer_links');
+ const plan=planLinks(customers,clients,existing,await imeiEvidence(conn));
+ for(const l of plan.upserts){
+  await conn.query(`INSERT INTO tk2m_cb_customer_links(cb_customer_id,account_id,client_id,match_method,match_state,candidate_count,candidates_json,import_run_id,created_at,updated_at)
+   VALUES(?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id),client_id=VALUES(client_id),match_method=VALUES(match_method),
+   match_state=VALUES(match_state),candidate_count=VALUES(candidate_count),candidates_json=VALUES(candidates_json),import_run_id=VALUES(import_run_id),updated_at=VALUES(updated_at)`,
+   [l.cb_customer_id,l.account,l.client,l.method,l.state,l.candidate_count,JSON.stringify(l.candidates),runId,now,now]);
+ }
+ if(plan.clear.length){
+  for(let i=0;i<plan.clear.length;i+=500)
+   await conn.query("DELETE FROM tk2m_cb_customer_links WHERE match_state IN ('auto','review') AND cb_customer_id IN (?)",[plan.clear.slice(i,i+500)]);
+ }
+}
+
+// Owner-only: re-check the matches from the CRM copy (no Cellbase access
+// needed), e.g. after new CRM lines or IMEIs arrive. Recorded as its own run.
+async function refreshLinks(db,{actor,ip='',userAgent=''}){
+ if(!actor||actor.role!=='owner')throw Error('Only an Owner can re-check the matches.');
+ const conn=await db.getConnection();
+ let locked=false;
+ try{
+  const [[lock]]=await conn.query('SELECT GET_LOCK(?,0) ok',[LOCK]);
+  if(Number(lock.ok)!==1)throw Error('A Cellbase import is already running. Wait for it to finish.');
+  locked=true;
+  const [[prior]]=await conn.query("SELECT COUNT(*) n FROM tk2m_cb_import_runs WHERE status='completed'");
+  if(!Number(prior.n))throw Error('Run the Cellbase import first.');
+  const [beforeStates]=await conn.query('SELECT match_state,COUNT(*) n FROM tk2m_cb_customer_links GROUP BY match_state');
+  const beforeLinks=Object.fromEntries(beforeStates.map(r=>[r.match_state,Number(r.n)]));
+  const now=new Date();
+  await conn.beginTransaction();
+  try{
+   const [run]=await conn.query('INSERT INTO tk2m_cb_import_runs(started_by,started_at,source_schema,source_fingerprint,status) VALUES(?,?,?,?,?)',
+    [actor.id,now,'crm-copy','relink','running']);
+   const runId=run.insertId;
+   await writeLinks(conn,runId,now);
+   const [states]=await conn.query('SELECT match_state,COUNT(*) n FROM tk2m_cb_customer_links GROUP BY match_state');
+   const links=Object.fromEntries(states.map(r=>[r.match_state,Number(r.n)]));
+   const counts={relink:true,beforeLinks,links};
+   await conn.query("UPDATE tk2m_cb_import_runs SET status='completed',finished_at=?,counts_json=? WHERE id=?",[new Date(),JSON.stringify(counts),runId]);
+   await conn.query('INSERT INTO audit_log(staff_id,action_type,entity_type,entity_id,description,before_json,after_json,ip_address,user_agent) VALUES(?,?,?,?,?,?,?,?,?)',
+    [actor.id,'cellbase_links_refresh','tk2m_cb_import_runs',runId,'Re-checked Cellbase customer links from the CRM copy. No existing CRM record was changed.',
+     JSON.stringify(beforeLinks),JSON.stringify(links),String(ip).slice(0,64),String(userAgent).slice(0,255)]);
+   await conn.commit();
+   return {runId,beforeLinks,links};
+  }catch(error){
+   await conn.rollback().catch(()=>{});
+   throw error;
+  }
+ }finally{
+  if(locked)await conn.query('SELECT RELEASE_LOCK(?)',[LOCK]).catch(()=>{});
+  conn.release();
+ }
 }
 
 async function runImport(db,{actor,expectedFingerprint,ip='',userAgent=''}){
@@ -192,20 +287,7 @@ async function runImport(db,{actor,expectedFingerprint,ip='',userAgent=''}){
     const params=spec.stamped?[runId,now]:[runId];
     await conn.query(copySql(spec,schema),params);
    }
-   const [customers]=await conn.query('SELECT cellbase_id,name,surname,company_name,phone9,id_nr FROM tk2m_cb_customers');
-   const [clients]=await conn.query('SELECT id,account_id,id_number,first_name,surname,client_name,company_name,cell_number,cell_number_normalised FROM clients');
-   const [existing]=await conn.query('SELECT cb_customer_id,match_state FROM tk2m_cb_customer_links');
-   const plan=planLinks(customers,clients,existing);
-   for(const l of plan.upserts){
-    await conn.query(`INSERT INTO tk2m_cb_customer_links(cb_customer_id,account_id,client_id,match_method,match_state,candidate_count,candidates_json,import_run_id,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id),client_id=VALUES(client_id),match_method=VALUES(match_method),
-     match_state=VALUES(match_state),candidate_count=VALUES(candidate_count),candidates_json=VALUES(candidates_json),import_run_id=VALUES(import_run_id),updated_at=VALUES(updated_at)`,
-     [l.cb_customer_id,l.account,l.client,l.method,l.state,l.candidate_count,JSON.stringify(l.candidates),runId,now,now]);
-   }
-   if(plan.clear.length){
-    for(let i=0;i<plan.clear.length;i+=500)
-     await conn.query("DELETE FROM tk2m_cb_customer_links WHERE match_state IN ('auto','review') AND cb_customer_id IN (?)",[plan.clear.slice(i,i+500)]);
-   }
+   await writeLinks(conn,runId,now);
    const after=await targetCounts(conn);
    for(const spec of TABLES){
     if(after[spec.target]<source[spec.target])throw Error('Readback failed for '+spec.target+': fewer rows than Cellbase.');
@@ -377,4 +459,4 @@ async function decide(db,{actor,linkId,action,accountId,note,ip='',userAgent=''}
  }finally{conn.release();}
 }
 
-module.exports={TABLES,sourceSchema,phone9Of,namesAgree,planLinks,copySql,preview,runImport,search,customerHistory,accountHistory,reviewQueue,decide};
+module.exports={TABLES,sourceSchema,phone9Of,namesAgree,planLinks,copySql,preview,runImport,refreshLinks,search,customerHistory,accountHistory,reviewQueue,decide};

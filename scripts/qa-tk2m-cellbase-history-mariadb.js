@@ -37,7 +37,8 @@ async function run(){
    "(104,204,'QA-204','Test','Shared',NULL,'Test Shared Two','0820000003','27820000003',NULL,1,'2026-12-01 10:00:00'),"+
    "(105,205,'QA-205','Test','Echo',NULL,'Test Echo','0820000005','27820000005','8001015009087',1,'2026-12-01 10:00:00'),"+
    "(106,201,'QA-201','Test','Alpha',NULL,'Test Alpha second line','0820000006','27820000006',NULL,1,'2026-12-01 10:00:00');"+
-   "INSERT INTO client_assignments VALUES(1,101,3,1),(2,102,3,1);");
+   "INSERT INTO client_assignments VALUES(1,101,3,1),(2,102,3,1);"+
+   "CREATE TABLE mobile_events(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,client_id BIGINT UNSIGNED NULL,account_id BIGINT UNSIGNED NULL,imei VARCHAR(120) NULL) ENGINE=InnoDB;");
   await db.query('USE '+SRC);
   await db.query(
    "INSERT INTO customers(cellbase_id,name,surname,cell,cell_normalised,id_nr,status) VALUES"+
@@ -124,6 +125,27 @@ async function run(){
   assert.deepEqual(r3.after,r2.after);assert.deepEqual(r3.links,r2.links);
   assert.equal(await crmSnapshot(),before);
 
+  // IMEI confirmation: the same number and the same device on exactly one of
+  // the accounts that number points to links automatically; anything else stays.
+  await db.query(`INSERT INTO ${SRC}.customers(cellbase_id,name,surname,cell,cell_normalised,status) VALUES`+
+   "(8,'Someone','Else','0820000002','0820000002','active'),(9,'Another','Person','0820000003','0820000003','active'),(10,'Third','Person','0820000005','0820000005','active')");
+  await db.query(`INSERT INTO ${SRC}.imeis(cellbase_id,imei,is_imei,msisdn,msisdn_normalised) VALUES`+
+   "(15,'350000000000015',1,'0820000002','0820000002'),(16,'350000000000016',1,'0820000003','0820000003'),(17,'350000000000017',1,'0820000005','0820000005')");
+  const p4=await svc.preview(db);const r4=await svc.runImport(db,{actor:users.owner,expectedFingerprint:p4.fingerprint});
+  assert.deepEqual(r4.links,{auto:3,confirmed:1,rejected:1,review:3},'no IMEI evidence yet');
+  await db.query("INSERT INTO mobile_events(client_id,account_id,imei) VALUES(102,202,'350000000000015'),(104,204,'35 0000 0000 00016'),(101,201,'350000000000017'),(NULL,NULL,'350000000000017')");
+  process.env.CELLBASE_SOURCE_DB='tk2m_cellbase_absent_qa';
+  await assert.rejects(svc.refreshLinks(db,{actor:users.manager}),/Only an Owner/);
+  const rl=await svc.refreshLinks(db,{actor:users.owner,ip:'127.0.0.1',userAgent:'qa'});
+  process.env.CELLBASE_SOURCE_DB=SRC;
+  assert.deepEqual(rl.beforeLinks,r4.links);assert.deepEqual(rl.links,{auto:5,confirmed:1,rejected:1,review:1});
+  const [imeiLinks]=await db.query('SELECT cb_customer_id,match_state,match_method,account_id,client_id FROM tk2m_cb_customer_links WHERE cb_customer_id IN (8,9,10) ORDER BY cb_customer_id');
+  assert.deepEqual(imeiLinks.map(l=>[l.cb_customer_id,l.match_state,l.match_method,l.account_id==null?null:Number(l.account_id),l.client_id==null?null:Number(l.client_id)]),
+   [[8,'auto','phone_imei',202,102],[9,'auto','phone_imei',204,104],[10,'review','phone_name_differs',null,null]],'IMEI on an account the number does not point to stays for a person');
+  const [[relAud]]=await db.query("SELECT COUNT(*) n FROM audit_log WHERE action_type='cellbase_links_refresh' AND staff_id=1");assert.equal(Number(relAud.n),1);
+  const [[lastImport]]=await db.query("SELECT COUNT(*) n FROM tk2m_cb_import_runs WHERE source_schema='crm-copy' AND status='completed'");assert.equal(Number(lastImport.n),1);
+  assert.equal(await crmSnapshot(),before);
+
   // Lookups.
   const byImei=await svc.search(db,'350000000000011');
   assert.equal(byImei.imeis.length,1);assert.equal(byImei.repairs.length,1);assert.equal(byImei.claims.length,1);assert.equal(byImei.invoices.length,1);
@@ -138,7 +160,7 @@ async function run(){
   const acct=await svc.accountHistory(db,101);
   assert.deepEqual(acct.customers.map(c=>c.cellbase_id).sort(),[1,7]);assert.equal(acct.imeis.length,2);assert.equal(acct.repairs.length,1);
   assert.equal(await svc.customerHistory(db,'abc'),null);
-  const queue=await svc.reviewQueue(db);assert.equal(queue.total,0);
+  const queue=await svc.reviewQueue(db);assert.equal(queue.total,1);assert.equal(Number(queue.rows[0].cb_customer_id),10);assert.deepEqual(queue.rows[0].candidates.map(a=>Number(a.id)),[205]);
 
   // Real routes and screens.
   const auth=require('../src/middleware/auth');
@@ -170,7 +192,11 @@ async function run(){
   assert.equal((await post(owner,'/cellbase/admin/import',{csrf:'0'.repeat(64),fingerprint:fp,confirm:'yes'})).status,403);
   assert.equal((await post(owner,'/cellbase/admin/import',{csrf,fingerprint:fp})).status,400);
   res=await post(owner,'/cellbase/admin/import',{csrf,fingerprint:fp,confirm:'yes'});assert.equal(res.status,200);assert.match(await res.text(),/Import finished/);
-  const [[runs]]=await db.query("SELECT COUNT(*) n FROM tk2m_cb_import_runs WHERE status='completed'");assert.equal(Number(runs.n),4);
+  assert.equal((await post(manager,'/cellbase/admin/relink',{csrf})).status,403);
+  assert.equal((await post(owner,'/cellbase/admin/relink',{csrf:'0'.repeat(64)})).status,403);
+  res=await post(owner,'/cellbase/admin/relink',{csrf});assert.equal(res.status,200);html=await res.text();
+  assert.match(html,/Matches re-checked\. Linked customers: 6 \(was 6\)\. Still to check: 1\./);
+  const [[runs]]=await db.query("SELECT COUNT(*) n FROM tk2m_cb_import_runs WHERE status='completed'");assert.equal(Number(runs.n),7);
   // Between imports the CRM login cannot read the Cellbase copy. The admin
   // page must still load, show the CRM copy and last-import counts, keep the
   // review queue usable and offer no import.

@@ -24,6 +24,13 @@
    <div><button class="primary" type="submit">Run the Cellbase import</button></div>
   </form>
   <% } else { %><p class="subtle">Only an Owner can run the import.</p><% } %>
+  <% if (user.role==='owner' && data.runs.length) { %>
+  <form method="post" action="<%= basePath %>/cellbase/admin/relink" style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+   <input type="hidden" name="csrf" value="<%= csrf %>">
+   <button type="submit">Re-check matches</button>
+   <span class="subtle">Links a customer automatically only when it's certain: same ID number, the same number with the same surname, or the same number with the same phone (IMEI) on one CRM account. Uses the CRM copy, so the import doesn't need to be switched on.</span>
+  </form>
+  <% } %>
   <% if (result) { %><p class="subtle">Run <%= result.runId %> finished.</p><% } %>
   <% if (data.runs.length) { %><p class="subtle">Last runs: <% data.runs.forEach((r,i)=>{ %><%= i?' · ':'' %>#<%= r.id %> <%= r.status %> <%= r.started_at?new Date(r.started_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'}):'' %><% }) %></p><% } %>
  </section>
