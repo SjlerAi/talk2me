@@ -1,12 +1,12 @@
 {
   "schema": 2,
-  "action": "hold",
-  "route": "none",
+  "action": "deploy",
+  "route": "automatic",
   "environment": "tk2m-production",
-  "request_id": "tk2m-pr485-cellbase-nav-20261219-01",
-  "release_branch": "release/tk2m-pr485-cellbase-nav-20261219",
-  "release_sha": "30bf07c13b8504a536c39de70fb3dc48f0e5357e",
+  "request_id": "tk2m-pr486-487-cellbase-matching-20261219-01",
+  "release_branch": "release/tk2m-pr486-487-cellbase-matching-20261219",
+  "release_sha": "663bb7ee38db31d9e45ea1e40f3600b700f87427",
   "expected_previous_sha": "30bf07c13b8504a536c39de70fb3dc48f0e5357e",
   "production_cutover": true,
-  "owner_approved": false
+  "owner_approved": true
 }
