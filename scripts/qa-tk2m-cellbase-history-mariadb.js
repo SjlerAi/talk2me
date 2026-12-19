@@ -179,13 +179,15 @@ async function run(){
   assert.equal((await get(null,'/cellbase')).status,302);
   let res=await get(staff,'/cellbase?q=350000000000011');assert.equal(res.status,200);
   let html=await res.text();assert.match(html,/Synthetic cracked screen/);assert.match(html,/INV-QA-1/);
+  // Same stand-alone portal design as Data Review, never the legacy CRM layout.
+  assert.match(html,/class="review-header"/);assert.match(html,/tk2m-review\.css/);assert.doesNotMatch(html,/command-body/);
   assert.equal(res.headers.get('cache-control'),'private, no-store, max-age=0');
   res=await get(staff,'/cellbase/customer/1');assert.equal(res.status,200);assert.match(await res.text(),/Linked automatically/);
   res=await get(staff,'/cellbase/client/101');assert.equal(res.status,200);assert.match(await res.text(),/350000000000014/);
   assert.equal((await get(staff,'/cellbase/customer/999')).status,404);
   assert.equal((await get(staff,'/cellbase/admin')).status,403);
   res=await get(manager,'/cellbase/admin');assert.equal(res.status,200);html=await res.text();
-  assert.match(html,/Only an Owner can run the import/);assert.doesNotMatch(html,/Run the Cellbase import/);
+  assert.match(html,/Only an Owner can run the import/);assert.doesNotMatch(html,/Run the Cellbase import/);assert.match(html,/class="review-header"/);assert.doesNotMatch(html,/command-body/);
   res=await get(owner,'/cellbase/admin');html=await res.text();assert.match(html,/Run the Cellbase import/);
   const csrf=html.match(/name="csrf" value="([a-f0-9]{64})"/)[1];const fp=html.match(/name="fingerprint" value="([a-f0-9]{64})"/)[1];
   assert.equal((await post(manager,'/cellbase/admin/import',{csrf,fingerprint:fp,confirm:'yes'})).status,403);

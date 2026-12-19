@@ -1,0 +1,64 @@
+<% const cbUser=(typeof currentUser!=='undefined'&&currentUser)||user||{}; const cbManager=['owner','manager'].includes(cbUser.role); %>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="theme-color" content="#eaf3fc">
+  <title><%= title %> | Talk2Me CRM</title>
+  <link rel="icon" href="<%= basePath %>/public/images/favicon.ico">
+  <link rel="stylesheet" href="<%= basePath %>/public/css/tk2m-review.css?v=<%= encodeURIComponent(assetVersion||'1') %>">
+  <link rel="stylesheet" data-tk2m-blue-refresh href="<%= basePath %>/public/css/tk2m-blue-red-refresh.css?v=<%= encodeURIComponent(assetVersion || (typeof appVersion!=='undefined'?appVersion:'1')) %>-blue20261119a">
+  <style>
+    .cb-stack{display:grid;gap:15px}
+    .cb-search{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .cb-search input[type=search]{flex:1;min-width:240px;max-width:none;min-height:44px;font-size:14px}
+    .cb-search .review-primary{padding:11px 20px}
+    .cb-muted{color:var(--sub);font-size:12px}
+    .cb-card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+    .cb-card-head h2{margin:0}
+    .cb-pre{white-space:pre-wrap;font:inherit;margin:0;max-width:420px}
+    .cb-facts{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0 0;color:#4c6379;font-size:13px}
+    .cb-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .cb-button{border:1px solid #c9d8e5;border-radius:9px;background:#fff;color:#145f9c;padding:11px 16px;font-weight:750;cursor:pointer}
+    .cb-button:hover{background:#f5faff}
+    .cb-match{border-top:1px solid #edf2f6;padding:14px 0;display:grid;gap:9px}
+    .cb-match:first-of-type{border-top:0}
+    .cb-match select,.cb-match input[type=text]{min-height:38px;border:1px solid #c9d8e5;border-radius:8px;background:#fff;padding:7px 10px;font-size:13px;max-width:100%}
+    .cb-match label{display:grid;gap:4px;font-size:12px;color:var(--sub);font-weight:650}
+    .cb-confirm{display:flex;gap:8px;align-items:flex-start;font-size:13px}
+    .cb-error{margin-bottom:15px;border:1px solid #f0c2c2;color:#8f1d1d;background:#fff1f1;padding:12px 16px;border-radius:10px}
+    .state-linked,.state-review,.state-history{text-transform:none}
+    .state-linked{background:#edfaf3;border-color:#c6ebd8;color:#19734b}
+    .state-review{background:#fff2e9;border-color:#f5d4af;color:#9b5725}
+    .state-history{background:#f2f5f9;border-color:#e3e8ef;color:#556879}
+    .cb-stats3{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .review-nav a[aria-current=page]{background:#eaf3fc;border-color:#b9d5ec;color:#145f9c}
+    details summary{cursor:pointer;font-weight:750;color:#145f9c}
+    @media(max-width:760px){.cb-stats3{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <header class="review-header">
+    <div class="review-brand">
+      <img src="<%= basePath %>/public/images/talk2me-logo.png" alt="Talk2Me">
+      <div><strong>Cellbase history</strong><small>TK2M CRM · IMEIs, repairs, orders and invoices</small></div>
+    </div>
+    <nav class="review-nav" aria-label="Cellbase">
+      <a href="<%= basePath %>/cellbase"<%- active==='search'?' aria-current="page"':'' %>>Search</a>
+      <% if (cbManager) { %><a href="<%= basePath %>/cellbase/admin"<%- active==='admin'?' aria-current="page"':'' %>>Import and matching</a><% } %>
+      <a href="<%= basePath %>/workspace" data-tk2m-workspace-home>My Day</a>
+      <% if (!(typeof panelMode !== "undefined" && panelMode)) { %><form method="post" action="<%= basePath %>/logout"><button>Log out</button></form><% } %>
+    </nav>
+  </header>
+  <main class="review-main">
+    <div class="review-intro">
+      <div>
+        <p class="eyebrow"><%= eyebrow %></p>
+        <h1><%= heading %></h1>
+        <% if (lead) { %><p class="review-lead"><%= lead %></p><% } %>
+      </div>
+      <div class="review-user"><span>Signed in as</span><strong><%= cbUser.full_name||cbUser.username||'' %></strong><small><%= cbUser.role||'' %></small></div>
+    </div>
+    <div class="cb-stack">
