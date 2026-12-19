@@ -382,9 +382,12 @@ if (BASE_PATH) app.use(`${BASE_PATH}/public`, express.static(publicAssetRoot, st
 if (TK2M_SITE) {
   const dataReview = require('./src/routes/tk2m-data-review');
   const mergePlans = require('./src/routes/tk2m-merge-plans');
+  // Cellbase history (IMEIs, repairs, orders, invoices) copied into the CRM.
+  const cellbaseHistory = require('./src/routes/tk2m-cellbase-history');
   app.use('/', mergePlans);
   app.use('/', dataReview);
-  if (BASE_PATH) { app.use(BASE_PATH, mergePlans); app.use(BASE_PATH, dataReview); }
+  app.use('/', cellbaseHistory);
+  if (BASE_PATH) { app.use(BASE_PATH, mergePlans); app.use(BASE_PATH, dataReview); app.use(BASE_PATH, cellbaseHistory); }
 }
 
 const usageTelemetry = require('./src/routes/usage-telemetry');

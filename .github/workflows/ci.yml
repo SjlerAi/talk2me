@@ -25,9 +25,9 @@ jobs:
       - run: npm run check
       - name: Verify read-only ownership reconciliation preview
         run: node scripts/validate-tk2m-ownership-preview.js
-      - name: Validate exact additive staff-priority migration and UI source
+      - name: Validate exact additive migration plan (046 Cellbase history) and UI source
         run: |
-          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 e08ffb3e5395f0efba535305f6f727a37c2aaa16bd78af15ee6bff3549d8040f --migration-file 045_owner_priority_note_important.sql --migration-sha256 1673871aaabe9d123e5e4e78137383e1d89c3d2d31d6a512a92f70498d6e3b6e
+          python3 scripts/tk2m_migration_plan.py --root "$(pwd -P)" --plan-sha256 aab940b214435c108c483193a6b96f8bc4263f5da325b95924faf00d57fe764a --migration-file 046_cellbase_history.sql --migration-sha256 f1b2969877280fe57a9fa9ffcc0e6f628fc128917dda0d848042bdb5f224d6cb
           node --check scripts/qa-tk2m-merge-planner-mariadb.js
           node --check src/services/tk2m-early-priority-review.js
           node --check scripts/qa-tk2m-early-priority-review.js
@@ -221,7 +221,7 @@ jobs:
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: python3 scripts/qa-tk2m-recovery-rehearsal-v2.py
 
-      - name: Prove real 041-044 chain and next additive migration rehearsal on disposable MariaDB
+      - name: Prove real 041-046 chain and next additive migration rehearsal on disposable MariaDB
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
@@ -295,6 +295,13 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-approval-centre-mariadb.js
+      - name: Prove Cellbase history import, links, lookups and screens preserve CRM records
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: |
+          node --check src/services/tk2m-cellbase-history.js && node --check src/routes/tk2m-cellbase-history.js
+          node scripts/qa-tk2m-cellbase-history-mariadb.js
       - name: Prepare isolated Chromium browser driver
         run: |
           set -euo pipefail

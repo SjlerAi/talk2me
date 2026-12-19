@@ -1,0 +1,19 @@
+<%- include('partials/tk2m-cellbase-style') %>
+<div class="tk2m-cb">
+ <div><div class="eyebrow">Cellbase history</div><h1>Look up IMEIs, repairs, orders and customers</h1>
+ <p class="subtle">Search by IMEI, phone number, name, invoice number or deal sheet. This is the history copied from Cellbase.</p></div>
+ <form class="search panel" method="get" action="<%= basePath %>/cellbase">
+  <input type="search" name="q" value="<%= result.q %>" placeholder="IMEI, number, name, invoice or deal sheet" autofocus minlength="3" maxlength="80" aria-label="Search Cellbase history">
+  <button class="primary" type="submit">Search</button>
+  <% if (['owner','manager'].includes(user.role)) { %><a class="btn" href="<%= basePath %>/cellbase/admin">Import and matching</a><% } %>
+ </form>
+ <% const total=result.customers.length+result.imeis.length+result.repairs.length+result.orders.length+result.claims.length+result.invoices.length; %>
+ <% if (result.q.length>=3 && !total) { %><div class="panel"><p>Nothing in Cellbase matches “<%= result.q %>”.</p></div><% } %>
+ <% if (result.customers.length) { %>
+ <section class="panel"><h2>Customers (<%= result.customers.length %>)</h2><table><thead><tr><th>Name</th><th>Company</th><th>Cell</th><th>Email</th><th>In the CRM</th></tr></thead><tbody>
+ <% result.customers.forEach(c=>{ %><tr><td><a href="<%= basePath %>/cellbase/customer/<%= c.cellbase_id %>"><%= [c.name,c.surname].filter(Boolean).join(' ')||'(no name)' %></a></td><td><%= c.company_name %></td><td><%= c.cell %></td><td><%= c.email %></td>
+ <td><% if (c.link && ['auto','confirmed'].includes(c.link.match_state)) { %><span class="tag <%= c.link.match_state %>">Linked</span> <%= c.link.client_name||c.link.display_name %><% } else if (c.link && c.link.match_state==='review') { %><span class="tag review">Needs a check</span><% } else { %><span class="subtle">History only</span><% } %></td></tr><% }) %>
+ </tbody></table></section>
+ <% } %>
+ <%- include('partials/tk2m-cellbase-tables',{imeis:result.imeis,repairs:result.repairs,orders:result.orders,claims:result.claims,invoices:result.invoices}) %>
+</div>

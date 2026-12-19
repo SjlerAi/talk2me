@@ -1,0 +1,29 @@
+<%- include('partials/tk2m-cellbase-style') %>
+<div class="tk2m-cb">
+ <p><a class="btn" href="<%= basePath %>/cellbase">Back to Cellbase search</a></p>
+ <% if (mode==='customer') { const c=data.customer; %>
+ <section class="panel">
+  <div class="eyebrow">Cellbase customer</div>
+  <h1><%= [c.name,c.surname].filter(Boolean).join(' ')||c.company_name||'(no name)' %></h1>
+  <p><% if (c.company_name) { %><%= c.company_name %> · <% } %><%= c.cell %><% if (c.tel) { %> · <%= c.tel %><% } %><% if (c.email) { %> · <%= c.email %><% } %></p>
+  <p class="subtle">Status <%= c.status||'unknown' %><% if (c.source) { %> · source <%= c.source %><% } %><% if (c.handset_preference) { %> · prefers <%= c.handset_preference %><% } %></p>
+  <% const l=data.link; %>
+  <% if (l && ['auto','confirmed'].includes(l.match_state)) { %>
+   <p><span class="tag <%= l.match_state %>"><%= l.match_state==='auto'?'Linked automatically':'Link confirmed' %></span>
+   CRM: <a href="<%= basePath %>/cellbase/client/<%= l.client_id %>"><%= l.client_name||l.display_name %></a> (account <%= l.account_number %>)</p>
+  <% } else if (l && l.match_state==='review') { %><p><span class="tag review">Possible CRM match, waiting for a check</span></p>
+  <% } else { %><p class="subtle">Not linked to a CRM customer. Kept as Cellbase history.</p><% } %>
+  <% if (c.detail_text) { %><details><summary>Notes from Cellbase</summary><pre><%= c.detail_text %></pre></details><% } %>
+ </section>
+ <% } else { const c=data.client; %>
+ <section class="panel">
+  <div class="eyebrow">Cellbase history for a CRM customer</div>
+  <h1><%= c.client_name %></h1>
+  <p class="subtle">Lines on this account: <%= data.lines.map(x=>x.cell_number).filter(Boolean).join(', ')||'none' %></p>
+  <% if (data.customers.length) { %><p>Cellbase customer records: <% data.customers.forEach((x,i)=>{ %><%= i?', ':'' %><a href="<%= basePath %>/cellbase/customer/<%= x.cellbase_id %>"><%= [x.name,x.surname].filter(Boolean).join(' ')||x.company_name %></a><% }) %></p><% } else { %><p class="subtle">No Cellbase customer record is linked to this account.</p><% } %>
+ </section>
+ <% } %>
+ <% const empty=!data.imeis.length&&!data.repairs.length&&!data.orders.length&&!data.claims.length; %>
+ <% if (empty) { %><div class="panel"><p>No IMEIs, repairs, orders or claims found in Cellbase.</p></div><% } %>
+ <%- include('partials/tk2m-cellbase-tables',{imeis:data.imeis,repairs:data.repairs,orders:data.orders,claims:data.claims,invoices:[]}) %>
+</div>

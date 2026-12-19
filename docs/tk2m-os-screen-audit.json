@@ -1093,6 +1093,34 @@
       "mobileAcceptance": "outstanding"
     },
     {
+      "template": "views/partials/tk2m-cellbase-style.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": null,
+      "scope": null,
+      "roles": null,
+      "disposition": "shared Cellbase history support template",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/partials/tk2m-cellbase-tables.ejs",
+      "group": "shared/support/auth",
+      "kind": "support-template",
+      "route": null,
+      "purpose": null,
+      "scope": null,
+      "roles": null,
+      "disposition": "shared Cellbase history support template",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
       "template": "views/partials/tk2m-customer-navigation.ejs",
       "group": "shared/support/auth",
       "kind": "support-template",
@@ -1382,6 +1410,59 @@
       "roles": "Exact active authorised owners Gerda and Stephan; deny other roles; live-only",
       "disposition": "Temporary standalone direct URL, no CRM navigation or generic fallback; automatically expire 18 December 2026 SAST and remove on follow-up",
       "evidence": "Actual synthetic MariaDB and HTTP test passed at 083782a5; production and mobile acceptance outstanding",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-cellbase-admin.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/cellbase/admin",
+      "purpose": "Owner import of Cellbase history and Owner/manager review of possible customer matches",
+      "scope": "Cellbase history copied into tk2m_cb_* tables",
+      "roles": [
+        "owner",
+        "manager"
+      ],
+      "disposition": "new in Cellbase history PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-cellbase-customer.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/cellbase/customer/:id, /cellbase/client/:id",
+      "purpose": "Full Cellbase history for one Cellbase customer or one CRM customer account",
+      "scope": "Cellbase history copied into tk2m_cb_* tables",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Cellbase history PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
+      "functionalAcceptance": "outstanding",
+      "liveRoleAcceptance": "outstanding",
+      "mobileAcceptance": "outstanding"
+    },
+    {
+      "template": "views/tk2m-cellbase-search.ejs",
+      "group": "data management and review",
+      "kind": "screen-or-state",
+      "route": "/cellbase",
+      "purpose": "Look up Cellbase IMEIs, repairs, orders, claims, invoices and customers",
+      "scope": "Cellbase history copied into tk2m_cb_* tables",
+      "roles": [
+        "owner",
+        "manager",
+        "staff"
+      ],
+      "disposition": "new in Cellbase history PR; CI-tested with synthetic records",
+      "evidence": "scripts/qa-tk2m-cellbase-history-mariadb.js (synthetic MariaDB, real routes and EJS); no live acceptance claimed",
       "functionalAcceptance": "outstanding",
       "liveRoleAcceptance": "outstanding",
       "mobileAcceptance": "outstanding"

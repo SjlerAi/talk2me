@@ -1,0 +1,26 @@
+<% const d=v=>v?String(v instanceof Date?v.toISOString():v).slice(0,10):''; const money=v=>v==null||v===''?'':'R '+Number(v).toFixed(2); %>
+<% if (typeof imeis!=='undefined' && imeis.length) { %>
+<section class="panel"><h2>IMEIs (<%= imeis.length %>)</h2><table><thead><tr><th>IMEI / serial</th><th>Device</th><th>Sold</th><th>Invoice</th><th>Customer</th><th>Number</th><th>Deal sheet</th><th>Stock code</th><th>Activated</th><th>Claim</th></tr></thead><tbody>
+<% imeis.forEach(r=>{ %><tr><td><%= r.imei %></td><td><%= r.device_description %></td><td><%= d(r.sale_date) %></td><td><%= r.invoice_nr %></td><td><%= r.customer_name %></td><td><%= r.msisdn %></td><td><%= r.deal_sheet_number %></td><td><%= r.stock_code %></td><td><%= d(r.activation_date) %></td><td><%= r.claim_status %></td></tr><% }) %>
+</tbody></table></section>
+<% } %>
+<% if (typeof repairs!=='undefined' && repairs.length) { %>
+<section class="panel"><h2>Repairs (<%= repairs.length %>)</h2><table><thead><tr><th>Booked</th><th>Customer</th><th>Device</th><th>IMEI</th><th>Fault</th><th>Status</th><th>Loan device</th><th>Allocated to</th></tr></thead><tbody>
+<% repairs.forEach(r=>{ %><tr><td><%= d(r.date_booked) %></td><td><%= r.customer_name %><br><span class="subtle"><%= r.cell_nr %></span></td><td><%= r.phone %></td><td><%= r.imei %></td><td><pre><%= r.fault_description %></pre></td><td><span class="tag"><%= r.ticket_status %></span></td><td><%= r.loan_device %></td><td><%= r.allocated_to %></td></tr><% }) %>
+</tbody></table></section>
+<% } %>
+<% if (typeof orders!=='undefined' && orders.length) { %>
+<section class="panel"><h2>Orders (<%= orders.length %>)</h2><table><thead><tr><th>Date</th><th>Customer</th><th>Device</th><th>Code</th><th>Number</th><th>Status</th><th>Placed by</th><th>Note</th></tr></thead><tbody>
+<% orders.forEach(r=>{ %><tr><td><%= d(r.ordered_at) %></td><td><%= r.customer_name %></td><td><%= r.device_description %></td><td><%= r.product_code %></td><td><%= r.cell_nr %></td><td><span class="tag"><%= r.status %></span></td><td><%= r.placed_by %></td><td><pre><%= r.note %></pre></td></tr><% }) %>
+</tbody></table></section>
+<% } %>
+<% if (typeof claims!=='undefined' && claims.length) { %>
+<section class="panel"><h2>Open claims (<%= claims.length %>)</h2><table><thead><tr><th>IMEI</th><th>Customer</th><th>Number</th><th>Deal sheet</th><th>Activation</th><th>Reason</th></tr></thead><tbody>
+<% claims.forEach(r=>{ %><tr><td><%= r.imei %></td><td><%= r.customer %></td><td><%= r.phone %></td><td><%= r.deal_sheet %></td><td><%= r.activation %></td><td><pre><%= r.reason %></pre></td></tr><% }) %>
+</tbody></table></section>
+<% } %>
+<% if (typeof invoices!=='undefined' && invoices.length) { %>
+<section class="panel"><h2>Supplier invoices (<%= invoices.length %>)</h2><table><thead><tr><th>Invoice</th><th>Date</th><th>Total excl.</th><th>Lines</th><th>Line</th></tr></thead><tbody>
+<% invoices.forEach(r=>{ %><tr><td><%= r.invoice_nr %></td><td><%= d(r.invoice_date) %></td><td><%= money(r.total_excl) %></td><td><%= r.line_count %></td><td><%= r.line_description||'' %> <%= r.line_price!=null?money(r.line_price):'' %></td></tr><% }) %>
+</tbody></table></section>
+<% } %>
