@@ -1,5 +1,5 @@
 <% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); const d=v=>v?new Date(v).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',dateStyle:'medium',timeStyle:'short'}):''; %>
-<%- include('partials/tk2m-repairs-portal-top',{active:'list',eyebrow:'REPAIRS',heading:'All repairs',lead:'Book a phone in, send it to a repairer, take it back and hand it to the customer. Click a repair to update its status or add a note.'}) %>
+<%- include('partials/tk2m-repairs-portal-top',{active:'list',eyebrow:'REPAIRS',heading:'All repairs',lead:'Book a phone in, send it to a repairer, take it back and hand it to the customer. Repairs from Cellbase are listed too, marked Cellbase. Click a repair to open it.'}) %>
  <section class="review-stats" aria-label="Repairs by status" style="grid-template-columns:repeat(5,minmax(0,1fr))">
   <% STATUSES.forEach(s=>{ %><div><small><%= STATUS_LABELS[s] %></small><strong><%= counts[s].toLocaleString('en-ZA') %></strong></div><% }) %>
  </section>
@@ -20,10 +20,10 @@
    <button class="cb-button" type="submit">Search</button>
   </form>
   <% if (!data.rows.length) { %><div class="review-empty"><%= data.q?'No repairs match “'+data.q+'”.':'No repairs here yet.' %></div><% } else { %>
-  <div class="review-table-wrap"><table><thead><tr><th>#</th><th>Customer</th><th>Phone</th><th>IMEI</th><th>Status</th><th>Repairer</th><th>Loan phone</th><th>Booked</th></tr></thead><tbody>
-  <% data.rows.forEach(r=>{ const href=withQ('/repairs/'+r.id); %>
-   <tr class="rp-row-link" data-rp-href="<%= href %>"><td><a href="<%= href %>"><strong><%= r.id %></strong></a></td><td><strong><%= r.customer_name %></strong><small><%= r.cell_nr %></small></td><td><%= r.phone %></td><td><%= r.imei %></td>
-   <td><span class="state-pill state-<%= r.status %>"><%= STATUS_LABELS[r.status]||r.status %></span></td><td><%= r.supplier_name %></td><td><%= r.loan_phone %></td><td><%= d(r.booked_at) %></td></tr>
+  <div class="review-table-wrap"><table><thead><tr><th>#</th><th>From</th><th>Customer</th><th>Phone</th><th>IMEI</th><th>Status</th><th>Repairer</th><th>Loan phone</th><th>Booked</th></tr></thead><tbody>
+  <% data.rows.forEach(r=>{ const cb=r.src==='cellbase'; const href=withQ(cb?'/repairs/cellbase/'+r.id:'/repairs/'+r.id); %>
+   <tr class="rp-row-link" data-rp-href="<%= href %>"><td><a href="<%= href %>"><strong><%= r.id %></strong></a></td><td><span class="type-pill"><%= cb?'Cellbase':'CRM' %></span></td><td><strong><%= r.customer_name %></strong><small><%= r.cell_nr %></small></td><td><%= r.phone %></td><td><%= r.imei %></td>
+   <td><span class="state-pill state-<%= r.status %>"><%= STATUS_LABELS[r.status]||r.cb_status_text||'Unknown' %></span></td><td><%= r.supplier_name %></td><td><%= r.loan_phone %></td><td><%= d(r.booked_at) %></td></tr>
   <% }) %>
   </tbody></table></div>
   <% if (data.pages>1) { %><div class="cb-actions" style="margin-top:12px">
@@ -33,5 +33,5 @@
   </div><% } %>
   <% } %>
  </section>
- <p class="cb-muted">Repairs booked in Cellbase before the switch are under <a href="<%= withQ('/cellbase') %>">Cellbase history</a>.</p>
+ <p class="cb-muted"><%= counts.cellbase.toLocaleString('en-ZA') %> of these repairs come from Cellbase. Open one to see its Cellbase notes, or to continue it here if the phone isn't collected yet.<% if (counts.other) { %> <%= counts.other %> have a Cellbase status that isn't one of the five above, and show under All.<% } %></p>
 <%- include('partials/tk2m-repairs-portal-end') %>

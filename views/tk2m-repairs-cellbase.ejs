@@ -1,0 +1,47 @@
+<% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); const day=v=>v?String(v instanceof Date?v.toISOString():v).slice(0,10):''; const c=data.cb; %>
+<%- include('partials/tk2m-repairs-portal-top',{active:'list',eyebrow:'CELLBASE REPAIR #'+c.cellbase_id,heading:c.customer_name||'Cellbase repair',lead:[c.phone,c.imei?'IMEI '+c.imei:''].filter(Boolean).join(' · ')}) %>
+ <div class="rp-two">
+  <div class="cb-stack">
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Details from Cellbase</h2><span class="state-pill state-<%= c.status %>"><%= c.ticket_status||'Unknown' %></span></div>
+    <dl class="rp-dl">
+     <dt>Customer</dt><dd><%= c.customer_name||'—' %><% if (data.client) { %> · <a href="<%= withQ('/customers/'+data.client.id+'/360') %>">CRM customer<%= data.client.account_number?' '+data.client.account_number:'' %></a><% } %></dd>
+     <dt>Cell number</dt><dd><%= c.cell_nr||'—' %></dd>
+     <dt>Contact number</dt><dd><%= c.contact_nr||'—' %></dd>
+     <dt>Phone</dt><dd><%= c.phone||'—' %></dd>
+     <dt>IMEI</dt><dd><%= c.imei||'—' %></dd>
+     <dt>Repairer</dt><dd><%= c.allocated_to||'—' %></dd>
+     <dt>Loan phone</dt><dd><%= c.loan_device||'None' %></dd>
+     <dt>Booked</dt><dd><%= day(c.date_booked) %></dd>
+     <dt>Fault</dt><dd><p class="cb-pre" style="max-width:none"><%= c.fault_description||'—' %></p></dd>
+    </dl>
+    <% if (c.detail_text) { %><details style="margin-top:14px"><summary>Notes and history from Cellbase</summary><p class="cb-pre" style="max-width:none;margin-top:8px"><%= c.detail_text %></p></details><% } %>
+    <div class="cb-actions" style="margin-top:16px"><a class="review-link" href="<%= withQ('/repairs') %>">Back to all repairs</a></div>
+   </section>
+   <% if (data.earlier.length) { %>
+   <section class="review-card">
+    <div class="cb-card-head"><h2>Other Cellbase repairs of this phone</h2></div>
+    <div class="review-table-wrap"><table><thead><tr><th>Cellbase #</th><th>Booked</th><th>Status</th><th>Fault</th></tr></thead><tbody>
+     <% data.earlier.forEach(x=>{ %><tr><td><a href="<%= withQ('/repairs/cellbase/'+x.cellbase_id) %>"><%= x.cellbase_id %></a></td><td><%= day(x.date_booked) %></td><td><span class="state-pill"><%= x.ticket_status %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
+    </tbody></table></div>
+   </section>
+   <% } %>
+  </div>
+  <div class="cb-stack">
+   <section class="review-card">
+    <div class="cb-card-head"><h2>In the CRM</h2></div>
+    <% if (data.continuedAs) { %>
+     <p style="margin-top:0">This repair continues in the CRM as <a href="<%= withQ('/repairs/'+data.continuedAs) %>"><strong>repair #<%= data.continuedAs %></strong></a>. Update its status there.</p>
+    <% } else if (data.canContinue) { %>
+     <p class="cb-muted" style="margin-top:0">The phone isn't marked collected in Cellbase. Continue it here to move it on in the CRM. This Cellbase record stays as it is.</p>
+     <form method="post" action="<%= withQ('/repairs/cellbase/'+c.cellbase_id+'/continue') %>">
+      <input type="hidden" name="csrf" value="<%= csrf %>">
+      <button class="review-primary" type="submit">Continue this repair in the CRM</button>
+     </form>
+    <% } else { %>
+     <p class="cb-muted" style="margin-top:0">This repair is finished in Cellbase. It is kept here as history.</p>
+    <% } %>
+   </section>
+  </div>
+ </div>
+<%- include('partials/tk2m-repairs-portal-end') %>

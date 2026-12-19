@@ -3,7 +3,10 @@
 // the customer. Same flow as Cellbase: Booked In -> Sent Away -> Received ->
 // Completed -> Collected, with notes and a full history on every repair.
 // Only the tk2m_repair* and tk2m_loan_devices tables are written here; CRM
-// customers are read, never changed.
+// customers and the imported Cellbase repairs are read, never changed.
+// Old Cellbase repairs show in the same list (marked Cellbase). One that is
+// still open can be continued here: it is copied into a CRM repair once, and
+// tk2m_repair_cellbase_links keeps the two together.
 
 const STATUSES=Object.freeze(['booked_in','sent_away','received','completed','collected']);
 const STATUS_LABELS=Object.freeze({booked_in:'Booked In',sent_away:'Sent Away',received:'Received',completed:'Completed',collected:'Collected'});
@@ -47,40 +50,85 @@ async function loanDevices(db,{activeOnly=true}={}){
  return rows;
 }
 
+// Cellbase stores the status as text; map it onto the CRM statuses.
+const CB_STATUS_SQL=`CASE LOWER(REPLACE(TRIM(COALESCE(cb.ticket_status,'')),' ',''))
+  WHEN 'bookedin' THEN 'booked_in' WHEN 'booked' THEN 'booked_in'
+  WHEN 'sentaway' THEN 'sent_away' WHEN 'sent' THEN 'sent_away'
+  WHEN 'received' THEN 'received'
+  WHEN 'completed' THEN 'completed' WHEN 'complete' THEN 'completed'
+  WHEN 'collected' THEN 'collected' ELSE 'other' END`;
+// Open Cellbase repairs that can be continued here in one go (the phone is not back yet).
+const CB_BULK_STATUSES=Object.freeze(['booked_in','sent_away','received']);
+// Any Cellbase repair that is not collected can be continued one at a time.
+const CB_CONTINUE_STATUSES=Object.freeze(['booked_in','sent_away','received','completed']);
+function cbStatusOf(text){
+ const k=String(text||'').toLowerCase().replace(/\s+/g,'');
+ return {bookedin:'booked_in',booked:'booked_in',sentaway:'sent_away',sent:'sent_away',received:'received',
+  completed:'completed',complete:'completed',collected:'collected'}[k]||'other';
+}
+
+// Both sources as one list: CRM repairs, and Cellbase repairs not yet continued here.
+function unionSql(withCellbase){
+ const c=(e)=>`CONVERT(${e} USING utf8mb4) COLLATE utf8mb4_unicode_ci`;
+ const crm=`SELECT ${c("'crm'")} src,r.id id,${c('r.customer_name')} customer_name,${c('r.phone')} phone,${c('r.imei')} imei,
+   ${c('r.cell_nr')} cell_nr,r.phone9 phone9,${c('r.status')} status,NULL cb_status_text,r.booked_at booked_at,
+   ${c('s.name')} supplier_name,${c('d.phone')} loan_phone,${c('r.fault_description')} fault_description
+  FROM tk2m_repairs r LEFT JOIN tk2m_repair_suppliers s ON s.id=r.supplier_id LEFT JOIN tk2m_loan_devices d ON d.id=r.loan_device_id`;
+ if(!withCellbase)return crm;
+ const cb=`SELECT ${c("'cellbase'")} src,cb.cellbase_id id,${c("COALESCE(cb.customer_name,'')")},${c('cb.phone')},${c('cb.imei')},
+   ${c('cb.cell_nr')},cb.phone9,${c(CB_STATUS_SQL)},${c('cb.ticket_status')},cb.date_booked,
+   ${c('cb.allocated_to')},${c('cb.loan_device')},${c('cb.fault_description')}
+  FROM tk2m_cb_repairs cb WHERE NOT EXISTS (SELECT 1 FROM tk2m_repair_cellbase_links l WHERE l.cb_repair_id=cb.cellbase_id)`;
+ return crm+' UNION ALL '+cb;
+}
+// Fall back to CRM repairs alone where the Cellbase tables are not there.
+async function withSources(db,work){
+ try{return await work(true);}
+ catch(error){
+  if(error.code!=='ER_NO_SUCH_TABLE')throw error;
+  return work(false);
+ }
+}
+
 async function counts(db){
- const [rows]=await db.query('SELECT status,COUNT(*) n FROM tk2m_repairs GROUP BY status');
+ const [rows]=await withSources(db,cb=>db.query(`SELECT x.status,x.src,COUNT(*) n FROM (${unionSql(cb)}) x GROUP BY x.status,x.src`));
  const out=Object.fromEntries(STATUSES.map(s=>[s,0]));
- for(const r of rows)if(r.status in out)out[r.status]=Number(r.n);
- out.all=STATUSES.reduce((a,s)=>a+out[s],0);
- out.open=out.all-out.collected;
+ out.other=0;out.cellbase=0;
+ for(const r of rows){
+  const n=Number(r.n);
+  if(r.status in out)out[r.status]+=n;else out.other+=n;
+  if(r.src==='cellbase')out.cellbase+=n;
+ }
+ out.all=STATUSES.reduce((a,s)=>a+out[s],0)+out.other;
+ out.open=out.booked_in+out.sent_away+out.received+out.completed;
  return out;
 }
 
 async function list(db,{status='open',q='',page=1}={}){
  const where=[],params=[];
- if(status==='open')where.push("r.status<>'collected'");
- else if(STATUSES.includes(status)){where.push('r.status=?');params.push(status);}
+ if(status==='open')where.push("x.status IN ('booked_in','sent_away','received','completed')");
+ else if(STATUSES.includes(status)){where.push('x.status=?');params.push(status);}
+ else status='all';
  const term=String(q||'').trim().slice(0,80);
  if(term.length>=2){
   const like='%'+term.replace(/[\\%_]/g,m=>'\\'+m)+'%';
   const p9=phone9Of(term);
-  const parts=['r.customer_name LIKE ?','r.imei LIKE ?','r.phone LIKE ?','r.fault_description LIKE ?'];
+  const parts=['x.customer_name LIKE ?','x.imei LIKE ?','x.phone LIKE ?','x.fault_description LIKE ?'];
   params.push(like,like,like,like);
-  if(p9&&term.replace(/[^0-9]/g,'').length>=9){parts.push('r.phone9=?');params.push(p9);}
-  if(/^\d{1,10}$/.test(term)){parts.push('r.id=?');params.push(Number(term));}
+  if(p9&&term.replace(/[^0-9]/g,'').length>=9){parts.push('x.phone9=?');params.push(p9);}
+  if(/^\d{1,10}$/.test(term)){parts.push('x.id=?');params.push(Number(term));}
   where.push('('+parts.join(' OR ')+')');
  }
  const sqlWhere=where.length?' WHERE '+where.join(' AND '):'';
- const [[{n}]]=await db.query('SELECT COUNT(*) n FROM tk2m_repairs r'+sqlWhere,params);
- const pages=Math.max(1,Math.ceil(Number(n)/PAGE_SIZE));
- const current=Math.min(Math.max(1,Number(page)||1),pages);
- const [rows]=await db.query(`SELECT r.id,r.customer_name,r.client_id,r.phone,r.imei,r.cell_nr,r.status,r.booked_at,r.updated_at,
-   s.name supplier_name,d.phone loan_phone
-  FROM tk2m_repairs r
-  LEFT JOIN tk2m_repair_suppliers s ON s.id=r.supplier_id
-  LEFT JOIN tk2m_loan_devices d ON d.id=r.loan_device_id${sqlWhere}
-  ORDER BY r.id DESC LIMIT ? OFFSET ?`,[...params,PAGE_SIZE,(current-1)*PAGE_SIZE]);
- return {rows,total:Number(n),page:current,pages,status,q:term};
+ return withSources(db,async cb=>{
+  const from=`FROM (${unionSql(cb)}) x${sqlWhere}`;
+  const [[{n}]]=await db.query('SELECT COUNT(*) n '+from,params);
+  const pages=Math.max(1,Math.ceil(Number(n)/PAGE_SIZE));
+  const current=Math.min(Math.max(1,Number(page)||1),pages);
+  const [rows]=await db.query(`SELECT x.* ${from} ORDER BY x.booked_at DESC,x.src DESC,x.id DESC LIMIT ? OFFSET ?`,
+   [...params,PAGE_SIZE,(current-1)*PAGE_SIZE]);
+  return {rows,total:Number(n),page:current,pages,status,q:term};
+ });
 }
 
 // CRM customers for the "find customer" box on the booking form (read only).
@@ -202,7 +250,121 @@ async function get(db,id){
    [cellbase]=await db.query('SELECT cellbase_id,ticket_status,date_booked,fault_description,allocated_to FROM tk2m_cb_repairs WHERE imei=? ORDER BY date_booked DESC LIMIT 10',[repair.imei]);
   }catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}
  }
- return {repair,events,earlier,cellbase};
+ let continuedFrom=null;
+ try{
+  const [[link]]=await db.query(`SELECT l.cb_repair_id,l.cb_status,cb.date_booked,cb.detail_text FROM tk2m_repair_cellbase_links l
+   LEFT JOIN tk2m_cb_repairs cb ON cb.cellbase_id=l.cb_repair_id WHERE l.repair_id=?`,[rid]);
+  continuedFrom=link||null;
+ }catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}
+ if(continuedFrom)cellbase=cellbase.filter(c=>Number(c.cellbase_id)!==Number(continuedFrom.cb_repair_id));
+ return {repair,events,earlier,cellbase,continuedFrom};
+}
+
+// One imported Cellbase repair, read only, with the CRM repair it was continued as (if any).
+async function getCellbase(db,id){
+ const cid=positiveId(id);
+ if(!cid)return null;
+ let row;
+ try{
+  [[row]]=await db.query('SELECT * FROM tk2m_cb_repairs WHERE cellbase_id=?',[cid]);
+ }catch(error){if(error.code==='ER_NO_SUCH_TABLE')return null;throw error;}
+ if(!row)return null;
+ row.status=cbStatusOf(row.ticket_status);
+ let continuedAs=null;
+ try{
+  const [[link]]=await db.query('SELECT repair_id FROM tk2m_repair_cellbase_links WHERE cb_repair_id=?',[cid]);
+  continuedAs=link?Number(link.repair_id):null;
+ }catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}
+ let client=null;
+ if(row.cb_customer_id){
+  const [[c]]=await db.query(`SELECT c.id,c.client_name,ca.account_number FROM tk2m_cb_customer_links l
+   JOIN clients c ON c.id=l.client_id LEFT JOIN customer_accounts ca ON ca.id=c.account_id
+   WHERE l.cb_customer_id=? AND l.match_state IN ('auto','confirmed') AND l.client_id IS NOT NULL`,[row.cb_customer_id]);
+  client=c||null;
+ }
+ let earlier=[];
+ if(row.imei){
+  [earlier]=await db.query('SELECT cellbase_id,ticket_status,date_booked,fault_description FROM tk2m_cb_repairs WHERE imei=? AND cellbase_id<>? ORDER BY date_booked DESC LIMIT 10',[row.imei,cid]);
+ }
+ return {cb:row,continuedAs,client,earlier,canContinue:!continuedAs&&CB_CONTINUE_STATUSES.includes(row.status)};
+}
+
+async function supplierIdFor(conn,name,actor,at){
+ const n=String(name||'').replace(/\s+/g,' ').trim().slice(0,160);
+ if(!n)return null;
+ const [[found]]=await conn.query('SELECT id FROM tk2m_repair_suppliers WHERE name=?',[n]);
+ if(found)return found.id;
+ const [r]=await conn.query('INSERT INTO tk2m_repair_suppliers (name,is_active,created_by,created_at) VALUES (?,1,?,?)',[n,actor.id,at]);
+ return r.insertId;
+}
+
+// Copy one Cellbase repair into a CRM repair so it can be moved on to Collected here.
+// The Cellbase record itself is never changed. Its notes stay on the Cellbase record
+// (they can hold unlock codes), and the CRM repair links back to it.
+async function continueOne(conn,cid,actor,allowed){
+ const [[cb]]=await conn.query('SELECT * FROM tk2m_cb_repairs WHERE cellbase_id=? FOR UPDATE',[cid]);
+ if(!cb)throw new RepairError('That Cellbase repair was not found.',404);
+ const [[done]]=await conn.query('SELECT repair_id FROM tk2m_repair_cellbase_links WHERE cb_repair_id=? FOR UPDATE',[cid]);
+ if(done)return {id:Number(done.repair_id),created:false};
+ const status=cbStatusOf(cb.ticket_status);
+ if(!allowed.includes(status))throw new RepairError('Only a Cellbase repair that is not collected yet can be continued here.');
+ const at=now();
+ let clientId=null;
+ if(cb.cb_customer_id){
+  const [[l]]=await conn.query(`SELECT l.client_id FROM tk2m_cb_customer_links l JOIN clients c ON c.id=l.client_id
+   WHERE l.cb_customer_id=? AND l.match_state IN ('auto','confirmed')`,[cb.cb_customer_id]);
+  clientId=l?l.client_id:null;
+ }
+ const supplierId=await supplierIdFor(conn,cb.allocated_to,actor,at);
+ const name=String(cb.customer_name||'').trim().slice(0,200)||'Cellbase customer';
+ const fault=String(cb.fault_description||'').trim()||'(No fault recorded in Cellbase.)';
+ const bookedAt=cb.date_booked||at;
+ const [r]=await conn.query(`INSERT INTO tk2m_repairs
+  (client_id,customer_name,phone,imei,cell_nr,contact_nr,phone9,supplier_id,loan_device_id,fault_description,lock_code,status,booked_by,booked_at,updated_at)
+  VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,?,?,?,?)`,
+  [clientId,name,cb.phone?String(cb.phone).slice(0,160):null,cb.imei||null,cb.cell_nr||null,cb.contact_nr||null,
+   cb.phone9||phone9Of(cb.cell_nr||cb.contact_nr),supplierId,fault,status,actor.id,bookedAt,at]);
+ const id=r.insertId;
+ await conn.query('INSERT INTO tk2m_repair_cellbase_links (repair_id,cb_repair_id,cb_status,linked_by,linked_at) VALUES (?,?,?,?,?)',
+  [id,cid,cb.ticket_status||null,actor.id,at]);
+ const parts=['Continued from Cellbase repair #'+cid+'.'];
+ if(cb.date_booked)parts.push('Booked in Cellbase on '+new Date(cb.date_booked).toISOString().slice(0,10)+'.');
+ parts.push('Status there: '+(cb.ticket_status||'unknown')+'.');
+ if(cb.loan_device)parts.push('Cellbase loan phone: '+String(cb.loan_device).slice(0,160)+'.');
+ parts.push('Cellbase notes stay on the Cellbase record.');
+ await conn.query('INSERT INTO tk2m_repair_events (repair_id,kind,to_status,supplier_name,note,staff_id,created_at) VALUES (?,?,?,?,?,?,?)',
+  [id,'created',status,await supplierName(conn,supplierId),parts.join(' '),actor.id,at]);
+ return {id,created:true};
+}
+
+async function continueCellbase(db,id,actor){
+ const cid=positiveId(id);
+ if(!cid)throw new RepairError('That Cellbase repair was not found.',404);
+ return transaction(db,conn=>continueOne(conn,cid,actor,CB_CONTINUE_STATUSES));
+}
+
+// Cellbase repairs that are booked in, sent away or received and not yet continued here.
+async function openCellbase(db){
+ try{
+  const [rows]=await db.query(`SELECT cb.cellbase_id,cb.customer_name,cb.phone,cb.ticket_status,cb.date_booked,cb.allocated_to
+   FROM tk2m_cb_repairs cb WHERE ${CB_STATUS_SQL} IN ('booked_in','sent_away','received')
+   AND NOT EXISTS (SELECT 1 FROM tk2m_repair_cellbase_links l WHERE l.cb_repair_id=cb.cellbase_id)
+   ORDER BY cb.date_booked,cb.cellbase_id LIMIT 200`);
+  return rows;
+ }catch(error){
+  if(error.code==='ER_NO_SUCH_TABLE')return [];
+  throw error;
+ }
+}
+
+async function continueOpenCellbase(db,actor){
+ const open=await openCellbase(db);
+ let created=0;
+ for(const row of open){
+  const r=await transaction(db,conn=>continueOne(conn,Number(row.cellbase_id),actor,CB_BULK_STATUSES));
+  if(r.created)created++;
+ }
+ return {created,checked:open.length};
 }
 
 async function lockedRepair(conn,id,revision){
@@ -337,4 +499,5 @@ async function setLoanDeviceActive(db,id,active){
 
 module.exports={STATUSES,STATUS_LABELS,PAGE_SIZE,RepairError,phone9Of,
  suppliers,loanDevices,counts,list,findClients,client,book,get,updateStatus,addNote,edit,
- addSupplier,setSupplierActive,cellbaseSuppliers,addLoanDevice,setLoanDeviceActive};
+ addSupplier,setSupplierActive,cellbaseSuppliers,addLoanDevice,setLoanDeviceActive,
+ cbStatusOf,getCellbase,continueCellbase,openCellbase,continueOpenCellbase};

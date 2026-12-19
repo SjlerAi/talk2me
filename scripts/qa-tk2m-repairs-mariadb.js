@@ -1,5 +1,5 @@
 'use strict';
-// Repairs: exact 047 tables, the real service, routes and EJS screens against a
+// Repairs: exact 047 and 048 tables, the real service, routes and EJS screens against a
 // disposable MariaDB. Synthetic TEST records only; no production access.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -29,22 +29,29 @@ async function run(){
    "INSERT INTO clients VALUES(101,201,'TEST','Alpha',NULL,'TEST Alpha','0820000001','27820000001',NULL),(102,202,'TEST','Bravo',NULL,'TEST Bravo','0820000002','27820000002',NULL);");
   const [[identity]]=await db.query('SELECT DATABASE() db,VERSION() version');assert.equal(identity.db,CRM);assert.match(identity.version,/MariaDB/i);
 
-  // Exact reviewed SQL: 046 (Cellbase history, for the earlier-repairs lookup) then 047.
+  // Exact reviewed SQL: 046 (Cellbase history), 047 (repairs), 048 (links to Cellbase repairs).
   const plan=JSON.parse(read('migrations/plan.json'));
-  for(const id of ['046_cellbase_history','047_repairs']){
+  for(const id of ['046_cellbase_history','047_repairs','048_repair_cellbase_links']){
    const m=plan.migrations.find(x=>x.id===id);const sql=read(m.file);
    assert.equal(crypto.createHash('sha256').update(sql).digest('hex'),m.sha256);
    await db.query(sql);
   }
-  assert.equal(plan.migrations.at(-1).id,'047_repairs');
+  assert.equal(plan.migrations.at(-1).id,'048_repair_cellbase_links');
   const [[tables]]=await db.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('tk2m_repair_suppliers','tk2m_loan_devices','tk2m_repairs','tk2m_repair_events') AND ENGINE='InnoDB'");
   assert.equal(Number(tables.n),4);
   await db.query("INSERT INTO tk2m_cb_repairs(cellbase_id,customer_name,phone,imei,allocated_to,fault_description,ticket_status,date_booked,import_run_id,imported_at) VALUES"+
    "(31,'TEST Alpha','TEST phone','350000000000099','TEST Cellbase Repairer','TEST old cracked screen','Collected','2025-03-01 10:00:00',1,NOW())");
+  // Cellbase repairs still open (booked in, sent away), one completed and one with another status.
+  await db.query("INSERT INTO tk2m_cb_repairs(cellbase_id,cb_customer_id,customer_name,phone,imei,cell_nr,phone9,allocated_to,fault_description,ticket_status,date_booked,detail_text,import_run_id,imported_at) VALUES"+
+   "(32,501,'TEST Charlie','TEST phone C','350000000000032','0820000003','820000003','TEST New Repairer','TEST charging port','Booked In','2026-12-01 09:00:00','TEST note: unlock PIN 4321',1,NOW()),"+
+   "(33,NULL,'TEST Delta','TEST phone D','350000000000033','0820000004','820000004','TEST Cellbase Repairer','TEST speaker','Sent Away','2026-12-02 09:00:00',NULL,1,NOW()),"+
+   "(34,NULL,'TEST Echo','TEST phone E','350000000000034','0820000005','820000005',NULL,NULL,'Completed','2026-11-20 09:00:00',NULL,1,NOW()),"+
+   "(35,NULL,'TEST Foxtrot','TEST phone F',NULL,NULL,NULL,NULL,'TEST cancelled job','Cancelled','2026-10-01 09:00:00',NULL,1,NOW())");
+  await db.query("INSERT INTO tk2m_cb_customer_links(cb_customer_id,account_id,client_id,match_method,match_state,import_run_id,created_at,updated_at) VALUES(501,202,102,'qa','auto',1,NOW(),NOW())");
 
   const dbPath=require.resolve('../src/config/db');require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:db};
   const svc=require('../src/services/tk2m-repairs');
-  const crmSnapshot=async()=>JSON.stringify(await Promise.all(['clients','customer_accounts','staff_users','tk2m_cb_repairs'].map(async t=>(await db.query('SELECT * FROM '+t))[0])));
+  const crmSnapshot=async()=>JSON.stringify(await Promise.all(['clients','customer_accounts','staff_users','tk2m_cb_repairs','tk2m_cb_customer_links'].map(async t=>(await db.query('SELECT * FROM '+t))[0])));
   const before=await crmSnapshot();
   assert.equal(svc.phone9Of('+27 82 000 0001'),'820000001');
   assert.deepEqual(svc.STATUSES,['booked_in','sent_away','received','completed','collected']);
@@ -69,7 +76,8 @@ async function run(){
   assert.equal((await get(null,'/repairs')).status,302);
   let res=await get(staff,'/repairs');assert.equal(res.status,200);let html=await res.text();
   assert.match(html,/class="review-header"/);assert.match(html,/tk2m-review\.css/);assert.doesNotMatch(html,/command-body/);
-  assert.match(html,/No repairs here yet/);assert.doesNotMatch(html,/Repairers and loan phones<\/a>/);
+  assert.match(html,/TEST Charlie/,'open Cellbase repairs show in the list');assert.match(html,/\/repairs\/cellbase\/32/);assert.doesNotMatch(html,/TEST Foxtrot/);
+  assert.doesNotMatch(html,/Repairers and loan phones<\/a>/);
   res=await get(staff,'/repairs?panel=1');html=await res.text();assert.doesNotMatch(html,/\/logout/,'no Log out inside a My Day window');
   assert.equal((await get(staff,'/repairs/setup')).status,403);
   assert.equal((await get(staff,'/repairs/999')).status,404);
@@ -150,8 +158,44 @@ async function run(){
   res=await get(staff,'/repairs?status=collected');html=await res.text();assert.match(html,/TEST phone X/);
   res=await get(staff,'/repairs?status=all&q=350000000000099');html=await res.text();assert.match(html,/TEST Alpha/);assert.doesNotMatch(html,/TEST Bravo/);
   res=await get(staff,'/repairs?status=all&q=0820000002');html=await res.text();assert.match(html,/TEST Bravo/);
-  const counts=await svc.counts(db);assert.equal(counts.collected,1);assert.equal(counts.booked_in,1);assert.equal(counts.open,1);
+  let counts=await svc.counts(db);
+  assert.deepEqual([counts.booked_in,counts.sent_away,counts.received,counts.completed,counts.collected,counts.other,counts.all,counts.open,counts.cellbase],[2,1,0,1,2,1,7,4,5]);
+  res=await get(staff,'/repairs?status=all&q=TEST Foxtrot');html=await res.text();assert.match(html,/Cancelled/,'other Cellbase statuses show under All');
   res=await get(owner,'/repairs/setup');assert.equal(res.status,200);
+
+  // Old Cellbase repairs: read-only page, notes behind a fold, continue one that is not collected.
+  assert.equal((await get(staff,'/repairs/cellbase/999')).status,404);
+  res=await get(staff,'/repairs/cellbase/32');assert.equal(res.status,200);html=await res.text();
+  assert.match(html,/Continue this repair in the CRM/);assert.match(html,/Notes and history from Cellbase/);assert.match(html,/\/customers\/102\/360/);
+  res=await get(staff,'/repairs/cellbase/31');html=await res.text();assert.match(html,/finished in Cellbase/);assert.doesNotMatch(html,/Continue this repair/);
+  res=await get(staff,'/repairs/cellbase/35');html=await res.text();assert.doesNotMatch(html,/Continue this repair/);
+  res=await post(staff,'/repairs/cellbase/31/continue',{csrf});assert.equal(res.status,400);assert.match(await res.text(),/not collected yet/);
+  assert.equal((await post(staff,'/repairs/cellbase/34/continue',{csrf:'0'.repeat(64)})).status,403);
+  res=await post(staff,'/repairs/cellbase/34/continue',{csrf});assert.equal(res.status,303);assert.match(res.headers.get('location'),/^\/repairs\/3\?saved=1$/);
+  res=await post(staff,'/repairs/cellbase/34/continue',{csrf});assert.equal(res.status,303);assert.match(res.headers.get('location'),/^\/repairs\/3\?saved=1$/,'continuing twice reuses the same repair');
+  res=await get(staff,'/repairs/3');html=await res.text();assert.match(html,/Continued from Cellbase repair #34/);assert.match(html,/No fault recorded in Cellbase/);
+
+  // Managers continue all open ones at once; the bulk skips completed and other statuses.
+  res=await get(manager,'/repairs/setup');html=await res.text();assert.match(html,/Continue these 2 repairs here/);assert.match(html,/TEST Charlie/);assert.doesNotMatch(html,/TEST Echo/);
+  assert.equal((await post(staff,'/repairs/setup/continue-cellbase',{csrf})).status,403);
+  res=await post(manager,'/repairs/setup/continue-cellbase',{csrf:mcsrf});assert.equal(res.status,303);assert.match(res.headers.get('location'),/continued=2/);
+  res=await post(manager,'/repairs/setup/continue-cellbase',{csrf:mcsrf});assert.equal(res.status,303);assert.match(res.headers.get('location'),/continued=0/);
+  res=await get(manager,'/repairs/setup?continued=2');html=await res.text();assert.match(html,/2 open Cellbase repairs are now live repairs here/);assert.doesNotMatch(html,/Continue these/);
+  const [links]=await db.query('SELECT repair_id,cb_repair_id FROM tk2m_repair_cellbase_links ORDER BY cb_repair_id');
+  assert.deepEqual(links.map(l=>[Number(l.cb_repair_id),Number(l.repair_id)]),[[32,4],[33,5],[34,3]]);
+  const [[charlie]]=await db.query("SELECT r.*,s.name supplier FROM tk2m_repairs r LEFT JOIN tk2m_repair_suppliers s ON s.id=r.supplier_id WHERE r.id=4");
+  assert.equal(charlie.status,'booked_in');assert.equal(Number(charlie.client_id),102,'linked CRM customer carried over');assert.equal(charlie.supplier,'TEST New Repairer');
+  assert.equal(charlie.imei,'350000000000032');assert.equal(charlie.lock_code,null);assert.equal(new Date(charlie.booked_at).getFullYear(),2026);
+  const [[delta]]=await db.query('SELECT status FROM tk2m_repairs WHERE id=5');assert.equal(delta.status,'sent_away');
+  const [allEvents]=await db.query('SELECT note FROM tk2m_repair_events');assert.ok(allEvents.every(e=>!/4321/.test(e.note||'')),'Cellbase notes not copied into history');
+  res=await get(staff,'/repairs/cellbase/32');html=await res.text();assert.match(html,/continues in the CRM as/);assert.match(html,/\/repairs\/4/);assert.doesNotMatch(html,/Continue this repair/);
+  res=await get(staff,'/repairs/4');html=await res.text();assert.match(html,/\/repairs\/cellbase\/32/);
+  counts=await svc.counts(db);
+  assert.deepEqual([counts.booked_in,counts.sent_away,counts.received,counts.completed,counts.collected,counts.other,counts.all,counts.open,counts.cellbase],[2,1,0,1,2,1,7,4,2]);
+  res=await get(staff,'/repairs');html=await res.text();assert.equal((html.match(/data-rp-href="\/repairs\/cellbase\/3[234]"/g)||[]).length,0,'continued ones show once, as CRM repairs');
+  // A continued repair moves on like any other.
+  const rev4=revisionOf((await (await get(staff,'/repairs/4')).text()));
+  assert.equal((await post(staff,'/repairs/4/status',{csrf,revision:rev4,status:'collected',supplier_id:''})).status,303);
 
   assert.equal(await crmSnapshot(),before,'CRM customers, staff and Cellbase history unchanged');
   console.log('TK2M_REPAIRS_BOOK_SEND_RECEIVE_COMPLETE_COLLECT_LOANS_HISTORY_PRESERVE_CRM_PASS');

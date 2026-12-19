@@ -16,6 +16,7 @@
      <dt>Booked</dt><dd><%= d(r.booked_at) %><%= r.booked_by_name?' by '+r.booked_by_name:'' %></dd>
      <% if (r.collected_at) { %><dt>Collected</dt><dd><%= d(r.collected_at) %></dd><% } %>
      <dt>Fault</dt><dd><p class="cb-pre" style="max-width:none"><%= r.fault_description %></p></dd>
+     <% if (data.continuedFrom) { %><dt>From Cellbase</dt><dd>Continued from <a href="<%= withQ('/repairs/cellbase/'+data.continuedFrom.cb_repair_id) %>">Cellbase repair #<%= data.continuedFrom.cb_repair_id %></a><%= data.continuedFrom.cb_status?' ('+data.continuedFrom.cb_status+' there)':'' %>. Its notes are on that page.</dd><% } %>
     </dl>
     <div class="cb-actions" style="margin-top:16px">
      <a class="cb-button" href="<%= withQ('/repairs/'+r.id+'/print') %>" target="_blank" rel="noopener">Print repair card</a>
@@ -34,7 +35,7 @@
     <div class="cb-card-head"><h2>Earlier repairs of this phone</h2></div>
     <div class="review-table-wrap"><table><thead><tr><th>Where</th><th>Booked</th><th>Status</th><th>Fault</th></tr></thead><tbody>
      <% data.earlier.forEach(x=>{ %><tr><td><a href="<%= withQ('/repairs/'+x.id) %>">Repair #<%= x.id %></a></td><td><%= day(x.booked_at) %></td><td><span class="state-pill state-<%= x.status %>"><%= STATUS_LABELS[x.status] %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
-     <% data.cellbase.forEach(x=>{ %><tr><td>Cellbase #<%= x.cellbase_id %></td><td><%= day(x.date_booked) %></td><td><span class="state-pill"><%= x.ticket_status %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
+     <% data.cellbase.forEach(x=>{ %><tr><td><a href="<%= withQ('/repairs/cellbase/'+x.cellbase_id) %>">Cellbase #<%= x.cellbase_id %></a></td><td><%= day(x.date_booked) %></td><td><span class="state-pill"><%= x.ticket_status %></span></td><td><p class="cb-pre"><%= x.fault_description %></p></td></tr><% }) %>
     </tbody></table></div>
    </section>
    <% } %>

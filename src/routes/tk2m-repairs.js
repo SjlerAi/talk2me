@@ -91,9 +91,12 @@ router.get('/repairs/setup',managers,async(req,res,next)=>{
 });
 
 async function setupPage(req,res,{status=200,error='',notice=''}={}){
- const [suppliers,loans,fromCellbase]=await Promise.all([repairs.suppliers(db,{activeOnly:false}),repairs.loanDevices(db,{activeOnly:false}),repairs.cellbaseSuppliers(db)]);
- res.status(status).render('tk2m-repairs-setup',portal(req,res,{title:'Repairers and loan phones',suppliers,loans,fromCellbase,error,
-  notice:notice||(req.query.saved==='1'?'Saved.':'')}));
+ const [suppliers,loans,fromCellbase,openCellbase]=await Promise.all([repairs.suppliers(db,{activeOnly:false}),repairs.loanDevices(db,{activeOnly:false}),
+  repairs.cellbaseSuppliers(db),repairs.openCellbase(db)]);
+ const moved=Number(req.query.continued);
+ res.status(status).render('tk2m-repairs-setup',portal(req,res,{title:'Repairers and loan phones',suppliers,loans,fromCellbase,openCellbase,error,
+  notice:notice||(Number.isSafeInteger(moved)&&moved>=0&&req.query.continued!==undefined?moved+' open Cellbase repair'+(moved===1?' is':'s are')+' now live repairs here.':'')
+   ||(req.query.saved==='1'?'Saved.':'')}));
 }
 function setupAction(work){
  return [...managers,parse,csrfCheck,async(req,res,next)=>{
@@ -104,6 +107,10 @@ function setupAction(work){
 router.post('/repairs/setup/suppliers',...setupAction(req=>repairs.addSupplier(db,req.body,actor(req))));
 router.post('/repairs/setup/suppliers/:id/active',...setupAction(req=>repairs.setSupplierActive(db,req.params.id,req.body.active==='1')));
 router.post('/repairs/setup/loan-devices',...setupAction(req=>repairs.addLoanDevice(db,req.body,actor(req))));
+router.post('/repairs/setup/continue-cellbase',...managers,parse,csrfCheck,async(req,res,next)=>{
+ try{const r=await repairs.continueOpenCellbase(db,actor(req));return go(res,'/repairs/setup','continued='+r.created);}
+ catch(error){handle(error,next,e=>setupPage(req,res,{status:e.status,error:e.message}).catch(next));}
+});
 router.post('/repairs/setup/loan-devices/:id/active',...setupAction(req=>repairs.setLoanDeviceActive(db,req.params.id,req.body.active==='1')));
 
 async function repairPage(req,res,{status=200,error=''}={}){
@@ -126,6 +133,20 @@ function repairAction(work){
 }
 router.post('/repairs/:id(\\d+)/status',...repairAction(req=>repairs.updateStatus(db,req.params.id,req.body,actor(req))));
 router.post('/repairs/:id(\\d+)/notes',...repairAction(req=>repairs.addNote(db,req.params.id,req.body,actor(req))));
+
+// An old Cellbase repair, read only, with a button to continue it here while it is not collected.
+async function cellbasePage(req,res,{status=200,error=''}={}){
+ const data=await repairs.getCellbase(db,req.params.id);
+ if(!data)return res.status(404).render('error',{title:'Not found',message:'That Cellbase repair was not found.'});
+ res.status(status).render('tk2m-repairs-cellbase',portal(req,res,{title:'Cellbase repair #'+data.cb.cellbase_id,data,error}));
+}
+router.get('/repairs/cellbase/:id(\\d+)',staff,async(req,res,next)=>{
+ try{await cellbasePage(req,res);}catch(error){next(error);}
+});
+router.post('/repairs/cellbase/:id(\\d+)/continue',staff,parse,csrfCheck,async(req,res,next)=>{
+ try{const r=await repairs.continueCellbase(db,req.params.id,actor(req));return go(res,'/repairs/'+r.id,'saved=1');}
+ catch(error){handle(error,next,e=>cellbasePage(req,res,{status:e.status,error:e.message}).catch(next));}
+});
 
 async function editForm(req,res,{status=200,error='',form=null}={}){
  const data=await repairs.get(db,req.params.id);

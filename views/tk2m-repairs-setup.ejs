@@ -1,5 +1,18 @@
 <% const pq=(typeof panelMode!=='undefined'&&panelMode)?'panel=1':''; const withQ=(path,extra)=>basePath+path+([pq,extra].filter(Boolean).length?'?'+[pq,extra].filter(Boolean).join('&'):''); %>
 <%- include('partials/tk2m-repairs-portal-top',{active:'setup',eyebrow:'REPAIRS SETUP',heading:'Repairers and loan phones',lead:'The repairers you send phones to and the loan phones you give customers. Retire one instead of deleting it, so old repairs keep their history.'}) %>
+ <% if (openCellbase.length) { %>
+ <section class="review-card">
+  <div class="cb-card-head"><h2>Open repairs from Cellbase</h2><span class="type-pill"><%= openCellbase.length %> not back yet</span></div>
+  <p class="cb-muted" style="margin-top:0">These were booked in, sent away or received in Cellbase and the customer doesn't have the phone back yet. Continue them here to move them on to Collected in the CRM. The Cellbase records stay as they are, and each new repair links back to its Cellbase record and notes. Their repairers are added to the list if they're missing.</p>
+  <div class="review-table-wrap"><table><thead><tr><th>Cellbase #</th><th>Customer</th><th>Phone</th><th>Status there</th><th>Repairer</th><th>Booked</th></tr></thead><tbody>
+   <% openCellbase.forEach(x=>{ %><tr><td><a href="<%= withQ('/repairs/cellbase/'+x.cellbase_id) %>"><%= x.cellbase_id %></a></td><td><%= x.customer_name %></td><td><%= x.phone %></td><td><span class="state-pill"><%= x.ticket_status %></span></td><td><%= x.allocated_to %></td><td><%= x.date_booked?new Date(x.date_booked).toISOString().slice(0,10):'' %></td></tr><% }) %>
+  </tbody></table></div>
+  <form method="post" action="<%= withQ('/repairs/setup/continue-cellbase') %>" class="cb-actions" style="margin-top:12px">
+   <input type="hidden" name="csrf" value="<%= csrf %>">
+   <button class="review-primary" type="submit">Continue these <%= openCellbase.length %> repairs here</button>
+  </form>
+ </section>
+ <% } %>
  <div class="rp-two" style="grid-template-columns:repeat(2,minmax(0,1fr))">
   <section class="review-card">
    <div class="cb-card-head"><h2>Repairers</h2><span class="type-pill"><%= suppliers.filter(s=>s.is_active).length %> active</span></div>
