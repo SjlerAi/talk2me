@@ -221,7 +221,7 @@ jobs:
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: python3 scripts/qa-tk2m-recovery-rehearsal-v2.py
 
-      - name: Prove real 041-044 chain and next additive migration rehearsal on disposable MariaDB
+      - name: Prove real 041-046 chain and next additive migration rehearsal on disposable MariaDB
         env:
           QA_DB_CONTAINER: ${{ job.services.mariadb.id }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
@@ -295,6 +295,13 @@ jobs:
           QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
           QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
         run: node scripts/qa-tk2m-approval-centre-mariadb.js
+      - name: Prove Cellbase history import, links, lookups and screens preserve CRM records
+        env:
+          QA_DB_PORT: ${{ job.services.mariadb.ports[3306] }}
+          QA_DB_PASSWORD: synthetic-ci-only-not-a-production-secret
+        run: |
+          node --check src/services/tk2m-cellbase-history.js && node --check src/routes/tk2m-cellbase-history.js
+          node scripts/qa-tk2m-cellbase-history-mariadb.js
       - name: Prepare isolated Chromium browser driver
         run: |
           set -euo pipefail
