@@ -81,6 +81,20 @@ router.post('/cellbase/admin/import',owners,async(req,res,next)=>{
  }catch(error){next(error);}
 });
 
+router.post('/cellbase/admin/relink',owners,async(req,res,next)=>{
+ try{
+  if(!validCsrf(req))return await adminPage(req,res,{status:403,error:'This form expired. Reload the page and try again.'});
+  let result;
+  try{
+   result=await history.refreshLinks(db,{actor:req.session.user,ip:req.ip,userAgent:req.get('user-agent')||''});
+  }catch(error){
+   return await adminPage(req,res,{status:409,error:error.message});
+  }
+  const linked=(result.links.auto||0)+(result.links.confirmed||0),was=(result.beforeLinks.auto||0)+(result.beforeLinks.confirmed||0);
+  return await adminPage(req,res,{notice:`Matches re-checked. Linked customers: ${linked.toLocaleString('en-ZA')} (was ${was.toLocaleString('en-ZA')}). Still to check: ${(result.links.review||0).toLocaleString('en-ZA')}.`});
+ }catch(error){next(error);}
+});
+
 router.post('/cellbase/admin/link/:id',managers,async(req,res,next)=>{
  try{
   if(!validCsrf(req))return await adminPage(req,res,{status:403,error:'This form expired. Reload the page and try again.'});
